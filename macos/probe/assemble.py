@@ -2,7 +2,7 @@
 """Build righttype-report-*.json from the RESULT lines the probe scripts printed.
 
 Contract: docs/MAC_TEST_PLAN.md. Standard library only (python3 ships with the macOS command line tools).
-Last result per (id, app) wins, so a provisional "unknown" written at the start of a step is replaced
+Last result per (id, app) wins, then rows of one id are merged (worst status wins; the validator allows one result per id), so a provisional "unknown" written at the start of a step is replaced
 by the final one. Ids without any result become "skip". Keys outside the contract are dropped.
 """
 import argparse
@@ -20,16 +20,36 @@ def clean(r):
     status = r.get("status")
     if status not in STATUS:
         status = "unknown"
-    out = {"id": r["id"], "status": status, "observed": str(r.get("observed", ""))[:600], "metrics": {}}
+    out = {"id": r["id"], "status": status, "observed": str(r.get("observed", "")), "metrics": {}}
     m = r.get("metrics")
     if isinstance(m, dict):
         for k, v in m.items():
             if isinstance(v, (int, float)) and not isinstance(v, bool):
-                out["metrics"][str(k)] = v
+                out["metrics"][str(k)[:40]] = v
     if r.get("app"):
         out["app"] = str(r["app"])[:100]
     if r.get("notes"):
         out["notes"] = str(r["notes"])[:200]
+    return out
+
+
+def cut(s, n=200):
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def merge(i, rows):
+    """The validator allows one result per id, so per-app rows are folded into one."""
+    if len(rows) == 1:
+        r = dict(rows[0])
+        r["observed"] = cut(r["observed"])
+        return r
+    sts = [r["status"] for r in rows]
+    status = "fail" if "fail" in sts else "pass" if "pass" in sts else "unknown" if "unknown" in sts else "skip"
+    obs = " | ".join("%s: %s" % ((r.get("app") or "-").split(".")[-1], r["observed"]) for r in rows)
+    notes = " | ".join(r["notes"] for r in rows if r.get("notes"))
+    out = {"id": i, "status": status, "observed": cut(obs), "metrics": dict(rows[0]["metrics"])}
+    if notes:
+        out["notes"] = cut(notes)
     return out
 
 
@@ -59,11 +79,12 @@ def main():
     results = []
     for i in IDS:
         if i == "M1":
-            results.append({"id": "M1", "status": "pass" if a.os_version else "unknown", "observed": a.m1, "metrics": {}})
+            results.append({"id": "M1", "status": "pass" if a.os_version else "unknown",
+                            "observed": cut(a.m1), "metrics": {}})
             continue
         rows = [found[k] for k in sorted(found) if k[0] == i]
         if rows:
-            results.extend(rows)
+            results.append(merge(i, rows))
         else:
             results.append({"id": i, "status": "skip", "observed": "not run", "metrics": {}})
 

@@ -38,7 +38,7 @@ Written on Windows from memory of public APIs. Expect compile errors and wrong g
 - The spike keeps no keystrokes: any letter or digit shows the canned `ก้าวไกล`, space commits it.
 
 **Report**
-- `assemble.py` uses the last RESULT per `(id, app)`, writes `tool.name = "rt-probe"` and `version = "0.1.0"` as in the contract example, omits empty `app`/`notes`, always writes `metrics` (numbers only). The Rust validator must accept this; tested only with fake input on Windows.
+- `assemble.py` uses the last RESULT per `(id, app)`, then folds per-app rows into one result per id (worst status wins, `observed` joined as `app: text | ...`, truncated to 200 chars, metrics of the first row; the validator rejects duplicate ids). It writes `tool.name = "rt-probe"` and `version = "0.1.0"` as in the contract example, omits empty `app`/`notes`, always writes `metrics` (numbers only). A fake-input report passes `cargo run --example rt_probe -- validate`; real output untested.
 - Steps that never printed a RESULT become `skip` with `observed: "not run"`.
 
 ## Riskiest guesses
