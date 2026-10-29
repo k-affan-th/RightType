@@ -1,0 +1,16 @@
+[package]
+name = "righttype-ffi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "C ABI over the RightType core engine (for the macOS app)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "righttype_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+righttype = { path = ".." }
+zeroize = "1"

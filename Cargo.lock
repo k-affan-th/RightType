@@ -272,6 +272,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "righttype-ffi"
+version = "0.1.0"
+dependencies = [
+ "righttype",
+ "zeroize",
+]
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

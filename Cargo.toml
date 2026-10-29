@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "ffi"]
+
 [package]
 name = "righttype"
 version = "2.6.3"
