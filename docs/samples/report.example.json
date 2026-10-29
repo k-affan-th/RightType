@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "tester": "nickname",
+  "created": "2026-10-30T10:00:00Z",
+  "tool": { "name": "rt-probe", "version": "0.1.0" },
+  "machine": { "os": "macOS", "version": "15.1", "build": "24B83", "arch": "arm64" },
+  "results": [
+    {
+      "id": "P2",
+      "status": "pass",
+      "observed": "tap created with Accessibility only",
+      "metrics": { "callback_us_p50": 12 },
+      "app": "com.apple.TextEdit",
+      "notes": "short note typed by the tester"
+    },
+    { "id": "S1", "status": "fail", "observed": "no keyDown seen in the password field" },
+    { "id": "W5", "status": "skip" }
+  ]
+}

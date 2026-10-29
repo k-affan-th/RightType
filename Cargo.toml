@@ -18,6 +18,12 @@ categories = ["text-processing"]
 name = "righttype"
 path = "src/lib.rs"
 
+# Report tooling for the Mac test plan (docs/MAC_TEST_PLAN.md).
+[[example]]
+name = "rt_probe"
+path = "examples/rt_probe.rs"
+test = true
+
 # The Windows tray application.
 [[bin]]
 name = "righttype"
