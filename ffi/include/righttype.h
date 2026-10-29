@@ -37,7 +37,7 @@ void rt_correction_free(RtCorrection *c);
 
 /* Auto corrects; Suggest/Manual pass keys through untouched. */
 int rt_set_mode(RtEngine *engine, int mode);
-/* Show Thai while a word is typed (nonzero = on). */
+/* Show Thai while a word is typed (nonzero = on); off judges words at their end. */
 int rt_set_live_typing(RtEngine *engine, int on);
 /* Report the active input source. */
 int rt_set_layout(RtEngine *engine, int layout);

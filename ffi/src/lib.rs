@@ -175,8 +175,7 @@ pub unsafe extern "C" fn rt_set_mode(engine: *mut RtEngine, mode: i32) -> i32 {
     })
 }
 
-/// Show Thai while a word is typed (on by default). Stored for the shell;
-/// `sim::Engine` does not read this flag yet (see docs/ROADMAP_MACOS.md).
+/// Show Thai while a word is typed (on by default); drives `Engine::live`.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle.
@@ -187,6 +186,7 @@ pub unsafe extern "C" fn rt_set_live_typing(engine: *mut RtEngine, on: i32) -> i
             return RT_ERR_NULL;
         };
         h.live_typing = on != 0;
+        h.engine.live = h.live_typing;
         RT_OK
     })
 }
