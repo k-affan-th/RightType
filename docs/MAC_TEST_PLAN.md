@@ -97,3 +97,9 @@
 |---|---|---|---|
 | `rt-probe` (Rust, `examples/` หรือ bin) | Rust | สร้าง/ตรวจ/สรุปรายงานตามสัญญาข้างบน ตรวจ self-check ของ engine ว่าผลเหมือนกันบนเครื่องนั้น | Windows |
 | `rt-mac-probe` | Swift script + shell | ข้อ P, T, S, K, W, I บน Mac ใช้ `swift file.swift` ไม่ต้องมี Xcode project | Mac เท่านั้น (ยังไม่เคยรัน) |
+
+## ช่องทางส่งชุดทดสอบและรับผล
+
+- ชุดทดสอบเผยแพร่เป็น **release ใน RightType-private** (`mac-probe-<เวอร์ชัน>`, แท็ก prerelease) สร้างไฟล์ด้วย `scripts/pack-mac-probe.sh` แล้ว `gh release create`
+- ผู้ทดสอบต้องเป็น collaborator ของ repo private ถึงจะเห็น release และเปิด issue ด้วยแม่แบบ "รายงานทดสอบ Mac" (label `mac-test`) ได้
+- เปลี่ยนสคริปต์เมื่อไร ออกเวอร์ชันใหม่ (`0.1.1`…) แล้วบอกเพื่อนโหลดใหม่ ห้ามแก้ไฟล์ใน release เดิมเงียบๆ
