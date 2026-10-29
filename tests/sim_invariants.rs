@@ -88,6 +88,48 @@ fn a_step_never_deletes_more_than_the_token_on_screen() {
 }
 
 #[test]
+fn the_reported_edit_reproduces_the_screen() {
+    let keys: Vec<char> = KEYS.chars().collect();
+    for seed in 0..300u64 {
+        let mut rng = Lcg(seed + 7);
+        let layout = if seed % 2 == 0 {
+            InputLayout::UsQwerty
+        } else {
+            InputLayout::ThaiKedmanee
+        };
+        let mut e = Engine::new(dict::english(), dict::thai(), layout);
+        let mut shell = String::new();
+        for _ in 0..120 {
+            let mut typed_backspace = false;
+            match rng.below(10) {
+                0 => e.boundary(' '),
+                1 => {
+                    e.backspace();
+                    typed_backspace = true;
+                }
+                _ => e.key(keys[rng.below(keys.len())]),
+            }
+            let edit = e.take_edit();
+            for _ in 0..edit.backspaces {
+                shell.pop();
+            }
+            shell.push_str(&edit.insert);
+            if typed_backspace && !edit.consumed {
+                shell.pop();
+            }
+            // What is left is the key the shell delivers itself (none if consumed).
+            let tail = e.screen.strip_prefix(shell.as_str());
+            assert!(
+                tail.is_some_and(|t| t.chars().count() <= 1 && (!edit.consumed || t.is_empty())),
+                "seed {seed}: shell {shell:?} vs screen {:?}, edit {edit:?}",
+                e.screen
+            );
+            shell = e.screen.clone();
+        }
+    }
+}
+
+#[test]
 fn with_righttype_off_the_screen_is_what_was_typed() {
     let keys: Vec<char> = KEYS.chars().collect();
     let mut rng = Lcg(7);

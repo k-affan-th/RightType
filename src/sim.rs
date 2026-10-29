@@ -51,6 +51,19 @@ pub struct Counters {
     pub layout_switches: usize,
 }
 
+/// What one call to the engine asks its shell to do, on top of the key itself.
+///
+/// A shell (the Windows hook, a macOS event tap, the FFI) deletes
+/// `backspaces` characters before the cursor, types `insert`, and — when
+/// `consumed` — does not deliver the original key (the insert already
+/// carries it). `screen` stays a simulation of the same edits for tests.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Edit {
+    pub backspaces: usize,
+    pub insert: String,
+    pub consumed: bool,
+}
+
 /// The hook's Auto-mode pipeline driving a simulated text box.
 pub struct Engine<'d> {
     en: &'d Dictionary,
@@ -70,9 +83,30 @@ pub struct Engine<'d> {
     /// Render Thai while the word is still being typed. Off = judge each word
     /// only at its boundary (a word-end mode).
     pub live: bool,
+    pending: Edit,
 }
 
 impl<'d> Engine<'d> {
+    /// The edit the last call(s) asked for; resets it.
+    pub fn take_edit(&mut self) -> Edit {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Delete `backspaces` characters, then type `insert`, on the simulated
+    /// screen and in the pending edit (later edits compose with earlier ones).
+    fn edit(&mut self, backspaces: usize, insert: &str) {
+        for _ in 0..backspaces {
+            self.screen.pop();
+        }
+        self.screen.push_str(insert);
+        let mut rest = backspaces;
+        while rest > 0 && self.pending.insert.pop().is_some() {
+            rest -= 1;
+        }
+        self.pending.backspaces += rest;
+        self.pending.insert.push_str(insert);
+    }
+
     pub fn new(en: &'d Dictionary, th: &'d Dictionary, layout: InputLayout) -> Self {
         Engine {
             en,
@@ -87,6 +121,7 @@ impl<'d> Engine<'d> {
             counters: Counters::default(),
             caps: false,
             live: true,
+            pending: Edit::default(),
         }
     }
 
@@ -234,23 +269,16 @@ impl<'d> Engine<'d> {
         // Thai typed in a wrong order (เเ for แ): the word put right.
         if detection.is_none() && self.layout == InputLayout::ThaiKedmanee {
             if let Some(fixed) = policy::thai_spelling(&word, self.th) {
-                for _ in 0..word.chars().count() {
-                    self.screen.pop();
-                }
-                self.screen.push_str(&fixed);
-                self.screen.push(boundary);
+                self.edit(word.chars().count(), &format!("{fixed}{boundary}"));
+                self.pending.consumed = true;
                 return;
             }
         }
         // CapsLock left on by accident: the word as meant, and CapsLock off.
         if detection.is_none() && self.caps {
             if let Some(meant) = policy::caps_accident(&word, self.layout, self.th) {
-                let n = word.chars().count();
-                for _ in 0..n {
-                    self.screen.pop();
-                }
-                self.screen.push_str(&meant);
-                self.screen.push(boundary);
+                self.edit(word.chars().count(), &format!("{meant}{boundary}"));
+                self.pending.consumed = true;
                 self.caps = false;
                 return;
             }
@@ -260,11 +288,8 @@ impl<'d> Engine<'d> {
                 // Every character of the token reached the app; the boundary
                 // was swallowed and is re-emitted after the correction.
                 let n = word.chars().count();
-                for _ in 0..n {
-                    self.screen.pop();
-                }
-                self.screen.push_str(&d.corrected);
-                self.screen.push(boundary);
+                self.edit(n, &format!("{}{boundary}", d.corrected));
+                self.pending.consumed = true;
                 self.counters.boundary_corrections += 1;
                 self.counters.injected_backspaces += n;
                 self.counters.injected_chars += d.corrected.chars().count() + 1;
@@ -329,10 +354,8 @@ impl<'d> Engine<'d> {
             }
         };
         let delta = render::delta(&assumed, &target);
-        for _ in 0..delta.backspaces {
-            self.screen.pop();
-        }
-        self.screen.push_str(&delta.insert);
+        self.edit(delta.backspaces, &delta.insert);
+        self.pending.consumed = true;
         self.counters.injected_backspaces += delta.backspaces;
         self.counters.injected_chars += delta.insert.chars().count();
 
@@ -374,10 +397,7 @@ impl<'d> Engine<'d> {
         };
         let shown = policy::shown_with_caps(run, self.caps);
         let delta = render::delta(&owned.rendered, &shown);
-        for _ in 0..delta.backspaces {
-            self.screen.pop();
-        }
-        self.screen.push_str(&delta.insert);
+        self.edit(delta.backspaces, &delta.insert);
         self.counters.withdrawals += 1;
     }
 
