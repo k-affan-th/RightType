@@ -218,7 +218,7 @@ const KB_PICK_Y: i32 = 98;
 const KB_TYPING_Y: i32 = 246;
 /// Taller than the General page's rows: a two-line description needs the room.
 const KB_ROW_H: i32 = 72;
-const KB_KEYS_Y: i32 = KB_TYPING_Y + 7 * KB_ROW_H + 8 + 56;
+const KB_KEYS_Y: i32 = KB_TYPING_Y + 8 * KB_ROW_H + 8 + 56;
 const KB_DEV_Y: i32 = KB_KEYS_Y + 3 * KB_ROW_H + 8 + 56;
 const KB_SHOW_Y: i32 = KB_DEV_Y + 2 * KB_ROW_H + 8 + 56;
 const KB_CARET_Y: i32 = KB_SHOW_Y + 2 * KB_ROW_H + 8 + 56;
@@ -293,6 +293,7 @@ struct Ids {
     kb_detected: u16,
     kb_addresses: u16,
     kb_complete: u16,
+    kb_live: u16,
     kb_grave: u16,
     kb_guard: u16,
     kb_accents: u16,
@@ -843,6 +844,23 @@ fn open_on(page: u8) {
         kb_row(KB_TYPING_Y, 6),
         true,
         tr(T::RowCtrlHold),
+        p.surface,
+        k,
+    );
+    let kb_live = s.toggle_icon(
+        tr(T::RowLiveTyping),
+        tr(T::SubLiveTypingShort),
+        icons::SPELLING,
+        kb_row(KB_TYPING_Y, 7),
+        p.surface,
+        k,
+    );
+    s.info_after(
+        tr(T::InfoMore),
+        tr(T::SubLiveTyping),
+        kb_row(KB_TYPING_Y, 7),
+        true,
+        tr(T::RowLiveTyping),
         p.surface,
         k,
     );
@@ -1714,6 +1732,7 @@ fn open_on(page: u8) {
         kb_detected,
         kb_addresses,
         kb_complete,
+        kb_live,
         kb_grave,
         kb_guard,
         kb_accents,
@@ -1891,6 +1910,7 @@ fn sync(win: &SettingsWindow) {
     s.set_text(ids.kb_detected, &detected_keyboards_line());
     s.set_checked(ids.kb_addresses, righttype::policy::fixes_addresses());
     s.set_checked(ids.kb_complete, hook::completes_thai());
+    s.set_checked(ids.kb_live, hook::live_typing());
     s.set_checked(ids.kb_grave, hook::grave_types());
     s.set_checked(ids.kb_guard, hook::guards_switch());
     s.set_checked(ids.kb_accents, hook::holds_for_accents());
@@ -2111,6 +2131,9 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         }
     } else if id == ids.kb_addresses {
         righttype::policy::set_fixes_addresses(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_live {
+        hook::set_live_typing(s.checked(id));
         config::persist();
     } else if id == ids.kb_complete {
         hook::set_completes_thai(s.checked(id));
@@ -3125,7 +3148,7 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             // The page scrolls: everything moves up by the scroll.
             let dy = ui::page_scroll();
             card(g, rect(X0, KB_PICK_Y - dy, CW, 100));
-            card(g, rect(X0, KB_TYPING_Y - dy, CW, 7 * KB_ROW_H + 8));
+            card(g, rect(X0, KB_TYPING_Y - dy, CW, 8 * KB_ROW_H + 8));
             for i in 1..7 {
                 divider(hdc, X0 + 16, KB_TYPING_Y + i * KB_ROW_H + 2 - dy, CW - 32);
             }

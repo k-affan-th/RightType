@@ -84,6 +84,8 @@ pub struct Config {
     /// Auto shows Thai while the word is being typed. Off: each word is judged
     /// only at its end (see docs/MODES_ANALYSIS.md).
     pub live_typing: bool,
+    /// Keep live typing on in code editors too (they start with it off).
+    pub live_typing_in_editors: bool,
     /// Ctrl+Backspace deletes one Thai word rather than the whole run.
     pub delete_thai_words: bool,
     /// Hold Enter in chat apps when the message looks typed on the wrong
@@ -215,6 +217,7 @@ impl Default for Config {
             fix_spelling: false,
             fix_hyphens: true,
             live_typing: true,
+            live_typing_in_editors: false,
             delete_thai_words: true,
             guard_enter: true,
             chat_apps: Vec::new(),
@@ -285,6 +288,7 @@ pub fn apply(cfg: &Config) {
     hook::set_fixes_spelling(cfg.fix_spelling);
     hook::set_fixes_hyphens(cfg.fix_hyphens);
     hook::set_live_typing(cfg.live_typing);
+    hook::set_live_typing_in_editors(cfg.live_typing_in_editors);
     hook::set_deletes_thai_words(cfg.delete_thai_words);
     hook::set_guards_enter(cfg.guard_enter);
     hook::set_chat_apps(cfg.chat_apps.clone());
@@ -564,6 +568,7 @@ fn snapshot() -> Config {
         fix_spelling: hook::fixes_spelling(),
         fix_hyphens: hook::fixes_hyphens(),
         live_typing: hook::live_typing(),
+        live_typing_in_editors: hook::live_typing_in_editors(),
         delete_thai_words: hook::deletes_thai_words(),
         guard_enter: hook::guards_enter(),
         chat_apps: hook::chat_apps(),

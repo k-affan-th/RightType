@@ -266,6 +266,9 @@ texts! {
     RowAddresses => "Web addresses, email and numbers", "ที่อยู่เว็บ อีเมล และตัวเลข";
     SubAddressesShort => "Fixes name@gmail.com, www.…, 100, 10:30.", "แก้ name@gmail.com, www.…, 100, 10:30 ให้ถูก";
     SubAddresses => "Typed with the Thai keyboard on, they come back: name@gmail.com, www.…, 100, 10:30.", "พิมพ์ตอนแป้นไทยเปิดอยู่ แก้กลับให้ เช่น name@gmail.com, www.…, 100, 10:30";
+    RowLiveTyping => "Show Thai while typing", "แสดงภาษาไทยขณะพิมพ์";
+    SubLiveTypingShort => "Auto turns letters into Thai as you type. Off: at the end of each word.", "โหมดอัตโนมัติแปลงเป็นไทยขณะพิมพ์ ถ้าปิด จะแปลงเมื่อจบคำ";
+    SubLiveTyping => "Off, each word is judged only when it ends. Code editors start with this off; turn it on to override.", "ถ้าปิด จะตัดสินแต่ละคำเมื่อจบคำเท่านั้น โปรแกรมเขียนโค้ดเริ่มต้นด้วยการปิดไว้ เปิดเพื่อใช้ในโปรแกรมเหล่านั้นด้วย";
     RowComplete => "Finish long Thai words with Tab", "เติมคำไทยยาวด้วย Tab";
     SubCompleteShort => "Shows the rest of a long word; Tab takes it.", "แสดงส่วนที่เหลือของคำยาว กด Tab เพื่อเติม";
     SubComplete => "When only one word can follow, the rest is shown next to the cursor; Tab takes it.", "เมื่อเหลือคำเดียวที่เป็นไปได้ จะแสดงส่วนที่เหลือข้างเคอร์เซอร์ กด Tab เพื่อเติม";

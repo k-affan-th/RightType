@@ -613,6 +613,25 @@ pub fn set_live_typing(on: bool) {
     LIVE_TYPING.store(on, Ordering::Relaxed);
 }
 
+/// Code editors start with live typing off; this keeps it on there too.
+static LIVE_TYPING_IN_EDITORS: AtomicBool = AtomicBool::new(false);
+
+pub fn live_typing_in_editors() -> bool {
+    LIVE_TYPING_IN_EDITORS.load(Ordering::Relaxed)
+}
+
+pub fn set_live_typing_in_editors(on: bool) {
+    LIVE_TYPING_IN_EDITORS.store(on, Ordering::Relaxed);
+}
+
+/// Live typing in the focused program: the setting, except in code editors
+/// unless the user kept it on there.
+fn live_typing_here() -> bool {
+    live_typing()
+        && (live_typing_in_editors()
+            || !current_app().is_some_and(|e| righttype::code::is_code_editor(&e)))
+}
+
 /// What to do about a key that changes how the next keys type (NumLock off
 /// on the keypad, Insert): nothing, say so, or put it right.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2992,7 +3011,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         // keyboard has been switched), never rewritten key by key.
         if may_reconcile
             && mode_now == Mode::Auto
-            && live_typing()
+            && live_typing_here()
             && !tags_language_here()
             && STATE.with(|s| s.borrow().mark == TokenMark::Plain)
             && policy::supported_layout_id(layout_id(effective_layout()))
