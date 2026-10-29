@@ -22,8 +22,19 @@
 | ถอนสิทธิ์ขณะ tap ทำงาน | มีรายงานว่าถอน Accessibility ขณะ tap ทำงานแล้ว input ทั้งระบบค้างจนรีสตาร์ต ([Apple Forums](https://developer.apple.com/forums/thread/844416), [Apple Forums](https://developer.apple.com/forums/thread/735204)) | กลาง: ต้องมีการกู้/ปิด tap เองอย่างระวัง และเทสต์ขั้นตอนนี้ก่อนปล่อย |
 | Secure Event Input | เป็นแฟล็กทั้งระบบแบบนับอ้างอิง แอปใดทิ้งไว้ค้าง (มีรายงานจาก Cursor และ 1Password) จะทำให้ tap ของทุกแอปใช้ไม่ได้ ([TN2150](https://developer.apple.com/library/mac/technotes/tn2150/_index.html), [Cursor forum](https://forum.cursor.com/t/cursor-leaks-secure-event-input-breaks-all-system-wide-input-taps-until-quit-or-screen-lock/167585)) | สูง: ช่องรหัสผ่านถูกกันให้เองดีต่อความเป็นส่วนตัว แต่ผู้ใช้จะเห็นว่า "RightType เงียบ" ต้องตรวจด้วย `IsSecureEventInputEnabled` แล้วบอกในเมนูบาร์ว่าถูกกันเพราะอะไร |
 | เปิดแอปที่ไม่ได้ notarize | macOS 15 ตัดการ Control-click เพื่อข้าม Gatekeeper เหลือ System Settings → Privacy & Security → Open Anyway ([MacRumors](https://www.macrumors.com/2024/08/06/macos-sequoia-gatekeeper-security-change/)) | สูง: ผู้ใช้ทั่วไปจะติดขั้นนี้ การ notarize จึงเป็นเงื่อนไขของการแจกจริง ไม่ใช่ของแต่งเติม |
-| ค่าสมัคร Developer Program | ไม่ได้ผลจากการค้นรอบนี้ | ต้องดูจากเว็บ Apple ก่อนตัดสินใจ |
-| `kCGEventTapDisabledByTimeout` | ไม่ได้ผลจากการค้นรอบนี้ แต่ PLAN เดิมและพอร์ตของ soraxtend ใช้รูปแบบ "เปิด tap ใหม่เมื่อถูกปิด" และบันทึกว่า AX call ช้าใน VS Code ทำให้ tap หลุด | กลาง: ใช้ข้อมูลจากพอร์ตเดิม แล้วยืนยันบน Mac |
+| ค่าสมัคร Developer Program | 99 USD ต่อปี และ Notarization/Developer ID เป็นสิทธิ์ของสมาชิกที่จ่ายเท่านั้น ([Apple](https://developer.apple.com/support/compare-memberships), [Flavio Copes](https://flaviocopes.com/apple-developer-free-vs-paid/)) | สูง (ตัวเลขจากหน้า Apple) |
+| `kCGEventTapDisabledByTimeout` | แนวปฏิบัติที่พบทั่วไป: เมื่อ callback ช้าเกินระบบปิด tap ให้เปิดใหม่ด้วย `CGEventTapEnable` แต่ **ต้องแยกกรณี "ปิดเพราะ timeout" (เปิดใหม่ได้) ออกจาก "ปิดโดยผู้ใช้/แอปอื่น" (ไม่ควรเปิดทับ)** ([SDL](https://git.axiodl.com/encounter/SDL/commit/51ccc9ed8cab7bf1e3ea293328f2e382eceaf273), [VLC](https://mailman.videolan.org/pipermail/vlc-commits/2021-April/065145.html)) และต้องทำงานใน callback ให้น้อยที่สุด การเปิดใหม่อย่างเดียวไม่แก้ callback ที่ช้า | กลาง: ไม่มีข้อความทางการจาก Apple ในผลค้น |
+| คู่แข่งบน Mac | **Unfumble** (รองรับไทย, ทำงานบนเครื่อง, ไม่ทราบสิทธิ์ที่ขอ), LangPilot (Accessibility + Input Monitoring; ไม่มีไทย), LangSwitcher (MIT; ตัวอย่างเป็นรัสเซีย), Kright ([Product Hunt](https://www.producthunt.com/products/unfumble-autopilot-for-your-keyboard), [LangPilot](https://github.com/SC1882/LangPilot)) | กลาง: ตลาดไม่ว่าง ข้อได้เปรียบของเราคือความแม่นยำที่วัดได้ (audit/benchmark) และไม่มีเครือข่าย |
+
+## 2.1 ทางเลือกที่น่าสนใจ: ทำเป็น Input Method (InputMethodKit)
+
+ทุกแนวทางข้างบนใช้ event tap + ยิงปุ่มสังเคราะห์ ซึ่งต้องขอ Accessibility/Input Monitoring และเป็นที่มาของปัญหาเรื่อง timeout, Secure Input และการแข่งกับแอป ทางออกที่ต่างออกไปคือทำ RightType เป็น **input source ของตัวเอง** (`IMKInputController`) ให้ผู้ใช้เลือกเป็นแป้นเดียวแทนการสลับ TH/EN
+
+- ระหว่างพิมพ์ แสดงคำเป็น *marked text* (ข้อความขีดเส้นใต้ที่ยังไม่ยืนยัน) แล้วตัดสินทั้งคำตอนเว้นวรรคก่อนค่อย commit **ไม่ต้องลบข้อความที่ส่งเข้าแอปไปแล้ว** จึงไม่มีการแข่งกับแอปและ backspace หลุด
+- ตรงกับผล benchmark: การตัดสินตอนจบคำ ([MODES_ANALYSIS](MODES_ANALYSIS.md)) แม่นเท่า live และ marked text ให้ผู้ใช้เห็นของถูกระหว่างพิมพ์ได้อยู่แล้ว
+- macOS สลับเป็นแป้น ASCII ในช่องรหัสผ่านเอง ความเป็นส่วนตัวดีโดยโครงสร้าง
+- ข้อเสีย/ความไม่แน่นอน: ผู้ใช้ต้องเพิ่ม RightType เป็น input source ใน System Settings; แอปบางตัวรองรับ marked text ไม่ดี; ยังไม่มีแหล่งที่ยืนยันว่าไม่ต้องขอสิทธิ์ใดเลย และผลค้นไม่ยืนยันพฤติกรรมของ `setMarkedText`/`insertText` เมื่อ Secure Input เปิด ([Apple: IMKInputController](https://developer.apple.com/documentation/inputmethodkit/imkinputcontroller.md), ตัวอย่างโค้ด [vChewing](https://testgitea.trustie.net/floraachy/vChewing-macOS/commit/950288c682c8ff4d6f77208b841c9296fc56ed67))
+- วิธีตัดสิน: ทำ **spike** เล็ก (1–2 วันบน Mac) ที่ echo ปุ่ม Kedmanee/US ผ่าน marked text แล้ววัด 3 อย่างใน TextEdit, Safari, Chrome, VS Code, Terminal: ขอสิทธิ์อะไรบ้าง, marked text แสดงถูกไหม, ผ่านช่องรหัสผ่านอย่างไร ถ้าผ่านก็ย้าย M3/M4 ไปทางนี้ (event tap เหลือเป็นทางสำรอง)
 
 ## 3. สถาปัตยกรรมที่เสนอ
 
@@ -41,6 +52,7 @@
 | E0 | แยก engine OS-free จาก `hook.rs`/`sim.rs` | Windows | `typing_benchmark` และ `false_positive_audit` ได้ผลเท่าเดิมทุกตัวเลข; hook ใช้ engine ใหม่; เทสต์สุ่มใน `tests/sim_invariants.rs` ผ่าน |
 | E1 | `righttype-ffi` + header + เทสต์ NULL/UTF-8 | Windows + CI Mac | CI `macos` ลิงก์และเรียกได้ |
 | M1 | Fix Text preview (PR #25) | Mac (KitCJX) | rebase แก้ conflict, CI ผ่าน, merge |
+| S0 | Spike: Input Method (IMK) ตาม §2.1 เทียบกับ event tap | Mac | ตารางผล 3 ข้อ × 5 แอป แล้วตัดสินเส้นทาง M3/M4 |
 | M1.5 | macOS Service / Quick Action / Shortcuts | Mac | เลือกข้อความใน TextEdit, Safari, VS Code แล้วแก้ได้โดยไม่ขอสิทธิ์ |
 | M2 | แก้ข้อความที่เลือกผ่าน Accessibility | Mac | ปฏิเสธช่องรหัสผ่าน/ช่องอ่านอย่างเดียว, ไม่แตะเมื่อโฟกัสเปลี่ยน, undo ใช้ได้ |
 | M3 | event tap + แก้คำล่าสุด (Manual) | Mac | พิมพ์เร็ว, สลับ input source, สระไทยซ้อน, ถอนสิทธิ์กลางทางแล้วไม่ทำให้ระบบค้าง |
