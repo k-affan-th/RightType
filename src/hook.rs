@@ -601,6 +601,18 @@ pub fn set_fixes_hyphens(on: bool) {
     FIX_HYPHENS.store(on, Ordering::Relaxed);
 }
 
+/// Auto shows Thai while a word is typed (on by default). Off, a word is judged
+/// only at its boundary, as in programs that tag text by language.
+static LIVE_TYPING: AtomicBool = AtomicBool::new(true);
+
+pub fn live_typing() -> bool {
+    LIVE_TYPING.load(Ordering::Relaxed)
+}
+
+pub fn set_live_typing(on: bool) {
+    LIVE_TYPING.store(on, Ordering::Relaxed);
+}
+
 /// What to do about a key that changes how the next keys type (NumLock off
 /// on the keypad, Insert): nothing, say so, or put it right.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2980,6 +2992,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         // keyboard has been switched), never rewritten key by key.
         if may_reconcile
             && mode_now == Mode::Auto
+            && live_typing()
             && !tags_language_here()
             && STATE.with(|s| s.borrow().mark == TokenMark::Plain)
             && policy::supported_layout_id(layout_id(effective_layout()))
