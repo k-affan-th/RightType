@@ -49,6 +49,8 @@ struct Scenario {
     name: &'static str,
     righttype: bool,
     forget: f64,
+    /// Thai is rendered while typing (Auto); off = fixed only at the word's end.
+    live: bool,
 }
 
 const SCENARIOS: &[Scenario] = &[
@@ -56,36 +58,61 @@ const SCENARIOS: &[Scenario] = &[
         name: "Without RightType — always switches correctly",
         righttype: false,
         forget: 0.0,
+        live: true,
     },
     Scenario {
         name: "Without RightType — forgets to switch 20% of the time",
         righttype: false,
         forget: 0.2,
+        live: true,
     },
     Scenario {
         name: "Without RightType — forgets 50%",
         righttype: false,
         forget: 0.5,
+        live: true,
     },
     Scenario {
         name: "With RightType — always switches correctly",
         righttype: true,
         forget: 0.0,
+        live: true,
     },
     Scenario {
         name: "With RightType — forgets 20%",
         righttype: true,
         forget: 0.2,
+        live: true,
     },
     Scenario {
         name: "With RightType — forgets 50%",
         righttype: true,
         forget: 0.5,
+        live: true,
     },
     Scenario {
         name: "With RightType — never switches (relies on RightType)",
         righttype: true,
         forget: 1.0,
+        live: true,
+    },
+    Scenario {
+        name: "Word-end only — forgets 20%",
+        righttype: true,
+        forget: 0.2,
+        live: false,
+    },
+    Scenario {
+        name: "Word-end only — forgets 50%",
+        righttype: true,
+        forget: 0.5,
+        live: false,
+    },
+    Scenario {
+        name: "Word-end only — never switches",
+        righttype: true,
+        forget: 1.0,
+        live: false,
     },
 ];
 
@@ -174,6 +201,9 @@ struct Outcome {
     /// Words that needed the other layout and RightType fixed by itself.
     auto_fixed: usize,
     wrong_layout_words: usize,
+    /// Keystrokes after which the word being typed showed something other than
+    /// the prefix of the intended word (what the typist sees mid-word).
+    shown_wrong: usize,
     final_ok: bool,
     examples: Vec<(String, String, bool)>,
     latencies: Vec<Duration>,
@@ -193,11 +223,18 @@ fn last_word(screen: &str) -> &str {
     body.rsplit([' ', '\n']).next().unwrap_or(body)
 }
 
+/// The text after the last separator, trailing separators included (empty
+/// right after a Space).
+fn last_token(screen: &str) -> &str {
+    screen.rsplit([' ', '\n']).next().unwrap_or("")
+}
+
 fn run(s: Scenario, seed: u64) -> Outcome {
     let en = dict::english();
     let th = dict::thai();
     let mut e = Engine::new(en, th, InputLayout::UsQwerty);
     e.enabled = s.righttype;
+    e.live = s.live;
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
     let mut o = Outcome::default();
 
@@ -244,6 +281,10 @@ fn run(s: Scenario, seed: u64) -> Outcome {
             for k in keys {
                 timed(&mut o, &mut || e.key(k));
                 o.keys += 1;
+                let shown = last_token(&e.screen);
+                if forgot_any && !word.starts_with(shown) {
+                    o.shown_wrong += 1;
+                }
             }
         }
         timed(&mut o, &mut || e.boundary(*sep));
@@ -350,8 +391,8 @@ fn main() {
         (60.0 / T_KEY).round()
     ));
     push(String::new());
-    push("| Scenario | Words wrong after Space | …of which RightType changed a correctly typed word | Fixed by RightType | Manual switches | Extra keystrokes | Est. time | Speed (chars/min) | vs. perfect typist |".into());
-    push("|---|---|---|---|---|---|---|---|---|".into());
+    push("| Scenario | Words wrong after Space | …of which RightType changed a correctly typed word | Fixed by RightType | Manual switches | Extra keystrokes | Est. time | Speed (chars/min) | vs. perfect typist | Keys shown wrong mid-word |".into());
+    push("|---|---|---|---|---|---|---|---|---|---|".into());
 
     let mut baseline = 0.0;
     let mut all_latencies: Vec<Duration> = Vec::new();
@@ -387,7 +428,7 @@ fn main() {
             ));
         }
         push(format!(
-            "| {} | {:.1} | {:.1} | {:.1} of {:.1} | {:.1} | {:.0} | {:.0} s | {:.0} | {:+.1}% |",
+            "| {} | {:.1} | {:.1} | {:.1} of {:.1} | {:.1} | {:.0} | {:.0} s | {:.0} | {:+.1}% | {:.0} |",
             s.name,
             f(&|o| o.wrong_words as f64),
             f(&|o| o.false_changes as f64),
@@ -397,7 +438,8 @@ fn main() {
             extra.max(0.0),
             secs,
             cpm,
-            (secs / baseline - 1.0) * 100.0
+            (secs / baseline - 1.0) * 100.0,
+            f(&|o| o.shown_wrong as f64)
         ));
         for o in &outcomes {
             if s.righttype {

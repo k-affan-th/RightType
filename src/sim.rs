@@ -67,6 +67,9 @@ pub struct Engine<'d> {
     pub counters: Counters,
     /// CapsLock is on: letters on the English layout show in the other case.
     pub caps: bool,
+    /// Render Thai while the word is still being typed. Off = judge each word
+    /// only at its boundary (a word-end mode).
+    pub live: bool,
 }
 
 impl<'d> Engine<'d> {
@@ -83,6 +86,7 @@ impl<'d> Engine<'d> {
             screen: String::new(),
             counters: Counters::default(),
             caps: false,
+            live: true,
         }
     }
 
@@ -135,7 +139,10 @@ impl<'d> Engine<'d> {
             InputLayout::ThaiKedmanee => en_to_th(&key.to_string()).chars().next().unwrap_or(key),
         };
         self.buf.observe(Key::Char(meant));
-        if self.mark == Mark::Plain && self.layout == InputLayout::UsQwerty && self.reconcile_run()
+        if self.live
+            && self.mark == Mark::Plain
+            && self.layout == InputLayout::UsQwerty
+            && self.reconcile_run()
         {
             return;
         }
@@ -164,7 +171,8 @@ impl<'d> Engine<'d> {
             return;
         }
         self.buf.observe(Key::Backspace);
-        if self.owned.is_some()
+        if self.live
+            && self.owned.is_some()
             && self.mark == Mark::Plain
             && self.layout == InputLayout::UsQwerty
             && self.reconcile_run()
