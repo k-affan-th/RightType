@@ -33,7 +33,11 @@
 3. โหมดแก้เมื่อจบคำ (Semi-auto) เป็นนโยบาย OS-free ตรวจด้วย audit เดิม
 4. ทบทวนโหมด Code เทียบกับ "editor เริ่มที่ Manual" ตัดสินด้วย benchmark
 
-## เฟส 2: macOS (ตาม PLAN_MACOS ใน PR #25)
+## เฟส 2: macOS
+
+แผนละเอียดและผลค้นคว้า: [ROADMAP_MACOS.md](ROADMAP_MACOS.md) (ลำดับ E0 → E1 → M1…M5 ที่นั่นแทนตารางด้านล่าง) ส่วนโหมดดู [MODES_ANALYSIS.md](MODES_ANALYSIS.md)
+
+เดิม (ตาม PLAN_MACOS ใน PR #25):
 
 | ขั้น | เนื้อหา | หลักฐานก่อนจบ |
 |---|---|---|
