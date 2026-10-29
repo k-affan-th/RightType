@@ -30,6 +30,8 @@ pub const RT_LAYOUT_THAI: i32 = 1;
 #[repr(C)]
 pub struct RtCorrection {
     pub backspaces: u32,
+    /// Nonzero: do not deliver the original key (`text` already carries it).
+    pub consumed: i32,
     /// NUL-terminated UTF-8, or NULL when there is nothing to type.
     /// Release with `rt_correction_free`.
     pub text: *mut c_char,
@@ -67,42 +69,47 @@ unsafe fn one_char(p: *const c_char, len: usize) -> Result<char, i32> {
 unsafe fn clear_out(out: *mut RtCorrection) {
     if !out.is_null() {
         (*out).backspaces = 0;
+        (*out).consumed = 0;
         (*out).text = ptr::null_mut();
     }
 }
 
-/// Run `act` on the engine and report how the screen changed.
+/// Run `act` on the engine and report the shell action it asks for.
 unsafe fn apply(
     h: &mut RtEngine,
     out: *mut RtCorrection,
     act: impl FnOnce(&mut Engine<'static>),
 ) -> i32 {
-    let mut before: Vec<char> = h.engine.screen.chars().collect();
+    let _ = h.engine.take_edit();
     act(&mut h.engine);
-    let after: Vec<char> = h.engine.screen.chars().collect();
-    let common = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
-    let backspaces = (before.len() - common) as u32;
-    let text: String = after[common..].iter().collect();
-    before.iter_mut().for_each(|c| c.zeroize());
-    if after.len() > SCREEN_MAX {
-        let keep: String = after[after.len() - SCREEN_KEEP..].iter().collect();
+    let mut edit = h.engine.take_edit();
+    // The simulated text box is not needed here; keep it from growing.
+    if h.engine.screen.chars().count() > SCREEN_MAX {
+        let n = h.engine.screen.chars().count();
+        let keep: String = h.engine.screen.chars().skip(n - SCREEN_KEEP).collect();
         h.engine.screen.zeroize();
         h.engine.screen = keep;
     }
-    if out.is_null() {
-        return RT_OK;
-    }
-    let text = if text.is_empty() {
-        ptr::null_mut()
+    let result = if out.is_null() {
+        RT_OK
     } else {
-        match CString::new(text) {
-            Ok(c) => c.into_raw(),
-            Err(_) => return RT_ERR_ARG,
+        let text = if edit.insert.is_empty() {
+            Ok(ptr::null_mut())
+        } else {
+            CString::new(edit.insert.as_str()).map(CString::into_raw)
+        };
+        match text {
+            Ok(text) => {
+                (*out).backspaces = edit.backspaces as u32;
+                (*out).consumed = edit.consumed as i32;
+                (*out).text = text;
+                RT_OK
+            }
+            Err(_) => RT_ERR_ARG,
         }
     };
-    (*out).backspaces = backspaces;
-    (*out).text = text;
-    RT_OK
+    edit.insert.zeroize();
+    result
 }
 
 /// Create an engine (Auto, live typing on, US layout active). NULL on failure.
@@ -147,6 +154,7 @@ pub unsafe extern "C" fn rt_correction_free(c: *mut RtCorrection) {
     let s = CString::from_raw((*c).text);
     (*c).text = ptr::null_mut();
     (*c).backspaces = 0;
+    (*c).consumed = 0;
     let mut bytes = s.into_bytes();
     bytes.zeroize();
 }
@@ -295,17 +303,21 @@ mod tests {
     fn empty() -> RtCorrection {
         RtCorrection {
             backspaces: 0,
+            consumed: 0,
             text: ptr::null_mut(),
         }
     }
 
     /// Apply a correction to a simulated text box and free it.
-    unsafe fn land(typed: &mut String, out: &mut RtCorrection) {
+    unsafe fn land(typed: &mut String, out: &mut RtCorrection, key: &str) {
         for _ in 0..out.backspaces {
             typed.pop();
         }
         if !out.text.is_null() {
             typed.push_str(CStr::from_ptr(out.text).to_str().unwrap());
+        }
+        if out.consumed == 0 {
+            typed.push_str(key);
         }
         rt_correction_free(out);
     }
@@ -337,10 +349,10 @@ mod tests {
             for ch in "l;ylfu".chars() {
                 let s = ch.to_string();
                 assert_eq!(rt_key(h, s.as_ptr() as _, s.len(), 0, 0, &mut out), RT_OK);
-                land(&mut typed, &mut out);
+                land(&mut typed, &mut out, &s);
             }
             assert_eq!(rt_boundary(h, b" ".as_ptr() as _, 1, &mut out), RT_OK);
-            land(&mut typed, &mut out);
+            land(&mut typed, &mut out, " ");
             assert_eq!(typed, "สวัสดี ");
             rt_engine_free(&mut h);
         }
@@ -356,6 +368,7 @@ mod tests {
             rt_engine_free(ptr::null_mut());
             let mut c = RtCorrection {
                 backspaces: 1,
+                consumed: 0,
                 text: CString::new("x").unwrap().into_raw(),
             };
             rt_correction_free(&mut c);
@@ -375,10 +388,10 @@ mod tests {
             for ch in "l;ylfu".chars() {
                 let s = ch.to_string();
                 rt_key(h, s.as_ptr() as _, s.len(), 0, 0, &mut out);
-                land(&mut typed, &mut out);
+                land(&mut typed, &mut out, &s);
             }
             rt_boundary(h, b" ".as_ptr() as _, 1, &mut out);
-            land(&mut typed, &mut out);
+            land(&mut typed, &mut out, " ");
             assert_eq!(typed, "l;ylfu ");
             rt_engine_free(&mut h);
         }

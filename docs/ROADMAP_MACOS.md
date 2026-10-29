@@ -87,7 +87,7 @@ E0 และ E1 ไม่ต้องใช้ Mac จึงเริ่มไ�
 Header เขียนมือที่ `ffi/include/righttype.h`; ห่อ `sim::Engine` ตามที่เป็นอยู่ ไม่แก้ `sim.rs`
 
 - `rt_engine_free(RtEngine **)` และ `rt_correction_free(RtCorrection *)` รับตัวชี้ของตัวชี้แล้วเซ็ตเป็น NULL เพื่อให้ free ซ้ำปลอดภัย
-- ผลลัพธ์คือ `RtCorrection {backspaces, text}` ได้จากการเทียบ `engine.screen` ก่อน/หลัง (ไม่ต้องแก้ engine); `text` เป็น NULL เมื่อไม่มีอะไรต้องพิมพ์
+- ผลลัพธ์คือ `RtCorrection {backspaces, consumed, text}` จาก `Engine::take_edit()`: ลบ `backspaces` พิมพ์ `text` และถ้า `consumed` ไม่ส่งปุ่มเดิมต่อ; `text` เป็น NULL เมื่อไม่มีอะไรต้องพิมพ์
 - โหมด: มีแต่ Auto ที่ engine ทำจริง; Suggest/Manual ทำให้ engine ผ่านปุ่มตรง ๆ (ฝั่ง Swift เรียกแก้ข้อความเองภายหลัง)
 - `shift` ทำให้ตัวพิมพ์เล็กเป็นใหญ่เท่านั้น ส่วนสัญลักษณ์ให้ส่งตัวที่พิมพ์ด้วย Shift มาตรง ๆ
 - โปรไฟล์ release ของ workspace ใช้ `panic = "abort"` ทำให้ `catch_unwind` ไม่ทำงานในบิลด์ release; ถ้าต้องการให้จับ panic ได้ต้องตั้งโปรไฟล์ของ staticlib แยก

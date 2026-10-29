@@ -22,9 +22,11 @@ enum { RT_LAYOUT_US = 0, RT_LAYOUT_THAI = 1 };
 
 typedef struct RtEngine RtEngine;
 
-/* Delete `backspaces` characters before the caret, then type `text`. */
+/* Delete `backspaces` characters before the caret, type `text`, and when
+ * `consumed` swallow the original key. */
 typedef struct {
     uint32_t backspaces;
+    int32_t consumed;   /* nonzero: do not deliver the original key; text carries it */
     char *text; /* NUL-terminated UTF-8, or NULL if nothing to type */
 } RtCorrection;
 
