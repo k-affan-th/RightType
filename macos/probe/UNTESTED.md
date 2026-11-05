@@ -15,6 +15,12 @@ Written on Windows from memory of public APIs. Expect compile errors and wrong g
 - `CGPreflightListenEventAccess()` and `AXIsProcessTrusted()` reflect a revoke while the process runs. If they do not, P5 reports `skip` ("revoke not observed").
 - Creating a tap without permission returns nil (does not hang), and the OS prompt may or may not appear (P1 asks the tester what they saw).
 
+**Permission gate (`preflight.swift`, `need_state` in `run.sh`)**
+- Reads `AXIsProcessTrusted()` / `CGPreflightListenEventAccess()` in a fresh `swift` process each time, assuming a grant made while `run.sh` waits is visible to the next process. If a grant needs a terminal restart, the tester can answer `f` to go on anyway.
+- The `x-apple.systempreferences:...Privacy_Accessibility` / `Privacy_ListenEvent` URLs open the right panes (remembered, unchecked on macOS 27).
+- A step that dies leaves `CRASH <step> rc=<n>` in the lines file; `assemble.py` copies the exit code into the provisional row.
+- `.github/workflows/macos.yml` compiles every script, builds the spike and runs `run.sh` with all steps skipped on a hosted Mac. It cannot grant permissions or press keys.
+
 **Taps and timing**
 - Timeouts are delivered as `.tapDisabledByTimeout` to our own callback; whether 200 ms triggers one is unknown (T1 escalates to 1.5 s). Re-enable happens only on timeout, never on user-input disable.
 - `readLine()` is always preceded by pumping the run loop so a live tap is never starved; the pump uses `poll` on fd 0.

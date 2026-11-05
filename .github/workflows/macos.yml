@@ -1,0 +1,89 @@
+name: macOS
+
+# Catches on a hosted Mac what used to take a tester round trip: Swift scripts that do not
+# compile, a run.sh that breaks on macOS's bash 3.2, a report the validator rejects, and the
+# shared Rust core misbehaving on Apple silicon.
+#
+# What it cannot do: grant Accessibility / Input Monitoring or press real keys, so the tap,
+# Secure Input and injection results (P/T/S/W) still come from a person on a real Mac.
+# macOS runners bill at 10x on private repositories; the paths filter keeps runs rare.
+
+on:
+  push:
+    paths:
+      - "macos/**"
+      - "ffi/**"
+      - "src/**"
+      - "examples/rt_probe.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "macos/**"
+      - "ffi/**"
+      - "src/**"
+      - "examples/rt_probe.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Machine
+      run: |
+        sw_vers
+        uname -m
+        swift --version
+        bash --version | head -1
+
+    # The shared core, on Apple silicon, plus the C bridge the Mac app will call.
+    - name: Rust tests
+      run: cargo test --workspace --all-targets
+    - name: Core self-check
+      run: cargo run --example rt_probe -- selfcheck
+
+    # Every probe script is compiled exactly as the tester's `swift file.swift` would
+    # (default language mode of this toolchain), but to a binary so the link step runs too.
+    - name: Compile probe scripts
+      run: |
+        mkdir -p "$RUNNER_TEMP/probe-bin"
+        for f in macos/probe/*.swift; do
+          echo "::group::$f"
+          swiftc -o "$RUNNER_TEMP/probe-bin/$(basename "$f" .swift)" "$f"
+          echo "::endgroup::"
+        done
+    - name: Build input-method spike
+      run: bash macos/probe/imk-spike/build.sh
+
+    # What the permission gate sees on a runner. Informational: it shows whether a hosted Mac
+    # could ever run the tap tests (expected: no grants, so no tap).
+    - name: Permission state on this runner
+      continue-on-error: true
+      run: swift macos/probe/preflight.swift tap
+
+    # run.sh end to end with every question answered "skip": exercises bash 3.2, the helper
+    # functions, report assembly and JSON output on a real macOS userland.
+    - name: run.sh with every step skipped
+      run: |
+        mkdir -p "$HOME/Desktop"
+        bash -n macos/probe/run.sh
+        yes s | bash macos/probe/run.sh
+        ls -l "$HOME"/Desktop/righttype-report-*.json
+    - name: Validate the report
+      run: |
+        report="$(ls "$HOME"/Desktop/righttype-report-*.json | head -1)"
+        cargo run --example rt_probe -- validate "$report"

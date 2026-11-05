@@ -50,14 +50,66 @@ run_step() { # name cmd... : runs once, remembers success so a restart can resum
   if grep -qx "$name" "$DONE" 2>/dev/null; then say "(ข้าม $name: ทำแล้วในรอบก่อน)"; return 0; fi
   "$@" 2>&1 | tee -a "$LINES"
   local rc="${PIPESTATUS[0]}"
-  if [ "$rc" -eq 0 ]; then echo "$name" >> "$DONE"; else say "ขั้นตอน $name ไม่สำเร็จ (รหัส $rc) ข้ามไป"; fi
+  if [ "$rc" -eq 0 ]; then
+    echo "$name" >> "$DONE"
+  else
+    say "ขั้นตอน $name ไม่สำเร็จ (รหัส $rc) ข้ามไป"
+    # assemble.py reads this to say in the report that the step died, and how (137 = killed).
+    echo "CRASH $name rc=$rc" >> "$LINES"
+  fi
   return 0
 }
 swiftrun() { swift "$DIR/$1" "${@:2}"; }
+
+# ---- permission gate -----------------------------------------------------
+# The probe steps need the terminal to hold Accessibility and/or Input Monitoring. Without them
+# the step records nothing useful (a whole report was lost that way), so check first and tell the
+# tester exactly what to switch on, instead of letting the step fail silently.
+AX=""; IM=""
+read_perms() { # sets AX / IM to 1, 0, or empty when the check itself could not run
+  local out; out="$(swift "$DIR/preflight.swift" 2>/dev/null | grep '^PREFLIGHT ')"
+  AX="$(printf '%s' "$out" | sed -n 's/.*ax=\([01]\).*/\1/p')"
+  IM="$(printf '%s' "$out" | sed -n 's/.*im=\([01]\).*/\1/p')"
+}
+onoff() { case "$1" in 1) printf 'เปิดอยู่' ;; x) printf 'อะไรก็ได้' ;; *) printf 'ปิดอยู่' ;; esac; }
+need_state() { # label wantAX wantIM ids... : 0 = go ahead, 1 = tester gave up (ids recorded as skip)
+  local label="$1" wa="$2" wi="$3"; shift 3
+  local a
+  while true; do
+    read_perms
+    if [ -z "$AX" ] || [ -z "$IM" ]; then say "(ตรวจสิทธิ์อัตโนมัติไม่ได้ เดินหน้าต่อโดยไม่ตรวจ)"; return 0; fi
+    # "x" = this permission does not matter for the step
+    if { [ "$wa" = "x" ] || [ "$AX" = "$wa" ]; } && { [ "$wi" = "x" ] || [ "$IM" = "$wi" ]; }; then return 0; fi
+    say ""
+    say "ข้อ $label ต้องตั้งสิทธิ์ของเทอร์มินัลเป็น: Accessibility=$(onoff "$wa") Input Monitoring=$(onoff "$wi")"
+    say "ตอนนี้เป็น:                                  Accessibility=$(onoff "$AX") Input Monitoring=$(onoff "$IM")"
+    say "System Settings > Privacy & Security เปิดให้แล้ว: ปรับสวิตช์ของเทอร์มินัลที่ใช้รันสคริปต์นี้ (ถ้าไม่เห็นในรายการให้กด + เพิ่ม)"
+    say "ถ้ามีข้อความ Quit & Reopen ให้เปิดเทอร์มินัลใหม่แล้วรัน ./run.sh อีกครั้ง มันจำสิ่งที่ทำไปแล้ว"
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" >/dev/null 2>&1 || true
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent" >/dev/null 2>&1 || true
+    printf 'ปรับแล้วกด Enter เพื่อตรวจใหม่ | s = ข้ามข้อนี้ | f = ทำต่อทั้งที่ยังไม่ตรง (ถ้าตั้งถูกแล้วแต่เครื่องยังรายงานเก่า): '
+    read -r a || a="s"
+    case "$a" in
+      s) for i in "$@"; do emit "$i" skip "skipped by tester: permissions not as required (ax=$AX im=$IM, wanted ax=$wa im=$wi)"; done; return 1 ;;
+      f) return 0 ;;
+    esac
+  done
+}
+pending() { # 0 if any of the step names is not done yet
+  local n; for n in "$@"; do grep -qx "$n" "$DONE" 2>/dev/null || return 0; done; return 1
+}
+openapp() { open -a "$1" >/dev/null 2>&1 || say "(เปิด $1 อัตโนมัติไม่ได้ เปิดเองก่อนนะ)"; }
+
+# GATE_AX=1 GATE_IM=1 GATE_IDS="T1" maybe "question" NAME cmd...
+# asks the tester, checks the permissions, then runs. Without GATE_AX there is no check.
 maybe() { # $1 question $2 step name, rest = command
   local q="$1" name="$2"; shift 2
   if grep -qx "$name" "$DONE" 2>/dev/null; then say "(ข้าม $name: ทำแล้ว)"; return 0; fi
   ask_yns "$q"; [ "$ANS" = "y" ] || return 0
+  if [ -n "${GATE_AX:-}" ]; then
+    # shellcheck disable=SC2086
+    need_state "$name" "$GATE_AX" "$GATE_IM" $GATE_IDS || return 0
+  fi
   run_step "$name" "$@"
 }
 
@@ -84,27 +136,27 @@ say "เมื่อต้องให้สิทธิ์ ให้ให้�
 # ---- P: permissions ------------------------------------------------------
 say ""; say "=== กลุ่ม P: สิทธิ์ ==="
 say "P1: ต้องปิดสิทธิ์ทั้งสองของเทอร์มินัลก่อน (System Settings > Privacy & Security > Accessibility และ Input Monitoring ปิดสวิตช์หรือกด − ถ้ามี)"
-maybe "พร้อมทำ P1 (ไม่มีสิทธิ์ใดเลย)?" P1 swiftrun perm_tap.swift P1
+GATE_AX=0 GATE_IM=0 GATE_IDS="P1" maybe "พร้อมทำ P1 (ไม่มีสิทธิ์ใดเลย)?" P1 swiftrun perm_tap.swift P1
 say "P2: เปิดเฉพาะ Accessibility ให้เทอร์มินัล (ปิด Input Monitoring)"
-maybe "พร้อมทำ P2?" P2 swiftrun perm_tap.swift P2
+GATE_AX=1 GATE_IM=0 GATE_IDS="P2" maybe "พร้อมทำ P2?" P2 swiftrun perm_tap.swift P2
 say "P3: ปิด Accessibility แล้วเปิดเฉพาะ Input Monitoring"
-maybe "พร้อมทำ P3?" P3 swiftrun perm_tap.swift P3
+GATE_AX=0 GATE_IM=1 GATE_IDS="P3" maybe "พร้อมทำ P3?" P3 swiftrun perm_tap.swift P3
 say "P4: เปิดทั้ง Accessibility และ Input Monitoring (ข้อต่อๆ ไปต้องใช้ทั้งสอง)"
-maybe "พร้อมทำ P4?" P4 swiftrun perm_tap.swift P4
+GATE_AX=1 GATE_IM=1 GATE_IDS="P4" maybe "พร้อมทำ P4?" P4 swiftrun perm_tap.swift P4
 say "P5/P6: ถอนสิทธิ์ขณะ tap ทำงาน แล้วให้คืน (ถ้าไม่สบายใจ ข้ามได้)"
-maybe "ทำ P5/P6?" P56 swiftrun perm_tap.swift P56
+GATE_AX=1 GATE_IM=1 GATE_IDS="P5 P6" maybe "ทำ P5/P6?" P56 swiftrun perm_tap.swift P56
 
 # ---- T: tap robustness ---------------------------------------------------
 say ""; say "=== กลุ่ม T: ความทนของ tap (ต้องมีสิทธิ์ทั้งสอง) ==="
-maybe "ทำ T1 (หน่วง callback ตั้งใจ)?" T1 swiftrun tap_robust.swift T1
-maybe "ทำ T4 (กด 200 ปุ่ม วัดเวลา callback)?" T4 swiftrun tap_robust.swift T4
-maybe "ทำ T2 (หลับ-ตื่น)?" T2 swiftrun tap_robust.swift T2
-maybe "ทำ T3 (ล็อกจอ-ปลดล็อก)?" T3 swiftrun tap_robust.swift T3
+GATE_AX=1 GATE_IM=1 GATE_IDS="T1" maybe "ทำ T1 (หน่วง callback ตั้งใจ)?" T1 swiftrun tap_robust.swift T1
+GATE_AX=1 GATE_IM=1 GATE_IDS="T4" maybe "ทำ T4 (กด 200 ปุ่ม วัดเวลา callback)?" T4 swiftrun tap_robust.swift T4
+GATE_AX=1 GATE_IM=1 GATE_IDS="T2" maybe "ทำ T2 (หลับ-ตื่น)?" T2 swiftrun tap_robust.swift T2
+GATE_AX=1 GATE_IM=1 GATE_IDS="T3" maybe "ทำ T3 (ล็อกจอ-ปลดล็อก)?" T3 swiftrun tap_robust.swift T3
 
 # ---- S: secure input -----------------------------------------------------
 say ""; say "=== กลุ่ม S: Secure Input (ใช้ Safari และรหัสปลอมที่เครื่องมือกำหนด ห้ามใช้รหัสจริง) ==="
-maybe "ทำ S1/S3 (ช่องรหัสผ่านใน Safari)?" S1 swiftrun secure_input.swift S1
-maybe "ทำ S2 (Terminal Secure Keyboard Entry)?" S2 swiftrun secure_input.swift S2
+GATE_AX=1 GATE_IM=1 GATE_IDS="S1 S3" maybe "ทำ S1/S3 (ช่องรหัสผ่านใน Safari)?" S1 swiftrun secure_input.swift S1
+GATE_AX=1 GATE_IM=1 GATE_IDS="S2" maybe "ทำ S2 (Terminal Secure Keyboard Entry)?" S2 swiftrun secure_input.swift S2
 maybe "ทำ S4 (สลับ input source ขณะ Secure Input)?" S4 swiftrun secure_input.swift S4
 
 # ---- K: keyboards --------------------------------------------------------
@@ -122,13 +174,16 @@ cat > "$WORK/password.html" <<'HTML'
 <!doctype html><meta charset="utf-8"><title>RightType probe</title>
 <p>FAKE password box. Type letters only to test.</p><input type="password" size="30">
 HTML
-maybe "ทำ W1 ใน TextEdit?" W1-TextEdit swiftrun inject_thai.swift W1 "TextEdit"
-maybe "ทำ W2 ใน Notes?" W2-Notes swiftrun inject_thai.swift W2 "Notes"
-maybe "ทำ W2 ใน Pages? (ไม่มีก็ข้าม)" W2-Pages swiftrun inject_thai.swift W2 "Pages"
-if ! grep -qx "W3-Safari" "$DONE"; then ask_yns "ทำ W3 ใน Safari (textarea)?"; if [ "$ANS" = "y" ]; then open -a Safari "$WORK/textarea.html"; run_step W3-Safari swiftrun inject_thai.swift W3 "Safari (ช่อง textarea)"; fi; fi
-if ! grep -qx "W3-Chrome" "$DONE"; then ask_yns "ทำ W3 ใน Chrome (textarea)? (ไม่มีก็ข้าม)"; if [ "$ANS" = "y" ]; then open -a "Google Chrome" "$WORK/textarea.html"; run_step W3-Chrome swiftrun inject_thai.swift W3 "Chrome (ช่อง textarea)"; fi; fi
-maybe "ทำ W4 ใน VS Code (ช่อง editor ไม่ใช่ terminal)?" W4-VSCode swiftrun inject_thai.swift W4 "VS Code"
-maybe "ทำ W5 ใน Slack/Electron อื่น?" W5-Electron swiftrun inject_thai.swift W5 "Slack หรือ Electron อื่น"
+# Posting synthetic keys needs Accessibility only. The helper opens the app first so it, not the
+# terminal, is frontmost when the countdown ends (the earlier report lost W2-W5 to "terminal frontmost").
+w_step() { openapp "$1"; swiftrun inject_thai.swift "$2" "$3"; }
+GATE_AX=1 GATE_IM=x GATE_IDS="W1" maybe "ทำ W1 ใน TextEdit?" W1-TextEdit w_step TextEdit W1 "TextEdit"
+GATE_AX=1 GATE_IM=x GATE_IDS="W2" maybe "ทำ W2 ใน Notes?" W2-Notes w_step Notes W2 "Notes"
+GATE_AX=1 GATE_IM=x GATE_IDS="W2" maybe "ทำ W2 ใน Pages? (ไม่มีก็ข้าม)" W2-Pages w_step Pages W2 "Pages"
+if ! grep -qx "W3-Safari" "$DONE"; then ask_yns "ทำ W3 ใน Safari (textarea)?"; if [ "$ANS" = "y" ]; then if need_state W3-Safari 1 x W3; then open -a Safari "$WORK/textarea.html"; run_step W3-Safari swiftrun inject_thai.swift W3 "Safari (ช่อง textarea)"; fi; fi; fi
+if ! grep -qx "W3-Chrome" "$DONE"; then ask_yns "ทำ W3 ใน Chrome (textarea)? (ไม่มีก็ข้าม)"; if [ "$ANS" = "y" ]; then if need_state W3-Chrome 1 x W3; then open -a "Google Chrome" "$WORK/textarea.html"; run_step W3-Chrome swiftrun inject_thai.swift W3 "Chrome (ช่อง textarea)"; fi; fi; fi
+GATE_AX=1 GATE_IM=x GATE_IDS="W4" maybe "ทำ W4 ใน VS Code (ช่อง editor ไม่ใช่ terminal)?" W4-VSCode w_step "Visual Studio Code" W4 "VS Code"
+GATE_AX=1 GATE_IM=x GATE_IDS="W5" maybe "ทำ W5 ใน Slack/Electron อื่น?" W5-Electron w_step Slack W5 "Slack หรือ Electron อื่น"
 
 # ---- I: input method spike -----------------------------------------------
 say ""; say "=== กลุ่ม I: Input Method (spike) ==="

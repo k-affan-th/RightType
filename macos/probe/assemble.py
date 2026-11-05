@@ -53,6 +53,19 @@ def merge(i, rows):
     return out
 
 
+CRASH_IDS = {"P56": ["P5", "P6"], "K": ["K1", "K2"], "S1": ["S1", "S3"]}
+
+
+def mark_crashes(found, crashes):
+    """A step that died leaves its provisional "started; no completion recorded" row behind.
+    run.sh also writes `CRASH <step> rc=<n>`; say in that row how the step ended (137 = killed)."""
+    for step, rc in crashes:
+        ids = CRASH_IDS.get(step) or [step.split("-")[0]]
+        for key, r in found.items():
+            if key[0] in ids and r["status"] == "unknown" and "no completion recorded" in r["observed"]:
+                r["observed"] = ("probe process ended early (exit %s): " % rc) + r["observed"]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--lines", required=True)
@@ -65,8 +78,14 @@ def main():
     a = ap.parse_args()
 
     found = {}
+    crashes = []
     with open(a.lines, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if line.startswith("CRASH "):
+                parts = line.split()
+                if len(parts) == 3 and parts[2].startswith("rc="):
+                    crashes.append((parts[1], parts[2][3:]))
+                continue
             if not line.startswith("RESULT "):
                 continue
             try:
@@ -76,6 +95,7 @@ def main():
             if r:
                 found[(r["id"], r.get("app", ""))] = r
 
+    mark_crashes(found, crashes)
     results = []
     for i in IDS:
         if i == "M1":
