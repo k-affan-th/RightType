@@ -32,6 +32,84 @@ All notable changes to RightType. Versions follow [Semantic Versioning](https://
 - The Thai keyboard (Kedmanee, Pattachote, Manoonchai) is detected from the
   keyboard in use, so Settings → Keyboard no longer asks for it; it shows what
   was detected.
+
+## [2.6.8] — 2026-11-03
+
+### Fixed
+
+- Restore 2.6.6 live Thai typing responsiveness: letters-only Thai words and phrases typed on the English layout are converted immediately again without the weak_evidence hold introduced in 2.6.7.
+- Automatically relaunch RightType after an update (Microsoft Store / MSIX or installer) closes the running instance (RegisterApplicationRestart and WM_QUERYENDSESSION/WM_ENDSESSION).
+
+## [2.6.7] — 2026-11-02
+
+### Added
+
+- Settings → Keyboard: **Read short symbol-only text as a number** (off by default). With it on,
+  `32`, `3` and `5` typed on the Thai keyboard come back as digits instead of `-/`, `-` and `ถ`.
+- The problem report (tray → Save a problem report) lists what became of each automatic rewrite
+  by cause (kept, undone, backspaced over, caret moved away): names and counts only, no text.
+- `hook-timing`, a cargo feature that is off in every release: it times the keyboard
+  hook per key (durations only, nothing about what was typed) so a slow release
+  shows up as numbers. `tools/hook_timing.py` summarises it; see
+  docs/HOOK_TIMING.md.
+- English keyboards **Dvorak** and **Colemak**: words typed on the wrong
+  language are fixed in both directions, live and in Fix text. Any country's
+  English on the US or UK keyboard is recognised from its Windows layout file.
+  Limits (practice and keyboard-map windows still show the US board, punctuation
+  rules are tuned for US) are listed in the guide.
+- A table of supported keyboards in the guide and README, including which ones
+  RightType stays off for.
+- Settings → Keyboard, *Switching language*: choose what the CapsLock key does
+  (Off, Tap switches, or CapsLock off) and the hold time (0.3, 0.5 or 0.8 s).
+  A hold gives real CapsLock with a `CAPS` badge at the text cursor. The card
+  also shows Windows' own language switch key, and when Windows uses the grave
+  key and that key types its character, warns and offers Alt+Shift after a
+  confirmation. Stored as `caps_mode` and `caps_hold_ms`; the old
+  `capslock_switches_language` key is migrated and no longer written, so older
+  builds see CapsLock as plain CapsLock. On a sync folder shared with an older
+  build, that build writes the old CapsLock setting and drops `caps_mode`, so
+  each sync from it resets the newer PC to Off and the default hold time.
+
+### Changed
+
+- CapsLock as the language key is now a three-way choice instead of a switch
+  (the palette entry turns it off, or on as Tap switches). Ctrl, Alt or Win held with
+  CapsLock is never a language switch.
+- The Thai keyboard (Kedmanee, Pattachote, Manoonchai) is detected from the
+  keyboard in use, so Settings → Keyboard no longer asks for it; it shows what
+  was detected. The one used last is remembered for the next start. Switching
+  by shortcut between two keyboards of one language (Kedmanee and Pattachote,
+  US and Dvorak) is now undone to the exact keyboard that was left.
+
+### Fixed
+
+- Moving the caret by keyboard (arrows, Home/End, Esc, Delete, a Ctrl or Alt shortcut) while a word
+  is still shown as Thai, and its keys would not have been kept as Thai at a word's end, puts the
+  typed keys back instead of leaving the Thai behind. A mouse click changes nothing.
+- CapsLock tapped with a letter at once (`CapsLock`+letter) now types the letter
+  in the new language, and Auto correction leaves that word alone.
+- CapsLock switches the language in password fields too.
+- CapsLock no longer gets stuck half-pressed when the focus moves while it is
+  down; the hold now fires on time and shows the `CAPS` badge.
+- `ทำไม?` typed on the English layout came out `ทำไมฦ`: the keys of ทำไม (`mew,`)
+  are an English word, so the closing mark was never put right. A Thai word followed by
+  the letter a closing `:` or `?` gives now keeps the mark, also for a word still shown
+  as Thai while it is typed.
+- A half-typed name or a typo of an English word is no longer turned into Thai.
+  `clau` (on its way to Claude), `figm`, `logi` and `itme` read as two or three tiny
+  Thai words, which almost any run of letters does; a search box that searches as
+  you type, or one ended with Enter, got Thai it could not find. Letters-only text
+  whose Thai reading is not itself a word, and whose known pieces are all one or two
+  letters long (or that can still grow into an English word), is left as typed.
+  Across 2,686 half-typed names the changes went from 13 to 0, and English typos
+  that turn Thai at the space from 2.49% to 0.73%. Thai typed on the wrong layout
+  still comes back: single words are unchanged, and 20 in 100,000 phrases of common
+  words are now left as typed.
+- A colon typed right after a heading made of two Thai words, the second a long
+  one (`คำสำคัญ:`), now comes back as `:` instead of staying `ซ`. Two short words
+  before the ซ are still left alone, as a misspelt word splits that way too.
+  This also holds when the heading is typed on the English layout and turns Thai
+  while it is typed.
 - The list at the text cursor (Shift twice), the app's shortcut list and the list
   for a held key now close when you click anywhere outside them.
 - Cursor, Windsurf, Antigravity, and Trae follow the global mode unless you
@@ -46,6 +124,32 @@ All notable changes to RightType. Versions follow [Semantic Versioning](https://
 
 ### Changed
 
+- First-run welcome: a fresh install now starts in Auto, so the try-it box
+  fixes `l;ylfu` at the space. Existing installs keep their mode.
+- The welcome window has an English | ไทย switch (preselected from Windows),
+  shows which Thai and English keyboards Windows has installed (and what to do
+  if there is no Thai keyboard), and tells you live whether the word was fixed
+  or what to check when it was not.
+- The welcome window offers "Show me around" (the tour) next to "Get started",
+  and closing it any other way now sends the window flying into the tray icon
+  (a short curved flight, honouring Windows' animation setting) with a pill that
+  says RightType is running and to start typing.
+- Microsoft Store package (MSIX): run at startup uses a Windows startup task.
+
+## [2.6.6] — 2026-10-29
+
+### Fixed
+
+- Hotkeys now work when the keys come from another program (a remote-control tool, the
+  on-screen keyboard): Shift+Backspace no longer acts as a plain Backspace and Ctrl+CapsLock
+  no longer turns CapsLock on. Typed letters sent that way are still ignored (a password
+  manager's auto-type must never be read), except in RightType's own windows. When only such
+  keys arrive, a notice says RightType ignores them and to use the keyboard itself.
+
+### Changed
+
+- The welcome window checks the hotkeys step by step: each hotkey row gets a tick once the
+  keyboard hook has really received it, and the line under the try-it box says what to do next.
 - First-run welcome: a fresh install now starts in Auto, so the try-it box
   fixes `l;ylfu` at the space. Existing installs keep their mode.
 - The welcome window has an English | ไทย switch (preselected from Windows),

@@ -74,6 +74,23 @@ with a hotkey:
 
 Every hotkey can be changed in Settings → Hotkeys (click **Change**, press the new keys).
 
+**CapsLock as the language key.** Settings → Keyboard → *Switching language* → *CapsLock key*:
+
+| Setting | Tap | Hold |
+| --- | --- | --- |
+| **Off** (default) | plain CapsLock | plain CapsLock |
+| **Tap switches** | switches Thai / English | after the hold time (0.3, 0.5 or 0.8 s; default 0.5 s): real CapsLock, with a `CAPS` badge at the text cursor |
+| **CapsLock off** | switches Thai / English | does nothing, so CapsLock is never turned on |
+
+- Pressing another key while CapsLock is down (fast `CapsLock`+letter) switches the language first, and the letter comes out in the **new** language. The word after such a switch is left alone by Auto correction.
+- It works in password fields too: a tap switches the language there (so a language change before typing a password never leaves capitals in it) and a hold still toggles CapsLock. No badge is shown at a password field, and RightType still neither reads nor corrects what is typed there.
+- If you already turned CapsLock into a language key with another tool (a remapping utility, the registry), keep this set to **Off**: RightType then never sees CapsLock.
+- Holding `Ctrl`, `Alt` or `Win` with CapsLock is never a language switch: those stay the hotkeys above (`Ctrl`+`CapsLock` cycles the mode, `Ctrl`+`Alt`+`CapsLock` turns RightType off/on, …).
+- CapsLock stays plain CapsLock in full-screen and game contexts, in apps on the safety list, in apps where RightType is off, and while RightType is switched off.
+- Elevated (administrator) windows, the secure desktop (UAC, sign-in) and remote desktop sessions are not seen by RightType: CapsLock acts as native CapsLock there.
+- Settings → Keyboard also shows Windows' own language switch key. If Windows uses the grave key (`` ` ``) and that key still types its character, a warning offers **Use Alt+Shift**; after a Yes/No confirmation it changes Windows' setting. That is a per-machine registry write and is not synced.
+- `caps_mode` (`off` / `tap` / `disabled`) and `caps_hold_ms` (300–1000) in `config.toml` sync like other settings. The old `capslock_switches_language` key is read once and migrated, never written back; older builds ignore `caps_mode` (they read the old key), so there CapsLock stays plain. The command palette entry "CapsLock switches Thai/English" still works: it turns it off, or on as Tap switches.
+
 **Auto mode** — direction-aware, built for how each language is actually written:
 
 - **EN → TH (instant)**: the moment your in-flight keystrokes form a known Thai
@@ -183,6 +200,9 @@ can have its own mode (Settings → Apps).
   English** while the Thai keyboard is on (opt-in); **hold a key** for … – ฿ ฯ
   and accents (opt-in); **show shortcuts on screen** for recordings (opt-in,
   never letters); a **rest reminder** (opt-in).
+- **Short numbers on the Thai keyboard** (opt-in, Settings → Keyboard): with it on, one to three
+  number-row keys typed with the Thai keyboard on, such as `-/` for 32 or `-` for 3, come back as
+  the digits. Off by default, because such short text can also be real Thai.
 - **Barcode scanners** work with the Thai keyboard on, and a device that types a
   command faster than any hand is held back.
 
@@ -249,16 +269,16 @@ rather than a blanket ban on every individual BIP39 word.
 ### Install (no building needed)
 
 **Installer (recommended, per-user, no admin):** download
-`RightType-2.6.9-setup.exe` from the
+`RightType-2.7.0-setup.exe` from the
 
 [latest release](https://github.com/k-affan-th/RightType/releases/latest) and run it.
 It installs RightType, offers a desktop shortcut and start-at-login, and registers
 a normal Windows uninstaller (Settings -> Apps -> RightType).
 
-**Windows on ARM** (Surface Pro X, Copilot+ PCs): use `RightType-2.6.9-arm64-setup.exe`
-or `RightType-2.6.9-arm64.zip`.
+**Windows on ARM** (Surface Pro X, Copilot+ PCs): use `RightType-2.7.0-arm64-setup.exe`
+or `RightType-2.7.0-arm64.zip`.
 
-**Portable zip:** extract `RightType-2.6.9-x64.zip` and run `righttype.exe` where it
+**Portable zip:** extract `RightType-2.7.0-x64.zip` and run `righttype.exe` where it
 
 sits. Put an empty file named `portable` next to it and settings and learned
 words stay in a `data` folder beside it (for a USB stick) instead of
@@ -275,7 +295,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart
 - Verify what you downloaded against `SHA256.txt` before running it:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\RightType-2.6.9-setup.exe
+Get-FileHash -Algorithm SHA256 .\RightType-2.7.0-setup.exe
 
 ```
 - Unsigned builds show a SmartScreen prompt — "More info → Run anyway".

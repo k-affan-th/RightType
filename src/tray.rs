@@ -647,6 +647,7 @@ pub fn run() {
                 UI_REVIEW => crate::palette::open_review(),
                 UI_FIX_WINDOW => crate::fixer::open(),
                 UI_WELCOME_DONE => overlay::show(tr(T::WelcomeInTray)),
+                UI_IGNORED_KEYS => overlay::show(tr(T::ToastIgnoredKeys)),
                 _ => {}
             }
         }
@@ -659,6 +660,16 @@ pub fn run() {
         }
         // The session retry timer doubles as a cheap refresh, so the tooltip
         // follows hotkey and Settings changes without waiting for the menu.
+        if msg == WM_QUERYENDSESSION {
+            crate::instance::register_restart_on_update();
+            return Some(1);
+        }
+        if msg == WM_ENDSESSION && w != 0 {
+            crate::habits::save();
+            crate::stats::save();
+            nwg::stop_thread_dispatch();
+            return Some(0);
+        }
         if msg == WM_TIMER {
             sync_state(&ui_t);
             crate::rest::tick();
@@ -709,6 +720,8 @@ pub fn run() {
     nwg::unbind_event_handler(&handler);
 }
 
+const WM_QUERYENDSESSION: u32 = 0x0011;
+const WM_ENDSESSION: u32 = 0x0016;
 const WM_TIMER: u32 = 0x0113;
 
 /// Posted to the tray window to have its thread (the one with the windows)
@@ -720,6 +733,8 @@ pub const UI_REVIEW: usize = 1;
 pub const UI_FIX_WINDOW: usize = 2;
 /// Say RightType is running (the welcome window has just flown into the tray).
 pub const UI_WELCOME_DONE: usize = 3;
+/// Say that keys sent by other programs are ignored (nothing else arrived).
+pub const UI_IGNORED_KEYS: usize = 4;
 static TRAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// The tray window's handle (0 before the tray is up), for finding its icon.

@@ -17,6 +17,18 @@ jobs:
     - uses: actions/checkout@v4
     - name: Test
       run: cargo test --all-targets
+    - name: Latency gate
+      run: cargo run --release --example policy_latency
+    # RightType 2.0 quality gate: no correctly typed dictionary word, phrase or
+    # benchmark word may be changed, and recall may not fall below its floor.
+    - name: False-positive audit
+      run: cargo run --release --example false_positive_audit -- --check
+    # The same, through the live replay: half-typed names, English typos and
+    # per-category text corpora (examples/data) may not exceed their floors.
+    - name: Simulation audit
+      run: cargo run --release --example sim_audit -- --check
+    - name: Typing benchmark
+      run: cargo run --release --example typing_benchmark -- --check
 
   windows:
     runs-on: windows-latest

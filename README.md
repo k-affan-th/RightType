@@ -10,12 +10,16 @@
 
 ~~แนพพำแะ~~ → **correct**  ·  ~~l;ylfu~~ → **สวัสดี**
 
+**รองรับแป้นพิมพ์หลายแบบ และตรวจให้เองอัตโนมัติ** ไม่ต้องตั้งค่าว่าคุณใช้แป้นไหน<br>
+ไทย: Kedmanee · Pattachote · Manoonchai  |  อังกฤษ: US · UK · Dvorak · Colemak
+
 [![Release](https://img.shields.io/github/v/release/k-affan-th/RightType?style=flat-square&labelColor=14181f&color=3f6fd1)](https://github.com/k-affan-th/RightType/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/k-affan-th/RightType/total?style=flat-square&labelColor=14181f&color=3f6fd1)](https://github.com/k-affan-th/RightType/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/k-affan-th/RightType/rust.yml?branch=main&style=flat-square&labelColor=14181f&label=CI)](https://github.com/k-affan-th/RightType/actions/workflows/rust.yml)
 [![Stars](https://img.shields.io/github/stars/k-affan-th/RightType?style=flat-square&labelColor=14181f&color=3f6fd1)](https://github.com/k-affan-th/RightType/stargazers)
 <br>
 ![Platform](https://img.shields.io/badge/platform-Windows-3f6fd1?style=flat-square&labelColor=14181f)
+[![macOS port](https://img.shields.io/badge/macOS-community%20port-3f6fd1?style=flat-square&labelColor=14181f)](https://github.com/lungkao/RightType-mac)
 ![Rust](https://img.shields.io/badge/rust-1.75%2B-3f6fd1?style=flat-square&labelColor=14181f&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-3f6fd1?style=flat-square&labelColor=14181f)
 ![Network code](https://img.shields.io/badge/network%20code-none-3f6fd1?style=flat-square&labelColor=14181f)
@@ -26,6 +30,7 @@
 [ต่างจากตัวอื่น](#ต่างจากตัวอื่นตรงไหน) ·
 [ผู้ใช้ขั้นสูง](#สำหรับผู้ใช้ขั้นสูง) ·
 [นักพัฒนา](#สำหรับนักพัฒนา) ·
+[ใช้บน Mac](#ใช้บน-mac) ·
 [คู่มือฉบับเต็ม](docs/GUIDE.md)
 
 </div>
@@ -36,6 +41,10 @@
 English is active, or the other way round) without retyping. Free, open source,
 no network code. Quick start below; power-user and developer sections further
 down; the full guide is in [docs/GUIDE.md](docs/GUIDE.md).*
+
+> **ใช้ Mac อยู่? เวอร์ชัน Mac ของเรากำลังทำอยู่ 💙** ระหว่างนี้ ถ้าอยากลองก่อน คุณ
+> [lungkao](https://github.com/lungkao) ลงแรงพอร์ต RightType เป็นแอปเมนูบาร์ให้แล้ว ใช้ระบบแก้ภาษาตัวเดียวกันนี้
+> ไปดูและลองได้ที่ [**RightType-mac**](https://github.com/lungkao/RightType-mac) (ฝากกดดาวให้เขาด้วยนะครับ ⭐)
 
 | ตั้งค่า | แต่ละแอปตั้งโหมดได้ | Command palette |
 | --- | --- | --- |
@@ -54,6 +63,18 @@ down; the full guide is in [docs/GUIDE.md](docs/GUIDE.md).*
 2. ดับเบิลคลิก ถ้า Windows ขึ้น "Windows protected your PC" ให้กด **More info → Run anyway**
    (ไฟล์ยังไม่ได้ลงลายเซ็นดิจิทัล จึงขึ้นคำเตือนนี้ทุกครั้ง) ไม่ต้องใช้สิทธิ์ admin
 3. RightType อยู่ที่มุมขวาล่างของจอ (ไอคอน **Aก**) คลิกเพื่อเปิดเมนูและหน้าตั้งค่า
+
+**ติดตั้งจากที่อื่นก็ได้** (สถานะ ณ 2 พ.ย. 2026)
+
+| ช่องทาง | สถานะ | วิธี |
+| --- | --- | --- |
+| Microsoft Store | พร้อมใช้ | [เปิดหน้า RightType ใน Store](https://apps.microsoft.com/detail/9P0XS6XQLMNC) |
+| Scoop | พร้อมใช้ | `scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket` แล้ว `scoop install righttype` |
+| winget | รอ Microsoft ตรวจ | ยังติดตั้งด้วย `winget install` ไม่ได้ |
+| Chocolatey | รอผู้ดูแลตรวจ | ยังติดตั้งด้วย `choco install` ไม่ได้ |
+
+เลขรุ่นของแต่ละช่องทางอาจไม่เท่ากัน เพราะแต่ละที่อนุมัติไม่พร้อมกัน ดูรุ่นล่าสุดได้ที่
+[Releases](https://github.com/k-affan-th/RightType/releases/latest)
 
 อยากตรวจว่าไฟล์ไม่เสียหายระหว่างโหลด? เทียบกับ `SHA256.txt` ในหน้าเดียวกัน:
 
@@ -79,6 +100,11 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
 
 เปลี่ยนโหมดได้ทุกเมื่อด้วย `Ctrl`+`CapsLock` เท่านี้ก็ใช้งานได้แล้ว
 หน้าตั้งค่ามีภาษาไทยและอังกฤษ และเปลี่ยนตามธีมสว่าง/มืดของ Windows
+
+**อยากให้ CapsLock เป็นปุ่มสลับภาษา?** ไปที่ Settings → แป้นพิมพ์ → การสลับภาษา → ปุ่ม CapsLock แล้วเลือก
+**แตะสลับ** จากนั้นแตะ CapsLock เพื่อสลับไทย/อังกฤษ ส่วนกดค้างจะเป็น CapsLock ปกติ (ปรับเวลากดค้างได้ ค่าเริ่มต้น 0.5 วินาที)
+ถ้าไม่ต้องการ CapsLock เลย เลือก **ปิดแคปส์** กด CapsLock ตามด้วยตัวอักษรเร็ว ๆ ตัวอักษรนั้นจะออกเป็นภาษาใหม่ และใช้ในช่องรหัสผ่านได้
+โดยไม่ได้ตัวพิมพ์ใหญ่ติดมา รายละเอียดอยู่ใน[คู่มือ](docs/GUIDE.md)
 
 ---
 
@@ -121,6 +147,7 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
 | `Tab` / `Alt`+`CapsLock` | ใช้คำแนะนำของ Suggest |
 | `Ctrl`+`Shift`+`CapsLock` | ย้อนการแก้ครั้งล่าสุด |
 | `Ctrl`+`Alt`+`CapsLock` | เปิด/ปิด RightType ทันที |
+| `CapsLock` (แตะ) | สลับไทย/อังกฤษ เมื่อเปิดโหมด "แตะสลับ" ใน Settings → แป้นพิมพ์ กดค้างเพื่อใช้เป็น CapsLock ปกติ |
 | `Ctrl`+`Alt`+`Space` | Command palette: คำที่เพิ่งพิมพ์, ซ่อมทั้งช่อง, พ.ศ. ↔ ค.ศ., จำนวนเงินเป็นตัวหนังสือ, ตัวอักษรพิเศษ, พิมพ์ข้อความที่คัดลอกทีละปุ่ม (remote desktop/VM) และอื่น ๆ |
 | `Shift` สองครั้ง | รายการที่เคอร์เซอร์: ค้นหาอักขระตามชื่อ, Snippets, คำสั่งของแอป |
 | `Ctrl`+`Backspace` | หลังพิมพ์ไทย ลบทีละคำไทย |
@@ -232,6 +259,23 @@ pwsh -File packaging\build_release.ps1       # installer + zip + SHA256.txt ล�
 
 ติดตั้งแบบอื่น (Windows on ARM, portable zip, ตรวจ SHA256, ถอนการติดตั้ง):
 [Install ในคู่มือฉบับเต็ม](docs/GUIDE.md#install-no-building-needed)
+
+## ใช้บน Mac
+
+ตอนนี้ RightType ที่นี่เป็นของ Windows และ **เวอร์ชัน Mac ของเรากำลังทำอยู่** แต่ไม่ต้องรอ: คุณ
+[lungkao](https://github.com/lungkao) เอาระบบแก้ภาษาของ RightType ไปห่อเป็นแอปเมนูบาร์สำหรับ macOS 13 ขึ้นไป
+(Apple Silicon และ Intel) ที่ [lungkao/RightType-mac](https://github.com/lungkao/RightType-mac)
+ลองใช้ของเขาไปก่อนระหว่างนี้ได้เลย
+
+- เขาใช้ตรรกะแก้ภาษา พจนานุกรม และรายการคำสะกดผิดของที่นี่ (`src/` และ `assets/`) ตามที่เขียนไว้ใน README ของเขา
+  แล้วเพิ่มส่วนของ Mac เองทั้งหมด (ตัวเชื่อมกับ Swift แอปเมนูบาร์ และสคริปต์ติดตั้ง)
+- **เริ่มจากฐานรุ่นไหน:** แอป Mac รุ่น 0.1.0 (ปล่อยเมื่อ 28 ต.ค. 2026) สร้างบนแกนของ RightType **2.6.2** ดูจากเลขรุ่นใน
+  `Cargo.toml` ของเขา (เขาไม่ได้เขียนไว้ใน README) ฝั่ง Windows ที่นี่ตอนนี้ไปถึง 2.6.6 แล้ว การแก้ไขและแป้นพิมพ์ที่เพิ่มหลัง
+  2.6.2 (เช่น Dvorak และ Colemak) จึงยังไม่อยู่ในแอป Mac จนกว่าเขาจะอัปเดตฐาน
+- ไลเซนส์เดียวกัน (MIT หรือ Apache-2.0) และไม่มีโค้ดเชื่อมต่ออินเทอร์เน็ตเหมือนกัน
+- เป็นโปรเจกต์ของเขา แยกจากที่นี่ ถ้าเจอปัญหาหรืออยากขอฟีเจอร์ของแอป Mac แจ้งที่
+  [issues ของเขา](https://github.com/lungkao/RightType-mac/issues) จะถึงมือคนทำที่สุด
+- ถ้าใช้แล้วชอบ กดดาวที่ repo ของเขา หรือเลี้ยงกาแฟเขาได้ตามที่เขาเปิดไว้ในหน้านั้น ขอบคุณมากที่ช่วยกันต่อยอดครับ
 
 ## สนับสนุน
 
