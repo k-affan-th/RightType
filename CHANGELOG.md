@@ -2,7 +2,7 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.6.9] — 2026-11-10
 
 - Auto can correct clear Thai-layout mistakes into English while you type,
   before Space or Enter. Longer English prefixes can switch the layout
