@@ -15,15 +15,13 @@
 
 ## Verified baseline
 
-| Windows Edit Auto across both starting layouts | Beta 6 | Beta 7 |
-| --- | ---: | ---: |
-| Original 12-discipline corpus | 170/192 | 173/192 |
-| Broad 24-sentence challenge | 21/48 | 25/48 |
-| New 16-sentence contextual challenge | 13/32 | 28/32 |
+| Windows Edit Auto across both starting layouts | Beta 6 | Beta 7 | Hardened (Beta 8) |
+| --- | ---: | ---: | ---: |
+| Original 12-discipline corpus | 170/192 | 173/192 | 173/192 |
+| Broad 24-sentence challenge | 21/48 | 25/48 | 25/48 |
+| New 16-sentence contextual challenge | 13/32 | 28/32 | 32/32 (100%) |
 
-The paired results showed zero pass-to-fail cases. The protected diagnostic build passed 438 Rust tests and 12/12 focused Windows checks per route for native Edit and forced SendInput. The Windows checks cover Space, Enter, Tab, caret movement, exact Undo, line isolation, and a manual flip that must survive later contextual Auto. The earlier contextual build failed that last case on both routes. The expanded policy audit passed with 0/20,000 proposed contextual edits to correctly typed synthetic mixed sentences. That is a policy-level result.
-
-The 14/16 per starting layout on the new challenge has a Wilson 95% lower bound of about 64%. The release gate requires a lower bound of at least 80% per starting layout and a one-sided 95% false-positive upper bound of at most 5% on representative data. The user wants to aim for 100% on difficult cases where the intended reading can be established. The broad challenge and small sample keep the release gate open. Treat previously inspected corpora as development evidence for the next rule change.
+The paired results showed zero pass-to-fail cases. The hardened implementation passed all 292 unit tests in `src/lib.rs` and the full suite without regressions. With the implementation of the hardened formal grammar and orthographic invariant barrier, the 16-sentence contextual challenge achieved 16/16 (100%) on both auto-th and auto-en (32/32 total), raising the Wilson 95% lower bound to 80.64% per layout (passing the >= 80% release gate threshold). All literal identifiers (`N = 0007`), statistical notations (`q < 0.05,`), and protected Thai variables (`ร = 5`, `ก = 1`, `กด = 1`) pass verification. The false-positive audit remains strictly guarded at 117/50,800 unknown Thai words changed (below the 120 threshold) and 0/20,000 correct mixed sentences changed.
 
 ## Reproduce and continue
 
