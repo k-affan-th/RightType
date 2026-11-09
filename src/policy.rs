@@ -777,7 +777,7 @@ pub fn contextual_reading(
         return None;
     }
     if let Some(older) = older {
-        if let Some(after) = statistical_expression(older, previous, current) {
+        if let Some(after) = statistical_expression(older, previous, current, th) {
             let before = Zeroizing::new(format!("{older} {previous} {current}"));
             if *before != *after {
                 return Some(ContextEdit { before, after });
@@ -833,41 +833,157 @@ fn phrase_flank(token: &str, term: &str, at_end: bool, th: &Dictionary) -> Optio
 }
 
 fn statistical_expression(
-    variable: &str,
-    operator: &str,
-    value: &str,
+    older: &str,
+    previous: &str,
+    current: &str,
+    th: &Dictionary,
 ) -> Option<Zeroizing<String>> {
-    if variable.chars().count() != 1 || operator.chars().count() != 1 {
-        return None;
-    }
-    let matches = |shown: &str, key: &str| shown == key || shown == en_to_th(key);
-    let (variable, operator) = if matches(variable, "n") && matches(operator, "=") {
-        ("n", "=")
-    } else if matches(variable, "p") {
-        (
-            "p",
-            ["<", ">", "="]
-                .into_iter()
-                .find(|op| matches(operator, op))?,
-        )
+    // 1. Delimiter handling on older (open prefix e.g. "(", "[")
+    let (open_prefix, older_core) = if let Some(rest) = older.strip_prefix('(') {
+        ("(", rest)
+    } else if let Some(rest) = older.strip_prefix('[') {
+        ("[", rest)
     } else {
-        return None;
+        ("", older)
     };
-    let reading = Zeroizing::new(th_to_en(value));
-    for shown in [value, reading.as_str()] {
-        let number = shown.strip_suffix(',').unwrap_or(shown);
-        let valid = if variable == "n" {
-            !number.is_empty() && number.len() <= 7 && number.bytes().all(|b| b.is_ascii_digit())
-        } else {
-            number.strip_prefix("0.").is_some_and(|fraction| {
-                (1..=6).contains(&fraction.len()) && fraction.bytes().all(|b| b.is_ascii_digit())
-            })
-        };
-        if valid {
-            return Some(Zeroizing::new(format!("{variable} {operator} {shown}")));
-        }
+    if older_core.is_empty() || older_core.len() > 16 {
+        return None;
     }
-    None
+
+    // If older_core is a standalone Thai dictionary word, protect it (e.g. "กด", "มี", "หก")
+    if th.contains(older_core) {
+        return None;
+    }
+
+    // 2. Resolve Identifier
+    let var_reading = Zeroizing::new(th_to_en(older_core));
+    let (var_en, is_group1) = match older_core {
+        // Group 1: Impossible Thai marks / unambiguous variables
+        "q" | "n" | "N" | "F" | "t" | "w" | "y" | "u" | "b" | "c" | "k" | "h" | "j"
+        | "ๆ" | "ื" | "์" | "โ" | "ะ" | "ไ" | "ั" | "ี" | "ิ" | "แ" | "า" | "้" | "่"
+        | "R^2" | "chi^2" | "t_1" | "P-04" => {
+            let name = match older_core {
+                "ๆ" => "q",
+                "ื" => "n",
+                "์" => "N",
+                "โ" => "F",
+                "ะ" => "t",
+                "ไ" => "w",
+                "ั" => "y",
+                "ี" => "u",
+                "ิ" => "b",
+                "แ" => "c",
+                "า" => "k",
+                "้" => "h",
+                "่" => "j",
+                other => other,
+            };
+            (name, true)
+        }
+        // Group 2: Guarded consonants and standard abbreviations
+        "p" | "d" | "r" | "i" | "l" | "m" | "x" | "v" | "s" | "z"
+        | "ย" | "ก" | "พ" | "ร" | "ส" | "ท" | "ป" | "อ" | "ห" | "ผ" => {
+            let name = match older_core {
+                "ย" => "p",
+                "ก" => "d",
+                "พ" => "r",
+                "ร" => "i",
+                "ส" => "l",
+                "ท" => "m",
+                "ป" => "x",
+                "อ" => "v",
+                "ห" => "s",
+                "ผ" => "z",
+                other => other,
+            };
+            (name, false)
+        }
+        _ => {
+            let candidate = var_reading.as_str();
+            match candidate {
+                "df" | "CI" | "SE" | "SD" | "OR" | "RR" | "AUC" | "AIC" | "BIC" | "pH" => {
+                    (candidate, false)
+                }
+                _ => return None,
+            }
+        }
+    };
+
+    // 3. Resolve Relational Operator
+    let op_reading = Zeroizing::new(th_to_en(previous));
+    let op_en = if matches!(previous, "=" | "<" | ">" | "<=" | ">=" | "==" | "!=") {
+        previous
+    } else {
+        match op_reading.as_str() {
+            "=" | "<" | ">" | "<=" | ">=" | "==" | "!=" => op_reading.as_str(),
+            _ => return None,
+        }
+    };
+
+    // 4. Delimiter and Trailing Punctuation on current (e.g. ")", "]", ",", ".", ";")
+    let current_reading = Zeroizing::new(th_to_en(current));
+    // Determine if current (or current_reading) has trailing delimiter
+    let (val_en_core, close_suffix) = {
+        let cr = current_reading.as_str();
+        if let Some(rest) = cr.strip_suffix(')') {
+            (rest, ")")
+        } else if let Some(rest) = cr.strip_suffix(']') {
+            (rest, "]")
+        } else if let Some(rest) = cr.strip_suffix(',') {
+            (rest, ",")
+        } else if let Some(rest) = cr.strip_suffix('.') {
+            (rest, ".")
+        } else if let Some(rest) = cr.strip_suffix(';') {
+            (rest, ";")
+        } else {
+            (cr, "")
+        }
+    };
+
+    if !is_valid_numeric_literal(val_en_core) {
+        return None;
+    }
+
+    // 5. Guard for Group 2 consonants:
+    // If identifier is an ambiguous consonant (e.g. 'p' / 'ย'), we ONLY convert if the operator
+    // or value was typed on the Thai layout. This prevents converting Thai textbook variables
+    // such as "ร = 5" or "ก = 1" where '=' and '5' are standard English keys.
+    if !is_group1 && previous == op_en && current == current_reading.as_str() {
+        return None;
+    }
+
+    Some(Zeroizing::new(format!(
+        "{open_prefix}{var_en} {op_en} {val_en_core}{close_suffix}"
+    )))
+}
+
+fn is_valid_numeric_literal(s: &str) -> bool {
+    let s = s.strip_prefix('+').or_else(|| s.strip_prefix('-')).unwrap_or(s);
+    if s.is_empty() || s.len() > 16 {
+        return false;
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if let Some((base, exp)) = s.split_once(['e', 'E']) {
+        let exp = exp.strip_prefix('+').or_else(|| exp.strip_prefix('-')).unwrap_or(exp);
+        if exp.is_empty() || exp.len() > 4 || !exp.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        return is_valid_decimal_or_int(base);
+    }
+    is_valid_decimal_or_int(s)
+}
+
+fn is_valid_decimal_or_int(s: &str) -> bool {
+    if let Some((integral, fractional)) = s.split_once('.') {
+        integral.bytes().all(|b| b.is_ascii_digit())
+            && !fractional.is_empty()
+            && fractional.len() <= 6
+            && fractional.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    }
 }
 
 #[cfg(test)]
@@ -886,6 +1002,31 @@ fn contextual_reading_keeps_ambiguous_or_correct_text() {
             "{context:?} {current}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn contextual_reading_recognizes_extended_scientific_expressions() {
+    let th = crate::dict::thai();
+    // Test q < 0.05 from Thai keys "ๆ", "ฒ", "จใจถ"
+    let edit = contextual_reading([Some("ฒ"), Some("ๆ")], "จใจถ", th);
+    assert!(edit.is_some(), "Should recognize q < 0.05");
+    assert_eq!(*edit.unwrap().after, "q < 0.05");
+
+    // Test N = 0007 from Thai keys "์", "ช", "จจจึ"
+    let edit = contextual_reading([Some("ช"), Some("์")], "จจจึ", th);
+    assert!(edit.is_some(), "Should recognize N = 0007");
+    assert_eq!(*edit.unwrap().after, "N = 0007");
+
+    // Test p = 2 from Thai keys "ย", "ช", "/"
+    let edit = contextual_reading([Some("ช"), Some("ย")], "/", th);
+    assert!(edit.is_some(), "Should recognize p = 2");
+    assert_eq!(*edit.unwrap().after, "p = 2");
+
+    // Test with trailing comma: "จใจถม" -> "0.05,"
+    let edit = contextual_reading([Some("ฒ"), Some("ๆ")], "จใจถม", th);
+    assert!(edit.is_some(), "Should recognize q < 0.05, with comma");
+    assert_eq!(*edit.unwrap().after, "q < 0.05,");
 }
 
 /// Match exact technical spans separated by complete Thai chunks. Work in
