@@ -2,44 +2,36 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.6.9] — 2026-11-10
 
-### Added
-
+- Auto can correct clear Thai-layout mistakes into English while you type,
+  before Space or Enter. Longer English prefixes can switch the layout
+  before the last letter when the Thai reading cannot continue.
+- Recognise exact technical terms next to Thai text and recover scientific
+  notation such as pH, mg/mL, and 0.050mg/mL at the end of a word.
+- Recover multiple alternating Thai and exact technical spans within a
+  single token, including units and parenthesised terms, at a word boundary.
+- Preserve repeated spaces and a physically held Shift when flipping
+  several completed words. Give a complete mixed-language reading
+  precedence over scanner timing in Auto mode.
+- Recover supported multi-word phrases and statistical notation after
+  verifying the text before the caret. Undo restores the visible original.
+- Discard pending keyboard layout requests when focus moves to a different field.
 - English keyboards **Dvorak** and **Colemak**: words typed on the wrong
   language are fixed in both directions, live and in Fix text. Any country's
   English on the US or UK keyboard is recognised from its Windows layout file.
-  Limits (practice and keyboard-map windows still show the US board, punctuation
-  rules are tuned for US) are listed in the guide.
-- A table of supported keyboards in the guide and README, including which ones
-  RightType stays off for.
-
-### Changed
-
 - The Thai keyboard (Kedmanee, Pattachote, Manoonchai) is detected from the
   keyboard in use, so Settings → Keyboard no longer asks for it; it shows what
-  was detected. The one used last is remembered for the next start. Switching
-  by shortcut between two keyboards of one language (Kedmanee and Pattachote,
-  US and Dvorak) is now undone to the exact keyboard that was left.
-
-### Fixed
-
+  was detected.
 - The list at the text cursor (Shift twice), the app's shortcut list and the list
-  for a held key now close when you click anywhere outside them. They never take
-  the keyboard focus, so a click elsewhere in the same window used to leave one
-  open, still taking digits, arrows and Enter that were meant for the app.
-- The list at the text cursor no longer runs off the bottom of the screen the
-  first time it opens low on the screen: it is placed again (below the cursor,
-  or above it when there is no room) when its rows arrive and make it taller.
-- Settings, Learned words: the Add and Remove buttons no longer overlap, and the
-  page no longer draws a dark band under the table and an empty card under the
-  sync switch (they were drawn where the old text box and rows used to be).
-  Recent messages gets the same card round its switch as the other pages.
-- Settings: buttons follow one placement rule. Buttons that add or open things
-  sit on the left under a list and the ones that take things away (Remove, Clear
-  all) on the right; the accent button follows its input. Learned words and
-  Snippets are laid out that way, and the folder buttons on Learned words are in
-  their own card.
+  for a held key now close when you click anywhere outside them.
+- Cursor, Windsurf, Antigravity, and Trae follow the global mode unless you
+  choose a mode for the app.
+- Right Alt cycles characters on its own and preserves held modifiers.
+- Double Shift and Command Palette share a symbol picker with browsable
+  groups, a common-symbol pack, and search by name, glyph, or Unicode code. Browse shapes,
+  checkboxes, box drawing, music, and more. Categories and search results
+  have multiple pages when needed.
 
 ## [2.6.5] — 2026-10-29
 

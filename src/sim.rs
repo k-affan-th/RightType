@@ -20,13 +20,13 @@ use crate::policy::{self, InputLayout, Reading};
 use crate::render;
 use crate::secret::SeedTracker;
 
-/// Whether a token is RightType's to reinterpret (`hook::TokenMark`, minus the
-/// manual-decision state Auto-only replays never reach).
+/// Whether a token is RightType's to reinterpret (`hook::TokenMark`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Plain,
     /// Anchored mid-word (D-009): the boundary judges the whole token again.
     Converted,
+    LiveEnglish,
 }
 
 /// A run RightType is currently rendering (`hook::OwnedRun`).
@@ -42,6 +42,8 @@ pub struct Counters {
     pub boundary_corrections: usize,
     /// Runs anchored mid-word into Thai.
     pub live_anchors: usize,
+    /// Thai-layout runs converted to English before a boundary.
+    pub live_english: usize,
     /// Mid-word renderings later withdrawn (the keys spelled English after all).
     pub withdrawals: usize,
     /// Backspaces and characters RightType injected.
@@ -75,6 +77,7 @@ pub struct Engine<'d> {
     owned: Option<Owned>,
     mark: Mark,
     seed: SeedTracker,
+    context_start: usize,
     /// The focused text box.
     pub screen: String,
     pub counters: Counters,
@@ -117,6 +120,7 @@ impl<'d> Engine<'d> {
             owned: None,
             mark: Mark::Plain,
             seed: SeedTracker::new(),
+            context_start: 0,
             screen: String::new(),
             counters: Counters::default(),
             caps: false,
@@ -139,6 +143,7 @@ impl<'d> Engine<'d> {
             self.withdraw_owned_run();
             self.buf.clear();
             self.mark = Mark::Plain;
+            self.context_start = self.screen.len();
         }
         self.layout = to;
     }
@@ -180,6 +185,27 @@ impl<'d> Engine<'d> {
             && self.reconcile_run()
         {
             return;
+        }
+        if self.mark == Mark::Plain
+            && self.layout == InputLayout::ThaiKedmanee
+            && !self.caps
+            && !self.seed.guarding()
+        {
+            let run = self.buf.current();
+            if let Some(english) = policy::live_english(run, self.en, self.th) {
+                let backspaces = run.chars().count() - 1;
+                for _ in 0..backspaces {
+                    self.screen.pop();
+                }
+                self.screen.push_str(&english);
+                self.buf.replace(&english);
+                self.mark = Mark::LiveEnglish;
+                self.counters.live_english += 1;
+                self.counters.injected_backspaces += backspaces;
+                self.counters.injected_chars += english.len();
+                self.request_layout(InputLayout::UsQwerty);
+                return;
+            }
         }
         if self.buf.is_poisoned() || self.buf.current().is_empty() {
             self.mark = Mark::Plain;
@@ -232,6 +258,53 @@ impl<'d> Engine<'d> {
             return;
         };
         let mark = std::mem::replace(&mut self.mark, Mark::Plain);
+        if !self.caps && !self.seed.guarding() {
+            let shown = self
+                .owned
+                .as_ref()
+                .map_or(word.as_str(), |o| o.rendered.as_str());
+            let context = self
+                .screen
+                .get(self.context_start..)
+                .and_then(|tail| tail.strip_suffix(shown))
+                .and_then(|tail| tail.strip_suffix(' '))
+                .and_then(|tail| tail.rsplit(['\n', '\r', '\t']).next());
+            if let Some(context) = context {
+                let mut words = context.rsplit(' ');
+                if let Some(edit) =
+                    policy::contextual_reading([words.next(), words.next()], shown, self.th)
+                {
+                    self.seed
+                        .observe_candidate(&word, edit.after.rsplit(' ').next());
+                    self.screen.truncate(self.screen.len() - edit.before.len());
+                    self.screen.push_str(&edit.after);
+                    self.screen.push(boundary);
+                    self.owned = None;
+                    self.counters.boundary_corrections += 1;
+                    self.counters.injected_backspaces += edit.before.chars().count();
+                    self.counters.injected_chars += edit.after.chars().count();
+                    self.request_layout(
+                        if edit
+                            .after
+                            .trim_end_matches(|c: char| c.is_ascii_punctuation())
+                            .chars()
+                            .next_back()
+                            .is_some_and(is_thai)
+                        {
+                            InputLayout::ThaiKedmanee
+                        } else {
+                            InputLayout::UsQwerty
+                        },
+                    );
+                    return;
+                }
+            }
+        }
+        if mark == Mark::LiveEnglish {
+            self.seed.observe_candidate(&word, None);
+            self.screen.push(boundary);
+            return;
+        }
 
         // A boundary ends a run we own: its reading is already on screen.
         if self.owned.is_some() {
@@ -467,6 +540,103 @@ pub fn key_for(c: char) -> Option<(char, InputLayout)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_bilingual_paragraphs_keep_every_character() {
+        let corpus = include_str!("../examples/data/continuous_typing.txt");
+        let mut engine = Engine::new(
+            crate::dict::english(),
+            crate::dict::thai(),
+            InputLayout::ThaiKedmanee,
+        );
+        for (i, paragraph) in corpus.split("\n\n").enumerate() {
+            let (english, thai) = paragraph.trim().split_once('\n').unwrap();
+            for (text, layout) in [
+                (english, InputLayout::UsQwerty),
+                (thai, InputLayout::ThaiKedmanee),
+            ] {
+                // Start each English paragraph with the Thai layout still on.
+                // Switch deliberately for the Thai control paragraphs.
+                let keys = if layout == InputLayout::ThaiKedmanee {
+                    engine.switch_layout(layout);
+                    crate::layout::th_to_en(text)
+                } else {
+                    text.to_owned()
+                };
+                let start = engine.screen.len();
+                for key in keys.chars() {
+                    if key == ' ' {
+                        engine.boundary(key);
+                    } else {
+                        engine.key(key);
+                    }
+                }
+                engine.boundary('\n');
+                assert_eq!(
+                    &engine.screen[start..],
+                    format!("{text}\n"),
+                    "paragraph {}",
+                    i + 1
+                );
+            }
+            engine.boundary('\n');
+        }
+        assert_eq!(engine.screen.trim_end(), corpus.trim_end());
+        assert!(engine.counters.live_english >= 5, "{:?}", engine.counters);
+    }
+
+    #[test]
+    fn english_is_corrected_before_a_boundary_and_continues_in_english() {
+        for (keys, before, after) in [
+            ("hello", "hello", "hello!"),
+            ("youtube", "youtube", "youtubers"),
+            ("automati", "automati", "automation"),
+        ] {
+            let mut engine = Engine::new(
+                crate::dict::english(),
+                crate::dict::thai(),
+                InputLayout::ThaiKedmanee,
+            );
+            for key in keys.chars() {
+                engine.key(key);
+            }
+            assert_eq!(engine.screen, before);
+            assert_eq!(engine.layout(), InputLayout::UsQwerty);
+            for key in after[keys.len()..].chars() {
+                engine.key(key);
+            }
+            engine.boundary('\n');
+            assert_eq!(engine.screen, format!("{after}\n"));
+            assert_eq!(engine.counters.boundary_corrections, 0);
+        }
+    }
+
+    #[test]
+    fn live_english_preserves_thai_prefixes_and_seed_phrases() {
+        let en = crate::dict::english();
+        let th = crate::dict::thai();
+        let mut engine = Engine::new(en, th, InputLayout::ThaiKedmanee);
+        for key in crate::layout::th_to_en("เพนียด").chars() {
+            engine.key(key);
+            assert_eq!(engine.layout(), InputLayout::ThaiKedmanee);
+        }
+        assert_eq!(engine.screen, "เพนียด");
+
+        let mut engine = Engine::new(en, th, InputLayout::ThaiKedmanee);
+        for word in ["cat", "ski", "cat"] {
+            for key in word.chars() {
+                engine.key(key);
+            }
+            engine.boundary(' ');
+        }
+        for key in "hello".chars() {
+            engine.key(key);
+        }
+        assert_eq!(engine.counters.live_english, 0);
+        assert!(engine.screen.ends_with("้ำสสน"));
+        engine.boundary(' ');
+        assert!(engine.screen.ends_with("้ำสสน "));
+    }
     use crate::dict;
 
     /// Type `text` without ever switching layout by hand, starting on `start`.
@@ -486,6 +656,42 @@ mod tests {
     #[test]
     fn a_thai_word_on_the_english_layout_arrives_as_thai() {
         assert_eq!(type_blind("สวัสดีครับ ", InputLayout::UsQwerty), "สวัสดีครับ ");
+    }
+
+    #[test]
+    fn contextual_phrases_survive_language_switches() {
+        for layout in [InputLayout::ThaiKedmanee, InputLayout::UsQwerty] {
+            for text in ["ใช้focus groupแล้วบันทึกข้อสังเกต", "n = 48, p < 0.05, 95% CI"]
+            {
+                assert_eq!(
+                    type_blind(&format!("{text} "), layout),
+                    format!("{text} "),
+                    "{layout:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn joined_academic_terms_survive_language_switches() {
+        for layout in [InputLayout::ThaiKedmanee, InputLayout::UsQwerty] {
+            for text in [
+                "ค่าHbA1cอยู่",
+                "ตรวจqPCRแล้วเก็บตัวอย่าง",
+                "ฉลากระบุmg/mLข้างช่องชื่อสาร",
+                "รายงานค่า(p-value)แยกตามกลุ่ม",
+                "วัดpHก่อนเติมNaCl",
+            ] {
+                for boundary in [' ', '\n', '\t'] {
+                    let mut engine = Engine::new(dict::english(), dict::thai(), layout);
+                    for ch in text.chars() {
+                        engine.key(key_for(ch).unwrap().0);
+                    }
+                    engine.boundary(boundary);
+                    assert_eq!(engine.screen, format!("{text}{boundary}"), "{layout:?}");
+                }
+            }
+        }
     }
 
     #[test]

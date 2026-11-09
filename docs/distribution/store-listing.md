@@ -29,6 +29,28 @@ RightType คือโปรแกรมเล็กๆ บน system tray ส�
 - โหมดฝึกพิมพ์ สถิติการพิมพ์ และพจนานุกรมคำที่เรียนรู้ เก็บไว้ในเครื่องเท่านั้น
 - ไม่มี telemetry และไม่เชื่อมต่อเครือข่าย
 
+## What's new in this version (en-US) — Version 2.6.9
+
+Paste into Partner Center > Store listings > English (US) > What's new in this version:
+
+- Smarter Auto-Correction: Accurately detects and converts mistyped Thai/English text on the fly while typing, even before pressing Space or Enter.
+- Scientific & Technical Term Protection: Seamlessly preserves scientific notation, units, and statistical expressions (e.g., pH, mg/mL, p < 0.05) without accidental conversions.
+- New Symbol Picker: Double-tap Shift to browse and search common symbols, shapes, checkboxes, box drawings, music notes, and Unicode glyphs.
+- Modern Code Editor Support: Full compatibility out-of-the-box with Cursor, Windsurf, Trae, and Antigravity.
+- Refined Right Alt & Modifiers: Smoother character cycling and reliable modifier key handling.
+- Rock-solid Undo: Instantly restores your exact original text whenever a correction is undone.
+
+## มีอะไรใหม่ในเวอร์ชันนี้ (th-TH) — Version 2.6.9
+
+Paste into Partner Center > Store listings > Thai > มีอะไรใหม่ในเวอร์ชันนี้:
+
+- พิมพ์ไทยสลับอังกฤษได้ฉลาดและลื่นไหลขึ้น: ตรวจจับและแปลงคำที่พิมพ์ผิดภาษาแบบอัตโนมัติได้แม่นยำทันทีขณะพิมพ์ โดยไม่ต้องรอกด Space หรือ Enter
+- ฉลาดรู้ทันศัพท์เทคนิคและสัญลักษณ์ทางวิทยาศาสตร์: รองรับหน่วยวัด สูตร และสถิติ เช่น pH, mg/mL, p < 0.05 ไม่ถูกแปลงเพี้ยนเป็นภาษาไทย
+- ตัวเลือกสัญลักษณ์พิเศษ (Symbol Picker): กด Shift สองครั้ง (Double Shift) เพื่อเปิดแผงเลือกและค้นหาสัญลักษณ์พิเศษ กล่องข้อความ ลูกศร โน้ตเพลง และรูปทรงต่างๆ
+- รองรับโปรแกรมแก้ไขโค้ดยุคใหม่: ทำงานร่วมกับ Cursor, Windsurf, Trae และ Antigravity ได้อย่างไร้รอยต่อ
+- ปรับปรุงการกด Right Alt และการสลับภาษา: ทำงานลื่นไหล ไม่ขัดจังหวะปุ่มลัดอื่นๆ ในระบบ
+- ระบบ Undo แม่นยำ: คืนค่าข้อความดั้งเดิมได้อย่างสมบูรณ์แบบเมื่อกดเลิกทำ
+
 ## Notes for certification (justify `runFullTrust`)
 
 RightType needs the `runFullTrust` capability because it:

@@ -121,8 +121,13 @@ fn own_path() -> String {
 pub fn claim() -> Start {
     // Debug builds only: RIGHTTYPE_PREVIEW runs alongside another RightType
     // (see `crate::tray`: it also leaves the keyboard alone), to look at a
-    // window without closing the one in use.
-    if cfg!(debug_assertions) && std::env::var_os("RIGHTTYPE_PREVIEW").is_some() {
+    // window without closing the one in use. A desktop fixture also needs a real
+    // hook and disposable settings, while leaving the operator's running instance alone.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("RIGHTTYPE_PREVIEW").is_some()
+        || (std::env::var_os("RIGHTTYPE_E2E_ISOLATED_HOOK").is_some()
+            && std::env::var_os("RIGHTTYPE_E2E_DATA_DIR").is_some())
+    {
         return Start::Run { replaced: None };
     }
     unsafe {

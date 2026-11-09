@@ -196,13 +196,11 @@ pub fn line_is_prose(before: &str) -> bool {
 
 /// Programs that write code, where Code mode is the default (the typist can
 /// choose another mode for any of them).
+/// AI workspaces such as Cursor inherit the global mode because their prompt
+/// and editor can share the same executable.
 pub const CODE_EDITORS: &[&str] = &[
     "code.exe",
     "code - insiders.exe",
-    "cursor.exe",
-    "windsurf.exe",
-    "antigravity.exe",
-    "trae.exe",
     "positron.exe",
     "zed.exe",
     "fleet.exe",
@@ -356,5 +354,12 @@ mod tests {
         assert!(is_code_editor("code.exe"));
         assert!(!is_code_editor("notepad.exe"));
         assert!(CODE_EDITORS.iter().all(|e| *e == e.to_lowercase()));
+    }
+
+    #[test]
+    fn agent_workspaces_do_not_default_to_code_mode() {
+        for exe in ["cursor.exe", "windsurf.exe", "antigravity.exe", "trae.exe"] {
+            assert!(!is_code_editor(exe), "{exe} defaulted to Code mode");
+        }
     }
 }

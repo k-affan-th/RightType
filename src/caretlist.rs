@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use native_windows_gui as nwg;
 use righttype::atcaret::{self, Command, Kind, Row};
+use righttype::chars::{Category, Group};
 use righttype::i18n::{lang, tr, trf, Lang, T};
 use righttype::motion;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -81,7 +82,10 @@ struct List {
 #[derive(Default)]
 struct State {
     query: String,
+    category: Option<Category>,
+    group: Option<Group>,
     rows: Vec<Row>,
+    page: usize,
     selected: usize,
     /// The app's commands, read when the list opened (names and keys only).
     commands: Vec<Command>,
@@ -114,6 +118,30 @@ struct State {
 }
 
 impl State {
+    fn pages(&self) -> usize {
+        if is_grid(self) {
+            return 1;
+        }
+        self.rows.len().div_ceil(atcaret::MAX_ROWS).max(1)
+    }
+
+    fn visible_rows(&self) -> &[Row] {
+        if is_grid(self) {
+            return &self.rows;
+        }
+        let start = self.page * atcaret::MAX_ROWS;
+        &self.rows[start..(start + atcaret::MAX_ROWS).min(self.rows.len())]
+    }
+
+    fn footer_y(&self) -> i32 {
+        let count = if self.pages() > 1 {
+            atcaret::MAX_ROWS
+        } else {
+            self.rows.len().max(1)
+        };
+        SEARCH_H + PAD / 2 + count as i32 * ROW_H
+    }
+
     /// The highlight's row, part way through a slide.
     fn highlight(&self) -> f32 {
         let to = self.selected as f32;
@@ -130,18 +158,31 @@ impl State {
 thread_local! {
     static LIST: RefCell<Option<List>> = const { RefCell::new(None) };
     static STATE: RefCell<State> = RefCell::new(State::default());
+    static PALETTE_SEARCH: RefCell<Option<(isize, zeroize::Zeroizing<String>)>> = const { RefCell::new(None) };
+}
+
+pub fn request_open_from_palette(target: isize, query: String) {
+    PALETTE_SEARCH.with(|search| {
+        *search.borrow_mut() = Some((target, zeroize::Zeroizing::new(query)));
+    });
+    request_open();
 }
 
 /// Open the list (from the keyboard hook: the window is shown after the
 /// hook returns).
 pub fn request_open() {
-    OPENING.store(true, Ordering::Release);
+    if OPENING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     unsafe extern "system" fn fire(_: HWND, _: u32, id: usize, _: u32) {
         let _ = KillTimer(None, id);
         open();
     }
-    unsafe {
-        SetTimer(None, 0, 1, Some(fire));
+    if unsafe { SetTimer(None, 0, 1, Some(fire)) } == 0 {
+        OPENING.store(false, Ordering::Release);
+        PALETTE_SEARCH.with(|search| {
+            search.borrow_mut().take();
+        });
     }
 }
 
@@ -156,7 +197,7 @@ pub fn key(vk: u16, ch: Option<char>) -> bool {
         }
         // Still opening: kept for it, in order.
         let printable = ch.is_some_and(|c| !c.is_control());
-        if !printable && !matches!(vk, 0x08 | 0x09 | 0x0D | 0x1B | 0x25 | 0x26 | 0x27 | 0x28) {
+        if !printable && !matches!(vk, 0x08 | 0x09 | 0x0D | 0x1B | 0x21 | 0x22 | 0x25..=0x28) {
             return false;
         }
         if let Ok(mut early) = EARLY.lock() {
@@ -172,7 +213,7 @@ pub fn key(vk: u16, ch: Option<char>) -> bool {
         return false;
     }
     let printable = ch.is_some_and(|c| !c.is_control());
-    if !printable && !matches!(vk, 0x08 | 0x09 | 0x0D | 0x1B | 0x25 | 0x26 | 0x27 | 0x28) {
+    if !printable && !matches!(vk, 0x08 | 0x09 | 0x0D | 0x1B | 0x21 | 0x22 | 0x25..=0x28) {
         return false;
     }
     unsafe {
@@ -211,6 +252,7 @@ fn ensure() -> Option<HWND> {
     let handler = nwg::bind_raw_event_handler(&window.handle, 0x5254_0023, |_h, msg, w, l| {
         const WM_TIMER: u32 = 0x0113;
         const WM_MOUSEACTIVATE: u32 = 0x0021;
+        const WM_LBUTTONUP: u32 = 0x0202;
         const MA_NOACTIVATE: isize = 3;
         match msg {
             WM_CARET_KEY => {
@@ -241,6 +283,10 @@ fn ensure() -> Option<HWND> {
                 Some(0)
             }
             WM_MOUSEACTIVATE => Some(MA_NOACTIVATE),
+            WM_LBUTTONUP => {
+                click_row(i32::from(l as i16), i32::from((l >> 16) as i16));
+                Some(0)
+            }
             _ => None,
         }
     })
@@ -263,12 +309,11 @@ fn open() {
         .lock()
         .map(|mut e| std::mem::take(&mut *e))
         .unwrap_or_default();
-    if is_open() {
-        return;
-    }
+    let pending = PALETTE_SEARCH.with(|search| search.borrow_mut().take());
     let started = std::time::Instant::now();
     let target = unsafe { GetForegroundWindow() };
-    if target.0.is_null() {
+    let (expected, mut query) = pending.unwrap_or_default();
+    if is_open() || target.0.is_null() || (expected != 0 && expected != target.0 as isize) {
         return;
     }
     ui::refresh();
@@ -279,9 +324,12 @@ fn open() {
     let exe = unsafe { crate::safety::foreground_exe(target) }.unwrap_or_default();
     let math_app = MATH_APPS.contains(&exe.to_ascii_lowercase().as_str());
     STATE.with(|s| {
-        *s.borrow_mut() = State {
+        let mut s = s.borrow_mut();
+        *s = State {
             commands,
             math_app,
+            query: std::mem::take(&mut *query),
+            query_gen: s.query_gen + 1,
             ..State::default()
         }
     });
@@ -345,7 +393,7 @@ fn open() {
         SetTimer(hwnd, TIMER_WATCH, 300, None);
         SetTimer(hwnd, TIMER_ANIM, FRAME_MS, None);
     }
-    // Nothing typed yet: the grid of pinned and recent characters.
+    // Show the categories or start the search carried over from the palette.
     refilter();
     ui::redraw_all(hwnd);
     crate::hook::e2e_trace(format!(
@@ -375,7 +423,9 @@ fn round(hwnd: HWND, h: i32) {
 /// The grid (nothing searched yet: the characters pinned and used lately,
 /// glyphs only) or the list.
 fn is_grid(s: &State) -> bool {
-    s.query.is_empty() && !s.rows.is_empty()
+    s.query.is_empty()
+        && s.category == Some(Category::Favorites)
+        && s.rows.first().is_some_and(|r| r.kind == Kind::Character)
 }
 
 /// The window's height for what it shows (screen pixels).
@@ -386,7 +436,7 @@ fn height_now() -> i32 {
             let lines = s.rows.len().div_ceil(GRID_COLS) as i32;
             ui::px(SEARCH_H + PAD / 2 + lines * CELL + FOOT_H + PAD)
         } else {
-            height(s.rows.len())
+            height(s.rows.len().min(atcaret::MAX_ROWS))
         }
     })
 }
@@ -421,9 +471,10 @@ pub fn pin_start() -> bool {
     let ok = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let ok = s
-            .rows
+            .visible_rows()
             .get(s.selected)
-            .is_some_and(|r| r.kind == Kind::Character);
+            .is_some_and(|r| r.kind == Kind::Character)
+            && s.shown_gen == s.query_gen;
         s.pinning = ok;
         ok
     });
@@ -466,6 +517,7 @@ fn close() {
         let mut s = s.borrow_mut();
         s.query.zeroize();
         s.rows.clear();
+        s.page = 0;
         s.commands.clear();
         s.armed = None;
         s.selected = 0;
@@ -559,7 +611,7 @@ fn on_key(vk: u16, ch: Option<char>) {
         let row = STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.pinning = false;
-            s.rows.get(s.selected).cloned()
+            s.visible_rows().get(s.selected).cloned()
         });
         if let (Some(key), Some(row)) = (ch.filter(|c| !c.is_whitespace()), row) {
             let on = crate::hook::pin_char(key, &row.text);
@@ -598,12 +650,23 @@ fn on_key(vk: u16, ch: Option<char>) {
         (_, Some(c)) => {
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
+                s.category = None;
+                s.group = None;
                 s.query.push(c);
                 s.query_gen += 1;
             });
             unsafe {
                 SetTimer(h, TIMER_FILTER, FILTER_MS, None);
             }
+        }
+        (0x08 | 0x1B, _)
+            if STATE.with(|s| {
+                let s = s.borrow();
+                s.query.is_empty() && (s.category.is_some() || s.group.is_some())
+            }) =>
+        {
+            browse_back();
+            return;
         }
         (0x08, _) => {
             STATE.with(|s| {
@@ -636,10 +699,12 @@ fn on_key(vk: u16, ch: Option<char>) {
             close();
             return;
         }
+        (0x21 | 0x25, _) => change_page(-1),
+        (0x22 | 0x27, _) => change_page(1),
         (0x26 | 0x28, _) => {
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
-                let n = s.rows.len();
+                let n = s.visible_rows().len();
                 if n > 0 {
                     // From wherever the highlight is now, even mid-slide.
                     s.slide_from = s.highlight();
@@ -672,6 +737,7 @@ struct Job {
     commands: Vec<Command>,
     thai: bool,
     hwnd: isize,
+    category: Option<Category>,
 }
 
 /// The worker's latest rows, and the search they are for.
@@ -694,11 +760,18 @@ fn search_worker() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Job>> {
                     while let Ok(newer) = rx.try_recv() {
                         job = newer;
                     }
-                    let mut rows =
-                        atcaret::search(&job.query, &job.snippets, &job.commands, job.thai);
-                    if job.math_app {
-                        atcaret::add_app_math(&mut rows, &job.query, job.thai);
-                    }
+                    let rows = if let Some(category) = job.category {
+                        let mut rows = atcaret::category_symbols(category, job.thai);
+                        rows.push(Row::back(tr(T::CaretListBack)));
+                        rows
+                    } else {
+                        let mut rows =
+                            atcaret::search(&job.query, &job.snippets, &job.commands, job.thai);
+                        if job.math_app {
+                            atcaret::add_app_math(&mut rows, &job.query, job.thai);
+                        }
+                        rows
+                    };
                     if let Ok(mut r) = RESULT.lock() {
                         *r = Some((job.query_gen, rows));
                     }
@@ -722,14 +795,32 @@ fn refilter() {
     if hwnd == 0 {
         return;
     }
-    // Nothing typed: the grid, at once (no search to wait for).
-    let empty = STATE.with(|s| s.borrow().query.is_empty().then_some(s.borrow().query_gen));
-    if let Some(generation) = empty {
-        if let Ok(mut r) = RESULT.lock() {
-            *r = Some((generation, grid_rows()));
+    let (empty, group, category, generation) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.query.is_empty(), s.group, s.category, s.query_gen)
+    });
+    if empty {
+        let rows = match category {
+            None => {
+                let mut rows = atcaret::categories(group, lang() == Lang::Th);
+                if group.is_some() {
+                    rows.push(Row::back(tr(T::CaretListBack)));
+                }
+                Some(rows)
+            }
+            Some(Category::Favorites) => {
+                let mut rows = grid_rows();
+                if rows.is_empty() {
+                    rows.push(Row::back(tr(T::CaretListBack)));
+                }
+                Some(rows)
+            }
+            _ => None,
+        };
+        if let Some(rows) = rows {
+            show_rows(generation, rows);
+            return;
         }
-        rows_arrived();
-        return;
     }
     let job = STATE.with(|s| {
         let s = s.borrow();
@@ -741,6 +832,7 @@ fn refilter() {
             math_app: s.math_app,
             thai: lang() == Lang::Th,
             hwnd,
+            category,
         }
     });
     if let Ok(tx) = search_worker().lock() {
@@ -754,6 +846,10 @@ fn rows_arrived() {
     let Some((generation, rows)) = RESULT.lock().ok().and_then(|mut r| r.take()) else {
         return;
     };
+    show_rows(generation, rows);
+}
+
+fn show_rows(generation: u64, rows: Vec<Row>) {
     let hwnd = OPEN.load(Ordering::Acquire);
     let current = STATE.with(|s| s.borrow().query_gen == generation);
     if hwnd == 0 || !current {
@@ -762,6 +858,7 @@ fn rows_arrived() {
     let pick_now = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.rows = rows;
+        s.page = 0;
         s.shown_gen = generation;
         s.armed = None;
         s.selected = 0;
@@ -801,13 +898,125 @@ fn rows_arrived() {
     }
 }
 
+fn browse(group: Option<Group>, category: Option<Category>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.group = group;
+        s.category = category;
+        s.rows.clear();
+        s.page = 0;
+        s.selected = 0;
+        s.query_gen += 1;
+        s.pick_pending = false;
+    });
+    refilter();
+}
+
+fn browse_back() {
+    let group = STATE.with(|s| {
+        let s = s.borrow();
+        s.group.filter(|_| s.category.is_some())
+    });
+    browse(group, None);
+}
+
+fn change_page(delta: isize) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.shown_gen != s.query_gen {
+            return;
+        }
+        let page = s.page.saturating_add_signed(delta).min(s.pages() - 1);
+        if page != s.page {
+            s.page = page;
+            s.selected = 0;
+            s.armed = None;
+            s.slide_at = None;
+        }
+    });
+}
+
+fn page_buttons(y: i32) -> (RECT, RECT) {
+    (
+        ui::rect(W - PAD - 112, y, 28, FOOT_H),
+        ui::rect(W - PAD - 28, y, 28, FOOT_H),
+    )
+}
+
+fn click_row(x: i32, y: i32) {
+    if unsafe { GetForegroundWindow() }.0 as isize != TARGET.load(Ordering::Acquire) {
+        return;
+    }
+    let (delta, back) = STATE.with(|s| {
+        let s = s.borrow();
+        if s.pages() <= 1 || s.pinning || s.shown_gen != s.query_gen {
+            return (0, false);
+        }
+        let contains = |r: RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
+        let y = s.footer_y();
+        let (prev, next) = page_buttons(y);
+        let delta = if contains(prev) {
+            -1
+        } else if contains(next) {
+            1
+        } else {
+            0
+        };
+        let back = s.category.is_some() && contains(ui::rect(PAD, y, 146, FOOT_H));
+        (delta, back)
+    });
+    if back {
+        browse_back();
+        return;
+    }
+    if delta != 0 {
+        change_page(delta);
+        let hwnd = OPEN.load(Ordering::Acquire);
+        ui::redraw_all(HWND(hwnd as *mut _));
+        return;
+    }
+    let pickable = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.pinning || s.shown_gen != s.query_gen {
+            return false;
+        }
+        let grid = is_grid(&s);
+        let top = SEARCH_H + PAD / 2;
+        let Some(index) = (0..s.visible_rows().len()).find(|&i| {
+            let rect = if grid {
+                let (col, line) = ((i % GRID_COLS) as i32, (i / GRID_COLS) as i32);
+                ui::rect(PAD + col * CELL, top + line * CELL, CELL - 4, CELL - 4)
+            } else {
+                ui::rect(PAD, top + i as i32 * ROW_H, W - 2 * PAD, ROW_H - 2)
+            };
+            (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+        }) else {
+            return false;
+        };
+        s.selected = index;
+        true
+    });
+    if pickable {
+        pick();
+    }
+}
+
 /// Type the selected row into the app and close.
 fn pick() {
     let target = TARGET.load(Ordering::Acquire);
     let row = STATE.with(|s| {
         let s = s.borrow();
-        s.rows.get(s.selected).cloned()
+        s.visible_rows().get(s.selected).cloned()
     });
+    match row.as_ref().map(|r| r.kind) {
+        Some(Kind::Group(group)) => return browse(Some(group), None),
+        Some(Kind::Category(category)) => {
+            let group = STATE.with(|s| s.borrow().group);
+            return browse(group, Some(category));
+        }
+        Some(Kind::Back) => return browse_back(),
+        _ => {}
+    }
     // A row saying why LaTeX cannot be written: stay open to fix the search.
     if row.as_ref().is_some_and(|r| r.text.is_empty()) {
         return;
@@ -910,14 +1119,25 @@ fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
         let text_x = if icons.is_some() { PAD + 38 } else { PAD + 12 };
         let text_rc = ui::rect(text_x, PAD, W - PAD - 12 - text_x, SEARCH_H - PAD);
         if s.query.is_empty() {
-            ui::text(
-                hdc,
-                tr(T::CaretListHint),
-                text_rc,
-                body,
-                p.text_dim,
-                DT_LEFT | one,
-            );
+            let thai = lang() == Lang::Th;
+            let hint = if let Some(category) = s.category {
+                let (en, th, _) = category.browse();
+                if thai {
+                    th
+                } else {
+                    en
+                }
+            } else if let Some(group) = s.group {
+                let (en, th, _, _) = group.browse();
+                if thai {
+                    th
+                } else {
+                    en
+                }
+            } else {
+                tr(T::CaretListHint)
+            };
+            ui::text(hdc, hint, text_rc, body, p.text_dim, DT_LEFT | one);
         } else {
             ui::text(
                 hdc,
@@ -958,8 +1178,7 @@ fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
                 DT_LEFT | one,
             );
         }
-        // Nothing searched yet: the pinned and recent characters as a grid
-        // of glyphs, nothing else (names only once something is searched).
+        // Recent and pinned characters have their own compact grid.
         if is_grid(&s) {
             let top = SEARCH_H + PAD / 2;
             for (i, row) in s.rows.iter().enumerate() {
@@ -1007,7 +1226,7 @@ fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
                 p.accent,
             );
         }
-        for (i, row) in s.rows.iter().enumerate() {
+        for (i, row) in s.visible_rows().iter().enumerate() {
             let y = row_y(i as f32);
             let selected = i == s.selected;
             let (ink, faint) = if selected {
@@ -1019,7 +1238,7 @@ fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
             let label_rc = ui::rect(PAD + 68, y, W - 2 * PAD - 68 - 96, ROW_H - 2);
             let detail_rc = ui::rect(W - PAD - 100, y, 92, ROW_H - 2);
             match row.kind {
-                Kind::Character => {
+                Kind::Character | Kind::Group(_) | Kind::Category(_) | Kind::Back => {
                     ui::text(hdc, &row.glyph, glyph_rc, big, ink, DT_CENTER | one);
                     ui::text(
                         hdc,
@@ -1127,14 +1346,15 @@ fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
             }
         }
         // How to use it, at the bottom.
-        let foot_y = SEARCH_H + PAD / 2 + s.rows.len().max(1) as i32 * ROW_H;
+        let foot_y = s.footer_y();
+        let pages = s.pages();
         let on_command = s
-            .rows
+            .visible_rows()
             .get(s.selected)
             .is_some_and(|r| r.kind == Kind::Command);
         let pin_hint = s.pinning.then(|| {
             let ch = s
-                .rows
+                .visible_rows()
                 .get(s.selected)
                 .map(|r| r.text.as_str())
                 .unwrap_or("");
@@ -1144,14 +1364,56 @@ fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
             hdc,
             pin_hint.as_deref().unwrap_or(tr(if on_command {
                 T::CaretListKeysRun
+            } else if pages > 1 {
+                if s.category.is_some() {
+                    T::CaretListPagesBack
+                } else {
+                    T::CaretListPages
+                }
+            } else if s.query.is_empty() {
+                if s.category.is_some() {
+                    T::CaretListCategoryKeys
+                } else {
+                    T::CaretListBrowseKeys
+                }
             } else {
                 T::CaretListKeys
             })),
-            ui::rect(PAD + 12, foot_y, W - 2 * PAD - 24, FOOT_H),
+            ui::rect(
+                PAD + 12,
+                foot_y,
+                W - 2 * PAD - if pages > 1 { 124 } else { 24 },
+                FOOT_H,
+            ),
             dim,
             p.text_dim,
             DT_LEFT | one,
         );
+        if pages > 1 {
+            let (prev, next) = page_buttons(foot_y);
+            for (glyph, rect, enabled) in [("‹", prev, s.page > 0), ("›", next, s.page + 1 < pages)]
+            {
+                if enabled {
+                    g.fill_round(rect, ui::px(4) as f32, p.inset);
+                }
+                ui::text(
+                    hdc,
+                    glyph,
+                    rect,
+                    body,
+                    if enabled { p.text } else { p.text_dim },
+                    DT_CENTER | one,
+                );
+            }
+            ui::text(
+                hdc,
+                &format!("{}/{}", s.page + 1, pages),
+                ui::rect(W - PAD - 84, foot_y, 56, FOOT_H),
+                dim,
+                p.text_dim,
+                DT_CENTER | one,
+            );
+        }
     });
     unsafe {
         for f in [Some(body), Some(dim), Some(big), icons]

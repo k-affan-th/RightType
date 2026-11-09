@@ -1,0 +1,16 @@
+control	en	ระบบนี้ใช้ middleware สำหรับจัดการข้อมูล
+control-joined	en	กินKFC ส่งไฟล์report ใช้API
+mixed-case	th	ใช้ PyThaiNLP แล้วเทียบ LoRA กับ RoBERTa
+mixed-case-direct	th	PyThaiNLP ใช้ตัดคำ LoRA ใช้ปรับโมเดล
+all-caps	th	ทดสอบ LLM กับ GPU และ API
+short-between-thai	th	ค่า mean และ sd ใช้วัดผล
+decimal	th	ค่า 0.912 และ 2e-5 สำหรับ learning rate
+citation	th	อ้างอิง (Vaswani et al., 2017) แล้วสรุป
+hyphen	th	ใช้ fine-tuning แล้ววัด F1-score
+joined-technical	th	ใช้PyThaiNLP แล้วปรับLoRA
+joined-punctuation	en	วัดค่า(p-value)แล้วรายงานผล
+sentence-roundtrip	th	automation ช่วยงาน documentation ใช้บันทึกผล
+parentheses	th	ใช้ (BERT) และ (LoRA) ในงานวิจัย
+unfamiliar-name	th	ใช้ XGBoost และ BioBERT เพื่อวิเคราะห์ข้อมูล
+alternating-known	en	สวัสดี hello วันนี้ automation ทดสอบ youtube
+correct-english	en	PyThaiNLP LoRA RoBERTa GPU API F1-score 2e-5

@@ -71,17 +71,41 @@ pub fn delta(rendered: &str, target: &str) -> Delta {
 /// question) — then `None`: the text is not there yet, and a replacement
 /// must go in as keys, which queue up behind the rest.
 pub fn chars_on_screen(expected: &str, before_caret: &str) -> Option<usize> {
+    count_matching_suffix(expected, before_caret, droppable_thai_mark)
+}
+
+/// Office can replace a vowel that was already displayed when a newer one
+/// arrives. Accept that projection only when the entire displayed token
+/// matches and the most recent key is visible.
+pub fn sequence_checked_chars_on_screen(expected: &str, before_caret: &str) -> Option<usize> {
+    if let Some(count) = chars_on_screen(expected, before_caret) {
+        return Some(count);
+    }
+    let shown = before_caret.rsplit(char::is_whitespace).next()?;
+    if !shown.ends_with(expected.chars().next_back()?) {
+        return None;
+    }
+    count_matching_suffix(expected, shown, |c| c == 'ะ' || droppable_thai_mark(c))
+        .filter(|&count| count == shown.chars().count())
+}
+
+fn droppable_thai_mark(c: char) -> bool {
+    matches!(c, '\u{0E31}' | '\u{0E33}')
+        || ('\u{0E34}'..='\u{0E3A}').contains(&c)
+        || ('\u{0E47}'..='\u{0E4E}').contains(&c)
+}
+
+fn count_matching_suffix(
+    expected: &str,
+    before_caret: &str,
+    droppable: impl Fn(char) -> bool,
+) -> Option<usize> {
     let e: Vec<char> = expected.chars().collect();
     let b: Vec<char> = before_caret.chars().collect();
     // What sequence checking drops: marks above or below a letter, tone
     // marks, and ำ (CI: `ะ้ำพำ` kept as `ะพำ`). Never a letter or a vowel that
     // is written on the line (เ แ โ ใ ไ ะ า): those always land, so missing
     // ones mean the box has not caught up.
-    let droppable = |c: char| {
-        matches!(c, '\u{0E31}' | '\u{0E33}')
-            || ('\u{0E34}'..='\u{0E3A}').contains(&c)
-            || ('\u{0E47}'..='\u{0E4E}').contains(&c)
-    };
     let (mut i, mut j) = (e.len(), b.len());
     while i > 0 {
         if j > 0 && e[i - 1] == b[j - 1] {
@@ -115,6 +139,21 @@ mod tests {
         assert_eq!(chars_on_screen("ะ้ำพำ", "x ะพำ"), Some(3));
         assert_eq!(chars_on_screen("๊ื", "ใช้ "), None, "nothing landed");
         assert_eq!(chars_on_screen("สวัสดี", "สวัสดี"), Some(6));
+    }
+
+    #[test]
+    fn office_replaces_earlier_vowels_when_sequence_checking() {
+        let expected = "ันีะีิ";
+        assert_eq!(chars_on_screen(expected, "marker นิ"), None);
+        assert_eq!(
+            sequence_checked_chars_on_screen(expected, "marker นิ"),
+            Some(2)
+        );
+        assert_eq!(sequence_checked_chars_on_screen(expected, "marker นี"), None);
+        assert_eq!(
+            sequence_checked_chars_on_screen(expected, "marker กนิ"),
+            None
+        );
     }
 
     #[test]

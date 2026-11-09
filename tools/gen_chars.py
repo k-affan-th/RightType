@@ -7,7 +7,7 @@ Sources (Unicode License V3, see THIRD_PARTY.md), pinned:
   th.xml, en.xml   unicode-org/cldr          common/annotations/  (CLDR_REF)
 
 Usage: tools/gen_chars.py <dir with the four files>
-Writes assets/chars/names.bin, assets/chars/cldr.txt, assets/chars/look.txt.
+Writes names.bin, cldr.txt, look.txt and symbols.txt under assets/chars/.
 
 names.bin (little endian): u16 word count; per word u8 length + UTF-8;
 then per character: 3-byte code point, u8 word count, u16 word index each.
@@ -20,17 +20,32 @@ import collections, os, re, struct, sys
 CLDR_REF = "main"
 OUT = os.path.join(os.path.dirname(__file__), "..", "assets", "chars")
 
-def main(src):
+def write_symbol_ranges(categories):
+    """Coalesce Unicode General_Category P and S code points for browsing."""
+    ranges = []
+    for cp, gc in sorted(categories.items()):
+        if gc[0] not in "PS":
+            continue
+        if ranges and cp == ranges[-1][1] + 1:
+            ranges[-1][1] = cp
+        else:
+            ranges.append([cp, cp])
+    with open(os.path.join(OUT, "symbols.txt"), "w", encoding="utf-8", newline="\n") as f:
+        for first, last in ranges:
+            f.write(f"{first:04X}\t{last:04X}\n")
+
+def write_names(unicode_data):
     cat, names = {}, []
-    for line in open(os.path.join(src, "UnicodeData.txt"), encoding="utf-8"):
+    for line in open(unicode_data, encoding="utf-8"):
         f = line.split(";")
         cp, name, gc = int(f[0], 16), f[1], f[2]
         cat[cp] = gc
         if name.startswith("<") or gc[0] == "C" or gc == "Zl" or gc == "Zp":
             continue
-        if re.match(r"(CJK COMPATIBILITY IDEOGRAPH|TANGUT|KHITAN|NUSHU|CUNEIFORM|EGYPTIAN HIEROGLYPH|ANATOLIAN HIEROGLYPH|BAMUM LETTER PHASE|LINEAR [AB] |SIGNWRITING)", name):
+        if gc[0] not in "PS" and re.match(r"(CJK COMPATIBILITY IDEOGRAPH|TANGUT|KHITAN|NUSHU|CUNEIFORM|EGYPTIAN HIEROGLYPH|ANATOLIAN HIEROGLYPH|BAMUM LETTER PHASE|LINEAR [AB] |SIGNWRITING)", name):
             continue
         names.append((cp, name.lower().split()))
+    write_symbol_ranges(cat)
     freq = collections.Counter(w for _, ws in names for w in ws)
     words = [w for w, _ in freq.most_common()]
     index = {w: i for i, w in enumerate(words)}
@@ -44,6 +59,11 @@ def main(src):
         for w in ws:
             out += struct.pack("<H", index[w])
     open(os.path.join(OUT, "names.bin"), "wb").write(out)
+    print(f"{len(names)} names, {len(words)} words, names.bin {len(out)//1024} KB")
+    return cat
+
+def main(src):
+    cat = write_names(os.path.join(src, "UnicodeData.txt"))
 
     # CLDR keywords, Thai and English, per character (emoji too).
     def annotations(lang):
@@ -87,8 +107,7 @@ def main(src):
         rev[t].append(chr(s[0]))
     look = [f"{k}\t{''.join(v)}" for k, v in sorted(rev.items())]
     open(os.path.join(OUT, "look.txt"), "w", encoding="utf-8").write("\n".join(look) + "\n")
-    print(f"{len(names)} names, {len(words)} words, names.bin {len(out)//1024} KB; "
-          f"{len(lines)} CLDR entries; {len(look)} look-alike keys")
+    print(f"{len(lines)} CLDR entries; {len(look)} look-alike keys")
 
 if __name__ == "__main__":
     main(sys.argv[1])

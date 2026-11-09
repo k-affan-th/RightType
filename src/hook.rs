@@ -404,6 +404,11 @@ enum TokenMark {
     /// is arriving natively in the new layout. The buffer holds the whole token
     /// as it is on screen, so its boundary can still revise all of it.
     Converted,
+    /// Already corrected to English. The boundary records the whole token
+    /// without passing it through wrong-layout detection again.
+    LiveEnglish,
+    /// The live attempt made no edit. Try once more on the whole word.
+    DeferredEnglish,
     /// The typist settled it by hand (withdrew our reading, undid an anchor, or
     /// flipped it). Auto leaves it alone; `learn` when what they rejected was
     /// RightType's own conversion, so the finished word is remembered.
@@ -418,6 +423,14 @@ const PENDING_LAYOUT_GRACE: Duration = Duration::from_millis(500);
 struct PendingLayout {
     hkl: isize,
     since: Instant,
+    window: isize,
+    focus_generation: u64,
+}
+
+impl PendingLayout {
+    fn belongs_to(self, window: isize, focus_generation: u64) -> bool {
+        self.window == window && self.focus_generation == focus_generation
+    }
 }
 
 /// D-008: a run whose on-screen text RightType is currently responsible for.
@@ -470,6 +483,8 @@ struct UndoRecord {
     injected_len: usize,
     /// Text to retype to restore what was there before.
     restore_text: String,
+    /// A contextual undo must find the same displayed suffix before editing it.
+    verified_suffix: Option<zeroize::Zeroizing<String>>,
     kind: UndoKind,
     created_at: Instant,
 }
@@ -482,6 +497,7 @@ enum UndoKind {
     /// RightType corrected a complete word on its own. Undoing it says "that
     /// was a real word", so the restored word is learned.
     AutoWord,
+    Contextual,
     /// RightType anchored a run mid-word. Undoing it hands the token back to
     /// the typist; it is learned once they finish it.
     AutoMidToken,
@@ -1017,6 +1033,12 @@ thread_local! {
 /// The longest press of Right Alt that is a tap.
 const RALT_TAP: Duration = Duration::from_millis(350);
 
+unsafe fn right_alt_chord() -> bool {
+    [VK_CONTROL.0, VK_SHIFT.0, 0xA4, 0x5B, 0x5C]
+        .into_iter()
+        .any(|vk| is_down(VIRTUAL_KEY(vk)))
+}
+
 /// Right Alt was tapped: step the character before the caret (the last one
 /// typed) to the next in its set, or start with it. False when there is
 /// nothing to step (the tap is then Windows' own).
@@ -1080,9 +1102,15 @@ unsafe fn cycle_character() -> bool {
     };
     let n = old.chars().count();
     old.zeroize();
-    if !inject::apply(n, &next, None) {
+    if !inject::release_right_alt_masked() {
         CYCLE.with(|c| c.borrow_mut().take());
         return false;
+    }
+    if !inject::apply_after_right_alt(n, &next) {
+        CYCLE.with(|c| c.borrow_mut().take());
+        word_overwritten();
+        // The replacement release has already been sent.
+        return true;
     }
     word_overwritten();
     // What is before the caret now followed what was written
@@ -1303,6 +1331,7 @@ fn set_undo(injected_len: usize, restore_text: &str, kind: UndoKind) {
     let record = (!secret::is_secret_token(restore_text)).then(|| UndoRecord {
         injected_len,
         restore_text: restore_text.to_string(),
+        verified_suffix: None,
         kind,
         created_at: Instant::now(),
     });
@@ -1349,7 +1378,13 @@ unsafe fn undo_last_correction() {
         diag::note("undo: older than 30 s", &[]);
         return;
     }
-    let ok = inject::apply(rec.injected_len, &rec.restore_text, None);
+    let ok = if let Some(expected) = &rec.verified_suffix {
+        STATE.with(|s| s.borrow_mut().recent.clear());
+        inject::apply_live(expected, &rec.restore_text, GetForegroundWindow().0 as isize,
+            crate::focus::generation()) == inject::LiveEdit::Applied
+    } else {
+        inject::apply(rec.injected_len, &rec.restore_text, None)
+    };
     e2e_trace(format!("undo apply len={} -> {ok}", rec.injected_len));
     diag::note(
         "undo",
@@ -1367,7 +1402,7 @@ unsafe fn undo_last_correction() {
         }
         let mut kept_spelling = None;
         match rec.kind {
-            UndoKind::Manual | UndoKind::Snippet => {}
+            UndoKind::Manual | UndoKind::Snippet | UndoKind::Contextual => {}
             UndoKind::Spelling => {
                 let wrong = SPELLING_FIXED.with(|f| std::mem::take(&mut *f.borrow_mut()));
                 SPELLING_KEPT.with(|k| k.borrow_mut().push(wrong.clone()));
@@ -1504,6 +1539,7 @@ pub unsafe fn install() -> windows::core::Result<()> {
 /// # Safety
 /// Must be called on the same thread that called [`install`].
 pub unsafe fn uninstall() {
+    FLIP_SHIFT.with(|held| held.set(0));
     if let Some(h) = HOOK.lock().unwrap().take() {
         let _ = UnhookWindowsHookEx(h.0);
     }
@@ -1592,6 +1628,22 @@ unsafe extern "system" fn ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
         // The keyboard lock (cleaning, the key tester) comes before
         // everything: no key gets through, ours aside.
         let msg = wparam.0 as u32;
+        if kb.dwExtraInfo != INJECT_TAG
+            && ((kb.flags.0 & LLKHF_INJECTED.0) == 0 || debug_e2e_accepts_injected())
+        {
+            let side = match kb.vkCode {
+                0xA0 => 1, // VK_LSHIFT
+                0xA1 => 2, // VK_RSHIFT
+                _ => 0,
+            };
+            if side != 0 {
+                let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                FLIP_SHIFT.with(|held| {
+                    let bits = held.get();
+                    held.set(if down { bits | side } else { bits & !side });
+                });
+            }
+        }
         if kb.dwExtraInfo != INJECT_TAG
             && crate::lock::key_event(
                 kb.scanCode as u16,
@@ -2360,14 +2412,12 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // Right Alt tapped on its own steps the last character through its set.
     if vk == 0xA5 {
         if down && !repeat {
-            RALT_DOWN.with(|r| r.set(Some(Instant::now())));
+            RALT_DOWN.with(|r| r.set((!right_alt_chord()).then(Instant::now)));
         } else if !down {
             let tap = RALT_DOWN
                 .with(|r| r.take())
                 .is_some_and(|at| at.elapsed() < RALT_TAP);
-            if tap && cycle_character() {
-                // The release goes to the app masked: no menu bar.
-                inject::release_right_alt_masked();
+            if tap && !right_alt_chord() && cycle_character() {
                 return true;
             }
         }
@@ -2375,7 +2425,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         RALT_DOWN.with(|r| r.set(None));
         if !is_modifier(vk) {
             // Esc puts the character back; any other key keeps it.
-            if vk == VK_ESCAPE.0 && cycle_back() {
+            if vk == VK_ESCAPE.0 && !right_alt_chord() && !is_down(VK_MENU) && cycle_back() {
                 return true;
             }
             CYCLE.with(|c| c.borrow_mut().take());
@@ -2412,7 +2462,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     if let Some(swallow) = hold_to_pick(vk, kb.scanCode as u16, repeat) {
         return swallow;
     }
-    let action = hotkeys().action_for(vk, is_down(VK_CONTROL), is_down(VK_SHIFT), is_down(VK_MENU));
+    // A key-based flip sends a tagged Shift-up before it deletes text.
+    // Another Backspace tap must still see Shift until the user's own key-up.
+    let shift = is_down(VK_SHIFT) || (vk == VK_BACK.0 && FLIP_SHIFT.with(|held| held.get() != 0));
+    let action = hotkeys().action_for(vk, is_down(VK_CONTROL), shift, is_down(VK_MENU));
     if !is_modifier(vk) && is_down(VK_SHIFT) && (is_down(VK_CONTROL) || is_down(VK_MENU)) {
         let hkl = STATE.with(|s| s.borrow().last_hkl);
         SHORTCUT.with(|c| c.set(Some((Instant::now(), hkl))));
@@ -2968,12 +3021,33 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     }
 
     // Drive the buffer; only a boundary can return a completed word.
-    let completed = STATE.with(|s| s.borrow_mut().buf.observe(key));
-    if completed.is_none() && key == Key::Boundary {
-        // A boundary after nothing (a second space) is not in the record.
-        STATE.with(|s| s.borrow_mut().recent.clear());
-    }
+    let completed = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let poisoned = st.buf.is_poisoned();
+        let completed = st.buf.observe(key);
+        if completed.is_none() && key == Key::Boundary {
+            if vk == VK_SPACE.0 && !poisoned {
+                st.recent.extra_space();
+            } else {
+                st.recent.clear();
+            }
+        }
+        completed
+    });
     let Some(mut word) = completed else {
+        if matches!(key, Key::Char(_))
+            && mode_now == Mode::Auto
+            && policy::supported_layout_id(layout_id(effective_layout()))
+                == Some(policy::InputLayout::ThaiKedmanee)
+            && !caps_on()
+            && correct_live_english()
+        {
+            take_down_preview();
+            if ghost_here(key, mode_now) {
+                offer_ghost();
+            }
+            return true;
+        }
         // D-008 revisable rendering: reconcile the screen with the run's current
         // best reading. Only Char and Backspace change the run, and only a
         // token nobody has decided yet is RightType's to reinterpret.
@@ -3054,6 +3128,20 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     };
     let mark = STATE.with(|s| std::mem::replace(&mut s.borrow_mut().mark, TokenMark::Plain));
+    if mode_now == Mode::Auto
+        && !matches!(mark, TokenMark::Decided { .. })
+        && !caps_on()
+        && apply_contextual_boundary(&word, vk)
+    {
+        word.zeroize();
+        return false;
+    }
+    if mark == TokenMark::LiveEnglish {
+        STATE.with(|s| s.borrow_mut().seed.observe_candidate(&word, None));
+        remember_as_shown(&word, vk, true);
+        word.zeroize();
+        return false;
+    }
 
     // A boundary ends a run we own. If its reading cannot end as Thai and
     // the keys were all letters, they go back to what was typed and the word
@@ -3095,6 +3183,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             crate::learn::learn_now(&word);
         }
         remember_as_shown(&word, vk, false);
+        STATE.with(|s| s.borrow_mut().recent.protect_latest_from_context());
         word.zeroize();
         return false;
     }
@@ -3108,13 +3197,26 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // with the Thai keyboard on, `8851234567890` came out as Thai. A burst
     // no finger could type, ended by Enter or Tab, goes back to the
     // scanner's characters, in every mode.
-    if fixes_scanners()
+    if mark != TokenMark::DeferredEnglish
+        && fixes_scanners()
         && active_layout == Some(policy::InputLayout::ThaiKedmanee)
         && (vk == VK_RETURN.0 || vk == VK_TAB.0)
         && came_in_a_burst(word.chars().count())
     {
         let mut scanned = righttype::layout::th_to_en(&word);
-        if scanned != *word && scanned.chars().all(|c| c.is_ascii_graphic()) {
+        // Timing alone can also describe fast typing. If Auto has a complete
+        // mixed-language reading, let the ordinary boundary policy handle it.
+        if scanned != *word
+            && scanned.chars().all(|c| c.is_ascii_graphic())
+            && (mode_now != Mode::Auto
+                || policy::joined_technical_reading(
+                    &word,
+                    policy::InputLayout::ThaiKedmanee,
+                    dict::english(),
+                    dict::thai(),
+                )
+                .is_none())
+        {
             e2e_trace(format!("scanner burst put back ({} keys)", scanned.len()));
             diag::note(
                 "scanner burst put back",
@@ -3411,7 +3513,8 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     let swallow = match (mode_for_word, detection) {
         (Mode::Auto, Some(d)) => {
             let mut corrected = d.corrected.clone();
-            let done = maybe_correct(&word, Some(vk), d);
+            let deferred = mark == TokenMark::DeferredEnglish;
+            let done = maybe_correct(&word, Some(vk), d, deferred);
             if done {
                 let mut said =
                     righttype::i18n::trf(righttype::i18n::T::SayFixed, &[("word", &corrected)]);
@@ -3465,6 +3568,12 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 remember_completed(&corrected, vk, true);
             }
             corrected.zeroize();
+            if done && deferred {
+                // The verified edit replaced only the word. Let the physical
+                // separator through so Space, Enter and Tab happen once.
+                word.zeroize();
+                return false;
+            }
             done
         }
         (Mode::Suggest, Some(d)) => {
@@ -3582,11 +3691,80 @@ fn take_down_preview() {
 }
 
 thread_local! {
+    static FLIP_SHIFT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// An Auto preview is on screen.
     static PREVIEW_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A live hint is on screen (so it can be taken down when it no longer
     /// applies).
     static LIVE_HINT_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe fn apply_contextual_boundary(word: &str, vk: u16) -> bool {
+    let Some(layout) = policy::supported_layout_id(layout_id(effective_layout())) else {
+        return false;
+    };
+    let edit = STATE.with(|s| {
+        let st = s.borrow();
+        if st.seed.guarding() {
+            return None;
+        }
+        let shown = st.owned.as_ref().map_or(word, |owned| owned.rendered.as_str());
+        policy::contextual_reading(st.recent.context_words(), shown, dict::thai())
+    });
+    let Some(edit) = edit else {
+        return false;
+    };
+    if SNIPPETS.read().ok().is_some_and(|snippets| {
+        righttype::snippets::find(&snippets, word, layout).is_some()
+    }) {
+        return false;
+    }
+    let window = GetForegroundWindow().0 as isize;
+    let generation = crate::focus::generation();
+    let count = edit.before.chars().count();
+    let Some(displayed) = crate::focus::text_before_caret_within(count, Duration::from_millis(25)) else {
+        return false;
+    };
+    let Some(visible_count) = righttype::render::chars_on_screen(&edit.before, &displayed) else {
+        return false;
+    };
+    let Some((start, _)) = displayed.char_indices().rev().nth(visible_count.saturating_sub(1)) else {
+        return false;
+    };
+    let before = &displayed[start..];
+    if before == edit.after.as_str() {
+        return false;
+    }
+    match inject::apply_live(before, &edit.after, window, generation) {
+        inject::LiveEdit::Untouched => false,
+        inject::LiveEdit::Uncertain => {
+            STATE.with(|s| s.borrow_mut().owned = None);
+            forget_recent_text();
+            true
+        }
+        inject::LiveEdit::Applied => {
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.owned = None;
+                st.seed.observe_candidate(word, edit.after.rsplit(' ').next());
+                st.recent.replace_context(&edit.after, boundary_literal(vk));
+            });
+            if vk == VK_SPACE.0 {
+                let restore = zeroize::Zeroizing::new(format!("{before} "));
+                let expected = zeroize::Zeroizing::new(format!("{} ", edit.after.as_str()));
+                set_undo(expected.chars().count(), &restore, UndoKind::Contextual);
+                STATE.with(|s| {
+                    if let Some(undo) = s.borrow_mut().undo.as_mut() {
+                        undo.verified_suffix = Some(expected);
+                    }
+                });
+            }
+            crate::stats::record_auto();
+            take_down_preview();
+            activate_layout(layout_of(&edit.after));
+            true
+        }
+    }
 }
 
 /// A seed phrase was just recognised: drop every copy of recently typed text
@@ -3869,26 +4047,26 @@ fn layout_id(hkl: HKL) -> u32 {
 
 /// Switch the foreground window to one exact layout supported by the v1 mapping
 /// tables. No-op if that layout is not installed.
+unsafe fn installed_layout(target: policy::InputLayout) -> Option<HKL> {
+    let count = GetKeyboardLayoutList(None);
+    if count <= 0 {
+        return None;
+    }
+    let mut list = vec![HKL::default(); count as usize];
+    let got = GetKeyboardLayoutList(Some(&mut list)).max(0) as usize;
+    list.truncate(got);
+    list.sort_by_key(|h| !policy::is_preferred_layout(layout_id(*h)));
+    list.into_iter()
+        .find(|hkl| policy::supported_layout_id(layout_id(*hkl)) == Some(target))
+}
+
 unsafe fn activate_layout(target: policy::InputLayout) {
     // Already there, or already on its way there.
     if policy::supported_layout_id(layout_id(effective_layout())) == Some(target) {
         return;
     }
-    let count = GetKeyboardLayoutList(None);
-    if count <= 0 {
-        return;
-    }
-    let mut list = vec![HKL::default(); count as usize];
-    let got = GetKeyboardLayoutList(Some(&mut list)).max(0) as usize;
-    list.truncate(got);
-    // With several keyboards for the language (US and UK, Kedmanee and
-    // Pattachote), the one whose table is in use comes first.
-    list.sort_by_key(|h| !policy::is_preferred_layout(layout_id(*h)));
-    for hkl in list.iter() {
-        if policy::supported_layout_id(layout_id(*hkl)) == Some(target) {
-            request_hkl(*hkl);
-            return;
-        }
+    if let Some(hkl) = installed_layout(target) {
+        request_hkl(hkl);
     }
 }
 
@@ -3942,11 +4120,14 @@ unsafe fn request_hkl(hkl: HKL) -> bool {
     // Record that we are waiting for this HKL to activate, and adopt it
     // as the context's layout now: this switch is ours, so it must not
     // read as the context change that drops the token in progress.
+    let focus_generation = crate::focus::generation();
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.pending_hkl = Some(PendingLayout {
             hkl: hkl.0 as isize,
             since: Instant::now(),
+            window: foreground.0 as isize,
+            focus_generation,
         });
         st.last_hkl = hkl.0 as isize;
     });
@@ -4021,7 +4202,7 @@ unsafe fn flip_back_recent() {
         s.borrow().undo.as_ref().is_some_and(|u| {
             matches!(
                 u.kind,
-                UndoKind::CapsAccident | UndoKind::Spelling | UndoKind::Snippet
+                UndoKind::CapsAccident | UndoKind::Spelling | UndoKind::Snippet | UndoKind::Contextual
             )
         })
     }) {
@@ -4509,6 +4690,81 @@ where
     true
 }
 
+/// The newest key is still in the hook. If the English reading is decisive,
+/// replace just the displayed prefix and consume that key exactly once.
+unsafe fn correct_live_english() -> bool {
+    let candidate = STATE.with(|s| {
+        let st = s.borrow();
+        if st.mark != TokenMark::Plain || st.seed.guarding() {
+            return None;
+        }
+        let raw = st.buf.current();
+        let corrected =
+            zeroize::Zeroizing::new(policy::live_english(raw, dict::english(), dict::thai())?);
+        let snippet = SNIPPETS.read().ok()?;
+        if righttype::snippets::starts_a_trigger(&snippet, raw, policy::InputLayout::ThaiKedmanee) {
+            return None;
+        }
+        Some((
+            zeroize::Zeroizing::new(raw.to_string()),
+            corrected,
+            st.last_hwnd,
+            st.last_focus_generation,
+        ))
+    });
+    let Some((raw, corrected, window, generation)) = candidate else {
+        return false;
+    };
+    if installed_layout(policy::InputLayout::UsQwerty).is_none() {
+        return false;
+    }
+    if !commit_live_english_with(&raw, &corrected, |prefix, text| {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("RIGHTTYPE_E2E_DEFER_LIVE_ENGLISH").is_some() {
+            return inject::LiveEdit::Untouched;
+        }
+        inject::apply_live(prefix, text, window, generation)
+    }) {
+        return false;
+    }
+    crate::stats::record_auto();
+    e2e_trace("live English committed".to_string());
+    activate_layout(policy::InputLayout::UsQwerty);
+    true
+}
+
+fn commit_live_english_with(
+    raw: &str,
+    corrected: &str,
+    apply: impl FnOnce(&str, &str) -> inject::LiveEdit,
+) -> bool {
+    let Some((last, _)) = raw.char_indices().next_back() else {
+        return false;
+    };
+    let prefix = &raw[..last];
+    match apply(prefix, corrected) {
+        inject::LiveEdit::Applied => {}
+        inject::LiveEdit::Untouched => {
+            STATE.with(|s| s.borrow_mut().mark = TokenMark::DeferredEnglish);
+            return false;
+        }
+        inject::LiveEdit::Uncertain => {
+            // The screen might already have changed. Never replay an edit
+            // based on these keystrokes.
+            STATE.with(|s| s.borrow_mut().buf.discard_token());
+            ghost_forget();
+            return false;
+        }
+    }
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.buf.replace(corrected);
+        st.mark = TokenMark::LiveEnglish;
+    });
+    set_undo(corrected.chars().count(), raw, UndoKind::AutoMidToken);
+    true
+}
+
 /// Inject a completed `word` after the caller's stream and detection guards pass.
 /// `boundary_vk` is the separator that completed the word, re-emitted after the
 /// correction. Since D-008 the in-flight path renders through
@@ -4518,9 +4774,22 @@ unsafe fn maybe_correct(
     word: &str,
     boundary_vk: Option<u16>,
     d: righttype::detect::Detection,
+    verify_text: bool,
 ) -> bool {
+    let (window, generation) = STATE.with(|s| {
+        let st = s.borrow();
+        (st.last_hwnd, st.last_focus_generation)
+    });
     maybe_correct_with(word, boundary_vk, d, |backspaces, text, trailing_vk| {
-        inject::apply(backspaces, text, trailing_vk)
+        let shown = zeroize::Zeroizing::new(policy::shown_with_caps(word, caps_on()));
+        if verify_text {
+            inject::apply_live(&shown, text, window, generation) == inject::LiveEdit::Applied
+        } else {
+            if trailing_vk.is_some() {
+                inject::expect_before_caret(&shown);
+            }
+            inject::apply(backspaces, text, trailing_vk)
+        }
     })
 }
 
@@ -4538,9 +4807,6 @@ where
     // callers that swallowed the triggering character before it landed.
     let backspaces = word.chars().count() - usize::from(boundary_vk.is_none());
     let mut corrected = d.corrected;
-    if boundary_vk.is_some() {
-        inject::expect_before_caret(&policy::shown_with_caps(word, caps_on()));
-    }
     if !apply(backspaces, &corrected, boundary_vk) {
         crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ErrCorrectionInject));
         corrected.zeroize();
@@ -4646,9 +4912,14 @@ unsafe fn sync_context() {
     // period we resync `last_hkl` to the real layout without treating it as a
     // manual user layout switch that would wipe the current token buffer.
     let actual = GetKeyboardLayout(tid).0 as isize;
+    let focus_generation = crate::focus::generation();
     let hkl_i = STATE.with(|s| {
         let mut st = s.borrow_mut();
         match st.pending_hkl {
+            Some(p) if !p.belongs_to(hwnd_i, focus_generation) => {
+                st.pending_hkl = None;
+                actual
+            }
             Some(p) if p.hkl != actual && p.since.elapsed() < PENDING_LAYOUT_GRACE => p.hkl,
             Some(p) => {
                 st.pending_hkl = None;
@@ -4661,7 +4932,6 @@ unsafe fn sync_context() {
         }
     });
 
-    let focus_generation = crate::focus::generation();
     let mut undo_switch = None;
     let window_changed = STATE.with(|s| {
         let mut st = s.borrow_mut();
@@ -4769,9 +5039,15 @@ unsafe fn sync_context() {
 /// `GetKeyboardLayout` can still say English for a moment. Translating with
 /// the stale answer put Latin letters in a buffer describing Thai text.
 unsafe fn effective_layout() -> HKL {
-    let actual = foreground_layout();
+    let hwnd = GetForegroundWindow();
+    let actual = GetKeyboardLayout(GetWindowThreadProcessId(hwnd, None));
+    let focus_generation = crate::focus::generation();
     match STATE.with(|s| s.borrow().pending_hkl) {
-        Some(p) if p.hkl != actual.0 as isize && p.since.elapsed() < PENDING_LAYOUT_GRACE => {
+        Some(p)
+            if p.belongs_to(hwnd.0 as isize, focus_generation)
+                && p.hkl != actual.0 as isize
+                && p.since.elapsed() < PENDING_LAYOUT_GRACE =>
+        {
             HKL(p.hkl as _)
         }
         _ => actual,
@@ -4789,6 +5065,75 @@ unsafe fn foreground_layout() -> HKL {
 mod tests {
     use super::{shown_converter, Mode, OwnedRun, STATE};
     use righttype::detect::{Confidence, Detection, Evidence};
+
+    #[test]
+    fn a_pending_layout_belongs_only_to_the_field_that_requested_it() {
+        let request = super::PendingLayout {
+            hkl: 1,
+            since: std::time::Instant::now(),
+            window: 42,
+            focus_generation: 7,
+        };
+        assert!(request.belongs_to(42, 7));
+        assert!(!request.belongs_to(42, 8));
+        assert!(!request.belongs_to(43, 7));
+    }
+
+    #[test]
+    fn live_english_replaces_only_the_landed_prefix_and_arms_mid_token_undo() {
+        let committed =
+            super::commit_live_english_with("้ำสสน", "hello", |prefix, text| {
+                assert_eq!(prefix, "้ำสส");
+                assert_eq!(text, "hello");
+                crate::inject::LiveEdit::Applied
+            });
+        assert!(committed);
+        STATE.with(|state| {
+            let state = state.borrow();
+            assert_eq!(state.buf.current(), "hello");
+            assert!(state.mark == super::TokenMark::LiveEnglish);
+            let undo = state.undo.as_ref().unwrap();
+            assert_eq!(undo.injected_len, 5);
+            assert_eq!(undo.restore_text, "้ำสสน");
+            assert!(matches!(undo.kind, super::UndoKind::AutoMidToken));
+        });
+    }
+
+    #[test]
+    fn untouched_live_english_attempt_keeps_the_word_for_its_boundary() {
+        use righttype::buffer::Key;
+        STATE.with(|state| state.borrow_mut().buf.replace("้ำสสน"));
+        assert!(!super::commit_live_english_with(
+            "้ำสสน",
+            "hello",
+            |_, _| crate::inject::LiveEdit::Untouched
+        ));
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            assert!(state.mark == super::TokenMark::DeferredEnglish);
+            assert_eq!(state.buf.observe(Key::Boundary).as_deref(), Some("้ำสสน"));
+        });
+    }
+
+    #[test]
+    fn uncertain_live_english_edit_disarms_the_entire_token() {
+        let committed = super::commit_live_english_with("้ำสสน", "hello", |_, _| {
+            crate::inject::LiveEdit::Uncertain
+        });
+        assert!(!committed);
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            assert!(state.undo.is_none());
+            assert!(state.pending_hkl.is_none());
+            assert!(state.buf.is_poisoned());
+            state.buf.observe(righttype::buffer::Key::Char('น'));
+            assert!(state
+                .buf
+                .observe(righttype::buffer::Key::Boundary)
+                .is_none());
+            assert!(!state.buf.is_poisoned());
+        });
+    }
 
     /// The recent words call the converter while `STATE` is borrowed for
     /// writing. It must not read `STATE` itself: it did, and the app died with

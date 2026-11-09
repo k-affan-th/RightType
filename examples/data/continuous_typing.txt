@@ -1,0 +1,29 @@
+Automation keeps the routine moving while the team checks the result. Every correction should preserve the letters already typed, keep the cursor in the same place, and let the next word arrive normally.
+วันนี้เราทดสอบการพิมพ์ข้อความภาษาไทยหลายประโยคติดต่อกัน เพื่อดูว่าตัวอักษรทุกตัวอยู่ครบ และสามารถพิมพ์ประโยคใหม่ต่อได้ตามปกติ
+
+Hello, the report is almost ready. Please review the summary and check whether the numbers match the earlier copy. We can finish the next section after the meeting.
+พรุ่งนี้เราจะอ่านรายงานฉบับใหม่ แล้วตรวจรายละเอียดอีกครั้งก่อนส่งให้ทีม ทุกคนสามารถเขียนข้อเสนอเพิ่มเติมไว้ในเอกสารเดียวกันได้
+
+Correct the first line and continue typing the rest of the paragraph at your usual speed. Keep both the text before the cursor and the words that follow it.
+ถ้าพิมพ์ผิดตรงกลางประโยค ให้เลื่อนกลับมาแก้เฉพาะคำที่ต้องการ จากนั้นพิมพ์ข้อความต่อและตรวจว่าประโยคเดิมยังอยู่ครบ
+
+Documentation helps everyone understand how the process works. Write the instructions in plain language and give each example enough context to make the result easy to verify.
+เอกสารที่ดีควรอธิบายขั้นตอนให้เข้าใจง่าย และยกตัวอย่างที่ผู้อ่านลองทำตามได้ เมื่อมีการเปลี่ยนแปลง ให้บันทึกสิ่งที่แก้ไว้ด้วย
+
+YouTube can open from browser history when the address is correct. In a normal text box the same word should simply appear as text, followed by whatever you choose to type next.
+หากกำลังพิมพ์ชื่อเว็บไซต์ ให้ตรวจว่าข้อความถูกต้องก่อนกดปุ่มเพื่อเปิดหน้าเว็บ ส่วนในช่องพิมพ์ทั่วไปควรเขียนประโยคต่อได้ทันที
+
+Automation can be useful in a long session with many changes. I want to keep writing through several sentences, insert a new line, and pick up the same thought in the next paragraph.
+เมื่อต้องพิมพ์งานยาวหลายย่อหน้า เราควรขึ้นบรรทัดใหม่และกลับมาเขียนต่อได้โดยไม่ต้องแก้ข้อความที่พิมพ์ไว้ก่อนหน้า
+
+Hello again. The meeting starts at 09:30 and ends at 11:00. Bring the latest notes, check the three action items, and leave a short update for anyone who cannot attend.
+ประชุมตอนเช้าเสร็จแล้ว เราจะสรุปสิ่งที่ตกลงกันและแบ่งงานให้แต่ละคน หลังจากนั้นให้เขียนความคืบหน้าไว้ในหน้ารวมของทีม
+
+Correct this sentence, then keep going. Use a comma, a period, a question mark, and a fresh paragraph. Does the final text still read the way you expected?
+ลองพิมพ์ข้อความหลายบรรทัด แล้วตรวจคำขึ้นต้นและคำลงท้ายของแต่ละบรรทัด หากพบคำผิดให้แก้คำนั้นแล้วพิมพ์ต่อจนจบ
+
+Documentation remains useful when the project grows. The same steps should work for a short note, a long report, and a message written in a hurry.
+วันนี้เราเขียนบันทึกสั้น ๆ แล้วจึงกลับมาเขียนรายงานฉบับเต็ม เมื่ออ่านทบทวนอีกครั้ง ประโยคทั้งหมดควรต่อเนื่องกันและอ่านเข้าใจง่าย
+
+Automation should make a repeated task easier. If a change cannot be applied immediately, keep the original keystrokes in order and handle the next safe opportunity.
+ถ้าแก้คำระหว่างพิมพ์ไม่ได้ ให้เก็บข้อความที่พิมพ์ไว้ก่อน เมื่อจบคำแล้วจึงตรวจอีกครั้ง เพื่อให้ผู้ใช้พิมพ์ต่อได้ตามปกติ

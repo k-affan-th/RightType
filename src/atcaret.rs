@@ -17,6 +17,9 @@ use crate::snippets::Snippet;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Character,
+    Group(chars::Group),
+    Category(chars::Category),
+    Back,
     Snippet,
     /// An app command: `label` is its name, `text` (and `detail`) its keys.
     Command,
@@ -44,6 +47,17 @@ pub struct Row {
 }
 
 impl Row {
+    fn entry(entry: &chars::Entry, thai: bool, score: u32) -> Self {
+        Self {
+            kind: Kind::Character,
+            glyph: entry.text.to_string(),
+            label: entry.label(thai).to_string(),
+            detail: entry.code(),
+            text: entry.text.to_string(),
+            score,
+        }
+    }
+
     /// A character on its own (the grid of pinned and recent ones).
     pub fn character(text: &str) -> Row {
         Row {
@@ -55,6 +69,70 @@ impl Row {
             score: 0,
         }
     }
+
+    pub fn back(label: &str) -> Self {
+        Self {
+            kind: Kind::Back,
+            glyph: "‹".into(),
+            label: label.into(),
+            detail: "Esc".into(),
+            text: String::new(),
+            score: 0,
+        }
+    }
+}
+
+pub fn categories(group: Option<chars::Group>, thai: bool) -> Vec<Row> {
+    use chars::Category;
+    let category_row = |category: Category| {
+        let (en, th, symbols) = category.browse();
+        Row {
+            kind: Kind::Category(category),
+            glyph: symbols[0].into(),
+            label: if thai { th } else { en }.into(),
+            detail: "›".into(),
+            text: String::new(),
+            score: 0,
+        }
+    };
+    if let Some(group) = group {
+        return group.browse().3.iter().copied().map(category_row).collect();
+    }
+    let mut rows = vec![
+        category_row(Category::Common),
+        category_row(Category::Favorites),
+    ];
+    rows.extend(chars::Group::ALL.into_iter().map(|group| {
+        let (en, th, glyph, _) = group.browse();
+        Row {
+            kind: Kind::Group(group),
+            glyph: glyph.into(),
+            label: if thai { th } else { en }.into(),
+            detail: "›".into(),
+            text: String::new(),
+            score: 0,
+        }
+    }));
+    rows.push(category_row(Category::AllSymbols));
+    rows
+}
+
+pub fn category_symbols(category: chars::Category, thai: bool) -> Vec<Row> {
+    let featured = category.browse().2;
+    let mut rows: Vec<_> = featured
+        .iter()
+        .filter_map(|symbol| {
+            let entry = chars::all().iter().find(|entry| &*entry.text == *symbol)?;
+            Some(Row::entry(entry, thai, 0))
+        })
+        .collect();
+    rows.extend(
+        chars::all()
+            .iter()
+            .filter(|entry| !featured.contains(&entry.text.as_ref()) && category.contains(entry))
+            .map(|entry| Row::entry(entry, thai, 0)),
+    );
+    rows
 }
 
 /// A command of the app in front: its name (in the interface language) and
@@ -95,7 +173,7 @@ pub fn needs_confirming(cmd: &Command) -> bool {
 /// How far an app command ranks ahead of a character matching as well.
 const COMMAND_BONUS: u32 = 200;
 
-/// Rows shown at most.
+/// Rows visible on a page.
 pub const MAX_ROWS: usize = 8;
 
 /// The rows for `typed`, best first. `thai`: the interface language, for
@@ -164,20 +242,12 @@ pub fn search(typed: &str, snippets: &[Snippet], commands: &[Command], thai: boo
             }),
     );
     rows.extend(
-        chars::search(&query, typed, MAX_ROWS)
+        chars::matches(&query, typed, MAX_ROWS)
             .into_iter()
-            .map(|(score, e)| Row {
-                kind: Kind::Character,
-                glyph: e.text.to_string(),
-                label: e.label(thai).to_string(),
-                detail: e.code(),
-                text: e.text.to_string(),
-                score,
-            }),
+            .map(|(score, e)| Row::entry(e, thai, score)),
     );
     // Stable: equal scores keep snippets first, then code point order.
     rows.sort_by_key(|r| std::cmp::Reverse(r.score));
-    rows.truncate(MAX_ROWS);
     rows
 }
 
@@ -292,7 +362,6 @@ pub fn add_app_math(rows: &mut Vec<Row>, typed: &str, thai: bool) {
     };
     rows.insert(at, formatted);
     rows.insert(at, equation);
-    rows.truncate(MAX_ROWS);
 }
 
 #[cfg(test)]
@@ -411,6 +480,77 @@ mod tests {
         let euro = rows.iter().find(|r| r.glyph == "€").expect("€");
         assert!(euro.label.contains("ยูโร"), "{}", euro.label);
         assert!(search("", &sig(), &[], true).is_empty());
-        assert!(search("anything at all", &[], &[], false).len() <= MAX_ROWS);
+    }
+
+    #[test]
+    fn category_samples_resolve_to_named_catalog_entries() {
+        let home = categories(None, false);
+        assert!(home.len() <= MAX_ROWS);
+        for category in chars::Category::ALL {
+            let count = home
+                .iter()
+                .filter(|r| r.kind == Kind::Category(category))
+                .count()
+                + chars::Group::ALL
+                    .iter()
+                    .map(|&group| {
+                        categories(Some(group), false)
+                            .iter()
+                            .filter(|r| r.kind == Kind::Category(category))
+                            .count()
+                    })
+                    .sum::<usize>();
+            assert_eq!(count, 1, "{category:?}");
+        }
+        for category in chars::Category::ALL {
+            if category == chars::Category::Favorites {
+                continue;
+            }
+            let rows = category_symbols(category, true);
+            let featured: Vec<_> = rows
+                .iter()
+                .take(category.browse().2.len())
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(featured, category.browse().2, "{category:?}");
+            assert!(rows.iter().all(|row| !row.label.is_empty()));
+        }
+    }
+
+    #[test]
+    fn box_drawing_and_shapes_are_browsable_beyond_the_first_page() {
+        use chars::Category;
+        for (category, range) in [
+            (Category::Boxes, 0x2500..=0x259f),
+            (Category::Shapes, 0x25a0..=0x25ff),
+        ] {
+            let rows = category_symbols(category, true);
+            for cp in range {
+                let glyph = char::from_u32(cp).unwrap().to_string();
+                assert_eq!(
+                    rows.iter().filter(|row| row.text == glyph).count(),
+                    1,
+                    "U+{cp:04X}"
+                );
+            }
+        }
+        assert!(search("box drawings", &[], &[], false).len() >= 128);
+    }
+
+    #[test]
+    fn everyday_shape_and_checkbox_names_are_easy_to_find() {
+        for (query, expected) in [
+            ("สี่เหลี่ยมโปร่ง", "□"),
+            ("ช่องติ๊ก", "☐"),
+            ("checkbox checked", "☑"),
+            ("มุมกรอบซ้ายบน", "┌"),
+        ] {
+            let rows = search(query, &[], &[], true);
+            assert_eq!(
+                rows.first().map(|row| row.text.as_str()),
+                Some(expected),
+                "{query}"
+            );
+        }
     }
 }

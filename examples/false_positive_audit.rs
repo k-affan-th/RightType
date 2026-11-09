@@ -44,7 +44,7 @@ const MIN_MANOONCHAI_THAI_RECALL: usize = 60_050;
 const MIN_ENGLISH_RECALL: usize = 86_600;
 
 use righttype::dict;
-use righttype::policy::{detect_token, InputLayout};
+use righttype::policy::{detect_token, live_english, InputLayout};
 
 struct Rng(u64);
 impl Rng {
@@ -93,6 +93,13 @@ fn main() {
     let th_layout =
         |t: &str| detect_token(t, InputLayout::ThaiKedmanee, en, th).map(|d| d.corrected);
     let us_layout = |t: &str| detect_token(t, InputLayout::UsQwerty, en, th).map(|d| d.corrected);
+    let live_th_layout = |t: &str| {
+        t.char_indices()
+            .skip(1)
+            .map(|(end, _)| end)
+            .chain(std::iter::once(t.len()))
+            .find_map(|end| live_english(&t[..end], en, th))
+    };
 
     // Thai dictionary words on the Thai layout.
     let mut hits = Vec::new();
@@ -116,10 +123,26 @@ fn main() {
             hits.len()
         ));
     }
+    let live_hits: Vec<_> = thai_words
+        .iter()
+        .filter_map(|w| live_th_layout(w).map(|c| (w.to_string(), c)))
+        .collect();
+    report(
+        "Thai dictionary words during typing",
+        thai_words.len(),
+        &live_hits,
+    );
+    if !live_hits.is_empty() {
+        failures.push(format!(
+            "{} Thai dictionary words changed live (must be 0)",
+            live_hits.len()
+        ));
+    }
 
     // Unknown Thai words.
     let letters: Vec<char> = "กขคงจฉชซญดตถทธนบปผพฟภมยรลวศษสหอฮะาำิีึืุูเแโใไ่้๊๋็์ั".chars().collect();
     let mut hits = Vec::new();
+    let mut live_hits = Vec::new();
     let mut total = 0;
     for w in &thai_words {
         let mut chars: Vec<char> = w.chars().collect();
@@ -133,6 +156,9 @@ fn main() {
             continue;
         }
         total += 1;
+        if let Some(c) = live_th_layout(&t) {
+            live_hits.push((t.clone(), c));
+        }
         if let Some(c) = th_layout(&t) {
             hits.push((t, c));
         }
@@ -148,15 +174,26 @@ fn main() {
             hits.len()
         ));
     }
+    report("Unknown Thai words during typing", total, &live_hits);
+    if !live_hits.is_empty() {
+        failures.push(format!(
+            "{} unknown Thai words changed live (must be 0)",
+            live_hits.len()
+        ));
+    }
 
     // Thai phrases.
     let mut hits = Vec::new();
+    let mut live_hits = Vec::new();
     let total = 200_000;
     for _ in 0..total {
         let n = 2 + rng.below(3);
         let t: String = (0..n)
             .map(|_| thai_words[rng.below(thai_words.len())])
             .collect();
+        if let Some(c) = live_th_layout(&t) {
+            live_hits.push((t.clone(), c));
+        }
         if let Some(c) = th_layout(&t) {
             hits.push((t, c));
         }
@@ -165,6 +202,37 @@ fn main() {
     if !hits.is_empty() {
         failures.push(format!("{} Thai phrases changed (must be 0)", hits.len()));
     }
+    report("Thai phrases during typing", total, &live_hits);
+    if !live_hits.is_empty() {
+        failures.push(format!(
+            "{} Thai phrases changed live (must be 0)",
+            live_hits.len()
+        ));
+    }
+
+    use righttype::layout::{set_english_variant, set_thai_variant, EnglishVariant, ThaiVariant};
+    for thai in [
+        ThaiVariant::Kedmanee,
+        ThaiVariant::Pattachote,
+        ThaiVariant::Manoonchai,
+    ] {
+        set_thai_variant(thai);
+        for english in [EnglishVariant::Us, EnglishVariant::Uk] {
+            set_english_variant(english);
+            let changed = thai_words
+                .iter()
+                .filter(|w| live_th_layout(w).is_some())
+                .count();
+            println!("Live English {thai:?}/{english:?}: Thai dictionary words changed {changed}");
+            if changed > 0 {
+                failures.push(format!(
+                    "{thai:?}/{english:?}: {changed} Thai words changed live"
+                ));
+            }
+        }
+    }
+    set_thai_variant(ThaiVariant::Kedmanee);
+    set_english_variant(EnglishVariant::Us);
 
     // English words on the English layout.
     let mut hits = Vec::new();
@@ -254,6 +322,7 @@ fn main() {
     // Fix text (2.0): correctly typed mixed Thai/English sentences pasted into
     // the Fix text window must come back unchanged.
     let mut hits = Vec::new();
+    let mut contextual_hits = Vec::new();
     let total = 20_000;
     for _ in 0..total {
         let n = 4 + rng.below(7);
@@ -267,6 +336,13 @@ fn main() {
             })
             .collect();
         let text = sentence.join(" ");
+        for (i, current) in sentence.iter().enumerate().skip(1) {
+            let previous = [Some(sentence[i - 1]), i.checked_sub(2).map(|j| sentence[j])];
+            if let Some(edit) = righttype::policy::contextual_reading(previous, current, th) {
+                contextual_hits.push((edit.before.to_string(), edit.after.to_string()));
+                break;
+            }
+        }
         let fixed = righttype::repair::repair(&text, en, th);
         if !fixed.changes.is_empty() {
             hits.push((text, fixed.text));
@@ -277,6 +353,13 @@ fn main() {
         failures.push(format!(
             "{} Fix text sentences changed (must be 0)",
             hits.len()
+        ));
+    }
+    report("Context: mixed correct sentences", total, &contextual_hits);
+    if !contextual_hits.is_empty() {
+        failures.push(format!(
+            "{} contextual edits on correct text (must be 0)",
+            contextual_hits.len()
         ));
     }
 

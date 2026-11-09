@@ -7,7 +7,7 @@
 //!
 //! [`Recent`] mirrors the tail of the text on screen: each entry is a word as
 //! it appears there, followed by the boundary that ended it. It only ever holds
-//! words that sit next to each other, separated by single spaces; a word ended
+//! words that sit next to each other, separated by spaces; a word ended
 //! by Enter or Tab starts a new run, because retyping across a line break is
 //! not something every app does faithfully. The words are wiped from memory as
 //! soon as they are dropped.
@@ -26,6 +26,8 @@ struct Entry {
     word: String,
     /// The character that ended it: `' '`, `'\r'` or `'\t'`.
     boundary: char,
+    extra_spaces: usize,
+    context_eligible: bool,
     /// RightType converted this word itself, so flipping it back teaches that
     /// the original was a real word.
     converted: bool,
@@ -39,6 +41,19 @@ impl Drop for Entry {
         self.word.zeroize();
         if let Some(before) = self.before.as_mut() {
             before.zeroize();
+        }
+    }
+}
+
+impl Entry {
+    fn visible_len(&self) -> usize {
+        self.word.chars().count() + self.extra_spaces + 1
+    }
+
+    fn append_separator(&self, text: &mut String, include_last_key: bool) {
+        text.extend(std::iter::repeat(' ').take(self.extra_spaces));
+        if include_last_key {
+            text.push(self.boundary);
         }
     }
 }
@@ -104,7 +119,7 @@ impl Recent {
     /// A word was completed by `boundary` and is now on screen before the caret.
     pub fn push(&mut self, word: &str, boundary: char, converted: bool) {
         self.end_chain();
-        // Only words separated by single spaces form one run.
+        // Only words separated by spaces form one run.
         if self.words.back().is_some_and(|e| e.boundary != ' ') {
             self.words.clear();
         }
@@ -114,9 +129,59 @@ impl Recent {
         self.words.push_back(Entry {
             word: word.to_string(),
             boundary,
+            extra_spaces: 0,
+            context_eligible: true,
             converted,
             before: None,
         });
+    }
+
+    /// Record a space after a word whose first separator was already stored.
+    pub fn extra_space(&mut self) {
+        if let Some(last) = self.words.back_mut() {
+            if last.boundary == ' ' && last.extra_spaces < crate::buffer::MAX_BUFFER_CHARS {
+                last.extra_spaces += 1;
+                return;
+            }
+        }
+        self.clear();
+    }
+
+    /// The two words directly before the current token on the same line.
+    pub fn context_words(&self) -> [Option<&str>; 2] {
+        let mut words = self.words.iter().rev().take_while(|entry| {
+            entry.context_eligible && entry.boundary == ' ' && entry.extra_spaces == 0
+        });
+        [
+            words.next().map(|e| e.word.as_str()),
+            words.next().map(|e| e.word.as_str()),
+        ]
+    }
+
+    /// An explicit decision by the typist must survive contextual Auto.
+    pub fn protect_latest_from_context(&mut self) {
+        if let Some(entry) = self.words.back_mut() {
+            entry.context_eligible = false;
+        }
+    }
+
+    /// Update the adjacent tail after a contextual edit has been confirmed.
+    pub fn replace_context(&mut self, corrected: &str, boundary: char) {
+        let mut words = corrected.split(' ').peekable();
+        for _ in 1..words.clone().count() {
+            self.words.pop_back();
+        }
+        while let Some(word) = words.next() {
+            self.push(
+                word,
+                if words.peek().is_some() {
+                    ' '
+                } else {
+                    boundary
+                },
+                false,
+            );
+        }
     }
 
     /// Forget every word (the text before the caret may have changed).
@@ -167,8 +232,8 @@ impl Recent {
         for (i, entry) in span.enumerate() {
             let index = first + i;
             restore.push_str(&entry.word);
-            restore.push(entry.boundary);
-            backspaces += entry.word.chars().count() + 1;
+            entry.append_separator(&mut restore, true);
+            backspaces += entry.visible_len();
             if index == first {
                 let mut flipped = convert(&entry.word);
                 if entry.converted && flipped != entry.word {
@@ -181,12 +246,10 @@ impl Recent {
             } else {
                 insert.push_str(&entry.word);
             }
-            if index != last {
-                insert.push(entry.boundary);
-            }
+            entry.append_separator(&mut insert, index != last);
         }
         let newest = if first == last {
-            insert.clone()
+            insert.trim_end_matches(' ').to_owned()
         } else {
             self.words[last].word.clone()
         };
@@ -218,12 +281,10 @@ impl Recent {
         for (i, entry) in self.words.range(first..).enumerate() {
             let original = entry.before.as_deref().unwrap_or(&entry.word);
             restore.push_str(&entry.word);
-            restore.push(entry.boundary);
-            backspaces += entry.word.chars().count() + 1;
+            entry.append_separator(&mut restore, true);
+            backspaces += entry.visible_len();
             insert.push_str(original);
-            if first + i != last {
-                insert.push(entry.boundary);
-            }
+            entry.append_separator(&mut insert, first + i != last);
         }
         let oldest = &self.words[first];
         let newest = &self.words[last];
@@ -257,7 +318,7 @@ impl Recent {
             .rev()
             .map(|e| {
                 let len = e.word.chars().count();
-                after += len + 1;
+                after += e.visible_len();
                 (after, len)
             })
             .collect();
@@ -284,8 +345,8 @@ impl Recent {
         for (i, entry) in self.words.range(first..).enumerate() {
             let index = first + i;
             restore.push_str(&entry.word);
-            restore.push(entry.boundary);
-            backspaces += entry.word.chars().count() + 1;
+            entry.append_separator(&mut restore, true);
+            backspaces += entry.visible_len();
             if picked.contains(&index) {
                 let mut flipped = convert(&entry.word);
                 if entry.converted && flipped != entry.word && learn.is_none() {
@@ -300,11 +361,10 @@ impl Recent {
             } else {
                 insert.push_str(&entry.word);
             }
-            if index != last {
-                insert.push(entry.boundary);
-            }
+            entry.append_separator(&mut insert, index != last);
         }
         let newest = insert
+            .trim_end_matches(' ')
             .rsplit([' ', '\r', '\t'])
             .next()
             .unwrap_or("")
@@ -347,6 +407,7 @@ impl Recent {
             let old = std::mem::replace(&mut entry.word, flipped);
             entry.before = Some(old);
             entry.converted = false;
+            entry.context_eligible = false;
         }
         self.chain = len;
     }
@@ -379,6 +440,7 @@ impl Recent {
         }
         // Flipped by the typist: it is theirs now.
         entry.converted = false;
+        entry.context_eligible = false;
         self.chain = k;
     }
 }
@@ -394,6 +456,45 @@ mod tests {
         }
         screen.push_str(&step.insert);
         screen.push(step.boundary);
+    }
+
+    #[test]
+    fn context_stops_at_an_explicitly_corrected_word() {
+        let mut recent = Recent::new();
+        recent.push("first", ' ', false);
+        recent.push("l;ylfu", ' ', false);
+        recent.commit(auto_convert);
+        recent.end_chain();
+        assert_eq!(recent.context_words(), [None, None]);
+        recent.push("second", ' ', false);
+        assert_eq!(recent.context_words(), [Some("second"), None]);
+        recent.protect_latest_from_context();
+        assert_eq!(recent.context_words(), [None, None]);
+    }
+
+    #[test]
+    fn multiple_spaces_survive_three_flips_and_restore() {
+        let mut recent = Recent::new();
+        let original = "l;ylfu  8iy[   l;ylfu  ";
+        for (word, extra) in [("l;ylfu", 1), ("8iy[", 2), ("l;ylfu", 1)] {
+            recent.push(word, ' ', false);
+            for _ in 0..extra {
+                recent.extra_space();
+            }
+        }
+        assert_eq!(recent.spans(), [(23, 6), (15, 4), (8, 6)]);
+        let mut screen = original.to_owned();
+        for expected in [
+            "l;ylfu  8iy[   สวัสดี  ",
+            "l;ylfu  ครับ   สวัสดี  ",
+            "สวัสดี  ครับ   สวัสดี  ",
+            original,
+        ] {
+            let step = recent.next_step(auto_convert).unwrap();
+            apply(&mut screen, &step);
+            recent.commit(auto_convert);
+            assert_eq!(screen, expected);
+        }
     }
 
     fn typed(words: &[&str]) -> (Recent, String) {
