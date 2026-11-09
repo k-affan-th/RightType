@@ -1,0 +1,24 @@
+physics-h1	physics	holdout	joined	แทนค่า(E=mc)ลงในสมการ
+physics-h2	physics	holdout	prose	สอบเทียบแรงดัน 4.20 V ก่อนวัด impedance
+chemistry-h1	chemistry	holdout	prose	วัด Raman spectrum ของ TiO2 หลังอบ
+chemistry-h2	chemistry	holdout	joined	ตรวจLC-MSก่อนบันทึกค่าพีก
+biology-h1	biology	holdout	prose	หาปริมาณโปรตีนด้วย ELISA แล้วเทียบกับ Western blot
+biology-h2	biology	holdout	joined	แยกRNAจากเซลล์ควบคุม
+medicine-h1	medicine	holdout	prose	บันทึก QTc และ INR ลงในตารางสมมติ
+medicine-h2	medicine	holdout	joined	แยกค่าLDLจากข้อมูลตัวอย่าง
+pharmacy-h1	pharmacy	holdout	joined	ระบุ2.50mg/Lบนฉลากตัวอย่าง
+pharmacy-h2	pharmacy	holdout	prose	เปรียบเทียบค่า AUC และ Cmax จากข้อมูลสมมติ
+engineering-h1	engineering	holdout	joined	เลือกบอร์ดPCBก่อนตรวจรอยบัดกรี
+engineering-h2	engineering	holdout	joined	ติดฉลากprobeREF-102ไว้ที่ช่องซ้าย
+statistics-h1	statistics	holdout	prose	เปรียบเทียบ IQR กับ median ในแต่ละกลุ่ม
+statistics-h2	statistics	holdout	joined	แสดงค่า(RMSE)แยกตามรอบการสุ่ม
+social-h1	social	holdout	prose	ใช้ purposive sampling ในการคัดเลือกผู้ให้ข้อมูล
+social-h2	social	holdout	joined	นำแนวคิดsocial capitalมาวิเคราะห์การรวมกลุ่ม
+economics-h1	economics	holdout	joined	คำนวณNPVจากกระแสเงินสดสมมติ
+economics-h2	economics	holdout	prose	เปรียบเทียบ real wage กับอัตราเงินเฟ้อ
+law-h1	law	holdout	joined	อ้างข้อ27(c)ในย่อหน้าถัดไป
+law-h2	law	holdout	prose	แยก prima facie ออกจากข้อสรุปของศาล
+humanities-h1	humanities	holdout	prose	อธิบาย intertextuality จากตัวอย่างวรรณกรรม
+humanities-h2	humanities	holdout	joined	พิจารณาethnographyเทียบกับวิธีสัมภาษณ์
+computing-h1	computing	holdout	joined	ส่งผลJSONกลับให้ผู้เรียก
+computing-h2	computing	holdout	prose	บันทึก latency ของระบบที่เปิด TLS แล้ว

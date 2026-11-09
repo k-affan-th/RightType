@@ -119,6 +119,14 @@ fn own_path() -> String {
 
 /// Decide whether this launch runs, settling any RightType already running.
 pub fn claim() -> Start {
+    // A desktop fixture needs a real hook and disposable settings, while
+    // leaving the operator's running instance alone.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("RIGHTTYPE_E2E_ISOLATED_HOOK").is_some()
+        && std::env::var_os("RIGHTTYPE_E2E_DATA_DIR").is_some()
+    {
+        return Start::Run { replaced: None };
+    }
     unsafe {
         let Ok(mutex) = CreateMutexW(None, false, RUNNING) else {
             // Cannot tell: run, as before 2.1.

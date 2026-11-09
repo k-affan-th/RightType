@@ -133,6 +133,12 @@ impl WordBuffer {
         self.poisoned
     }
 
+    /// Forget text whose on-screen state is unknown, through the next boundary.
+    pub fn discard_token(&mut self) {
+        self.clear();
+        self.poisoned = true;
+    }
+
     /// Discard the current word and wipe its storage. Idempotent.
     pub fn clear(&mut self) {
         self.buf.zeroize();
@@ -163,9 +169,7 @@ impl WordBuffer {
         if self.buf.chars().count() > self.cap {
             // Too long to be a real word — poison and wipe now so an oversized
             // secret never lingers, but keep consuming until the boundary.
-            self.buf.zeroize();
-            self.buf.clear();
-            self.poisoned = true;
+            self.discard_token();
         }
     }
 

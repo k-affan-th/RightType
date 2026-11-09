@@ -84,9 +84,12 @@ Every hotkey can be changed in Settings → Hotkeys (click **Change**, press the
   ordinary English typing is never converted mid-word — and for a few keystrokes
   after a conversion it keeps watching, putting the letters back by itself if the
   run turns out not to be Thai after all.
-- **TH → EN (at whitespace)**: English *is* space-delimited, so the token
-  commits when you hit space.
-- **The whole word gets the last say.** A conversion made mid-word is not final:
+- **TH → EN (while typing)**: Auto can switch to English once the keys form
+  a known English word and the text has no viable Thai continuation. It checks
+  that the text before the caret can be safely replaced. Ambiguous words are
+  judged when you press Space, Enter, or Tab.
+- **The whole word gets the last say for EN → TH.** When a Thai reading was
+  shown mid-word, the boundary checks it against all the keys:
   when you reach the space, RightType looks at the *entire* word — including the
   part typed after it switched to Thai — and if your keystrokes spell English it
   puts the whole word back and returns to English. (Before 1.1.0 only the part after
@@ -96,8 +99,7 @@ Every hotkey can be changed in Settings → Hotkeys (click **Change**, press the
   are treated as English everywhere.
 - Ambiguous prefixes (a short valid word that begins a longer one) resolve in
   your favour as you keep typing; `Shift`+`Backspace` and Undo cover the rare
-  miss. It deliberately does not destructively convert mid-word runs that aren't
-  fully-known Thai — those stay available to Manual and Suggest.
+  miss. Manual and Suggest also work when the live Auto rule holds.
 
 **Suggest mode** uses the same rules as Auto but only shows the fix next to the
 text cursor — as soon as the keys typed so far clearly spell it, not only at the
@@ -120,10 +122,18 @@ can have its own mode (Settings → Apps).
 
 **At the text cursor** (2.4):
 
-- Press **Shift twice** for a list where you type: any character by name in
-  Thai or English, your snippets, and the app's own commands (Enter runs one
-  and shows its shortcut for next time). Empty, it is a grid of the
-  characters you pinned and used lately.
+- Press **Shift twice** to open **Common symbols**, **Recent and pinned**, or
+  a group such as **Shapes, boxes & arrows** or **Math & numbers**. Click
+  a row or use Up/Down and Enter. Use Left/Right, Page Up/Page Down, or the
+  arrows in the footer to turn pages in categories and search results.
+  **All symbols and punctuation** lists the characters classified as symbols
+  or punctuation in the bundled Unicode 16.0 data.
+  Type to search by Thai or English name, the symbol itself,
+  or a Unicode code such as `U+2192`. The search also finds your snippets
+  and the app's own commands.
+- In **Command Palette** (`Ctrl`+`Alt`+`Space`), choose **Browse symbols**
+  to open the same categories. If you already typed a query, choose **Search
+  symbols for …** to carry it into the picker, then select a result to insert.
 - **Ghost suggestions**: `->`, `!=`, `x^2`, `\alpha` and math said in words
   (`x ยกกำลังสองบวก 1`) show what they can become; **Tab** writes it.
 - **Math**: said in words (Thai or English), written short like Word's
@@ -131,7 +141,8 @@ can have its own mode (Settings → Apps).
   as Unicode anywhere, or in Word, PowerPoint and OneNote as a real equation
   or with superscript formatting.
 - **Tap Right Alt** after a character for its others (`2` → ² ₂ ⅔,
-  `e` → é è ê ë); **Ctrl+P** in the list pins one to a key.
+  `e` → é è ê ë). A tap on its own cycles the character. **Ctrl+P** in
+  the picker pins a symbol to a key.
 - **Macros**: snippets with steps — `{กด Ctrl+B}`, `{รอ 300}`,
   `{คำสั่ง ตัวหนา}`, `{สไตล์ Heading 1}`, `{คลิปบอร์ด}`.
 

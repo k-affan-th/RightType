@@ -1,0 +1,16 @@
+ctx-01	statistics	holdout	formula	กำหนด n = 132, p < 0.012 ก่อนสรุปผล
+ctx-02	statistics	holdout	formula	ผลรอบสอง p > 0.40 และ n = 8 ในกลุ่มย่อย
+ctx-03	statistics	holdout	formula	รายงาน p = 0.050 เทียบกับ n = 25
+ctx-04	statistics	holdout	contrast	นับหกกลุ่มแล้วสรุปจำนวนเดิม
+ctx-05	social	holdout	joined	จัดfocus groupรอบแรกในห้องประชุม
+ctx-06	social	holdout	prose	สัมภาษณ์โดยใช้ purposive sampling ในพื้นที่ศึกษา
+ctx-07	social	holdout	joined	วิเคราะห์social capitalจากการมีส่วนร่วม
+ctx-08	economics	holdout	joined	คำนวณreal wageจากดัชนีราคา
+ctx-09	law	holdout	prose	ในคดีนี้ prima facie มีความหมายเฉพาะ
+ctx-10	law	holdout	joined	พิจารณาobiter dictumประกอบเหตุผล
+ctx-11	law	holdout	joined	แยกstare decisisออกจากเหตุผลเฉพาะคดี
+ctx-12	biology	holdout	prose	ยืนยันแถบโปรตีนด้วย Western blot อีกครั้ง
+ctx-13	humanities	holdout	contrast	ใช้คำว่า social class คู่กับ social policy
+ctx-14	engineering	holdout	contrast	บันทึกรหัส N = 0007 ตามฉลากเดิม
+ctx-15	statistics	holdout	contrast	ตัวแปร q < 0.05, ส่วนค่า p = 2 ตามฉลาก
+ctx-16	computing	holdout	contrast	เขียน p < 0.050 แล้วพิมพ์หมายเหตุภาษาไทย

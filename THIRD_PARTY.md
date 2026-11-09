@@ -6,6 +6,7 @@ Unicode License V3:
 | File in this repository | Made from | Source |
 |---|---|---|
 | `assets/chars/names.bin` | `UnicodeData.txt` (Unicode 16.0) | unicode-org/unicodetools, `unicodetools/data/ucd/16.0.0/` |
+| `assets/chars/symbols.txt` | Symbol and punctuation categories in `UnicodeData.txt` (Unicode 16.0) | unicode-org/unicodetools, `unicodetools/data/ucd/16.0.0/` |
 | `assets/chars/look.txt` | `confusables.txt` (Unicode 16.0) | unicode-org/unicodetools, `unicodetools/data/security/16.0.0/` |
 | `assets/chars/cldr.txt` | CLDR annotations `th.xml`, `en.xml` | unicode-org/cldr, `common/annotations/` |
 

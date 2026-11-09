@@ -2,6 +2,29 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Auto can correct clear Thai-layout mistakes into English while you type,
+  before Space or Enter. Longer English prefixes can switch the layout
+  before the last letter when the Thai reading cannot continue.
+- Recognise exact technical terms next to Thai text and recover scientific
+  notation such as pH, mg/mL, and 0.050mg/mL at the end of a word.
+- Recover multiple alternating Thai and exact technical spans within a
+  single token, including units and parenthesised terms, at a word boundary.
+- Preserve repeated spaces and a physically held Shift when flipping
+  several completed words. Give a complete mixed-language reading
+  precedence over scanner timing in Auto mode.
+- Recover supported multi-word phrases and statistical notation after
+  verifying the text before the caret. Undo restores the visible original.
+- Discard pending keyboard layout requests when focus moves to a different field.
+- Cursor, Windsurf, Antigravity, and Trae follow the global mode unless you
+  choose a mode for the app.
+- Right Alt cycles characters on its own and preserves held modifiers.
+- Double Shift and Command Palette share a symbol picker with browsable
+  groups, a common-symbol pack, and search by name, glyph, or Unicode code. Browse shapes,
+  checkboxes, box drawing, music, and more. Categories and search results
+  have multiple pages when needed.
+
 ## [2.6.3] — 2026-10-28
 
 ### Fixed

@@ -49,16 +49,81 @@ const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
 /// events are recognised (via `LLKHF_INJECTED`) and ignored.
 pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> bool {
     let context = CONTEXT.with(|c| c.borrow_mut().take());
+    apply_in_context(
+        backspaces,
+        text,
+        trailing_vk,
+        context.as_deref().map(String::as_str),
+        None,
+        true,
+    ) == LiveEdit::Applied
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveEdit {
+    Applied,
+    /// No edit was dispatched and the focus still matches.
+    Untouched,
+    /// The focus moved or Windows may have applied some of the edit.
+    Uncertain,
+}
+
+/// Apply a live replacement only while the original focus and expected
+/// prefix still identify the text. The newest physical key has not landed.
+pub unsafe fn apply_live(prefix: &str, text: &str, window: isize, generation: u64) -> LiveEdit {
+    let focus = LiveFocus { window, generation };
+    apply_in_context(
+        prefix.chars().count(),
+        text,
+        None,
+        Some(prefix),
+        Some(focus),
+        true,
+    )
+}
+
+/// Right Alt has already been released by the caller. Other modifiers belong
+/// to the typist and must keep their state if another key arrives.
+pub unsafe fn apply_after_right_alt(backspaces: usize, text: &str) -> bool {
+    apply_in_context(backspaces, text, None, None, None, false) == LiveEdit::Applied
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LiveFocus {
+    window: isize,
+    generation: u64,
+}
+
+impl LiveFocus {
+    unsafe fn current() -> Self {
+        Self {
+            window: windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize,
+            generation: crate::focus::generation(),
+        }
+    }
+}
+
+unsafe fn apply_in_context(
+    backspaces: usize,
+    text: &str,
+    trailing_vk: Option<u16>,
+    context: Option<&str>,
+    live: Option<LiveFocus>,
+    release_modifiers: bool,
+) -> LiveEdit {
+    let still_focused = || live.map_or(true, |focus| focus == LiveFocus::current());
     if backspaces == 0 && text.is_empty() && trailing_vk.is_none() {
-        return true;
+        return LiveEdit::Applied;
     }
     // Word marks text with the language of the keyboard on when it arrives:
     // switch first, so Thai is not written as English (red squiggles). The
     // request is posted ahead of the keys below, so Word handles it first.
-    if !text.is_empty() {
-        crate::hook::prepare_layout_for(text);
+    if live.is_none() {
+        if !text.is_empty() {
+            crate::hook::prepare_layout_for(text);
+        }
+        crate::hook::ghost_applied(backspaces, text, trailing_vk);
     }
-    crate::hook::ghost_applied(backspaces, text, trailing_vk);
     // A standard Windows text box is told to replace the word itself, in one
     // message: nothing the typist presses meanwhile can land between our
     // keys, and nothing depends on how fast the app reads them (Windows 11
@@ -68,12 +133,11 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
     } else {
         crate::focus::TextBox::focused()
     };
-    let backspaces = if text_box.is_err() {
-        on_screen_count(backspaces, context.as_deref().map(|s| s.as_str()))
-    } else {
-        backspaces
-    };
+    let native_box = text_box.is_ok();
     if let Ok(tb) = text_box {
+        if !still_focused() {
+            return LiveEdit::Uncertain;
+        }
         let mut whole = text.to_string();
         let trailing = match trailing_vk {
             Some(vk) if vk == VK_SPACE.0 => {
@@ -85,8 +149,7 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
         // A box a few keys behind (Windows 11 Notepad while keys are still
         // arriving) catches up within milliseconds: ask again before falling
         // back to keys, which that box garbles (CI: `l;ครับ บบบบ`).
-        let mut replaced =
-            tb.replace_before_caret(backspaces, &whole, context.as_deref().map(|s| s.as_str()));
+        let mut replaced = tb.replace_before_caret(backspaces, &whole, context, live.is_some());
         for _ in 0..CATCH_UP_TRIES {
             if crate::hook::budget_left(CATCH_UP_WAIT * 4) < CATCH_UP_WAIT * 4 {
                 break;
@@ -96,8 +159,11 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
                 break;
             }
             std::thread::sleep(CATCH_UP_WAIT);
-            replaced =
-                tb.replace_before_caret(backspaces, &whole, context.as_deref().map(|s| s.as_str()));
+            if !still_focused() {
+                whole.zeroize();
+                return LiveEdit::Uncertain;
+            }
+            replaced = tb.replace_before_caret(backspaces, &whole, context, live.is_some());
         }
         whole.zeroize();
         match replaced {
@@ -110,16 +176,33 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
                         ("typed", text.chars().count().into()),
                     ],
                 );
+                if live.is_some() {
+                    if !still_focused() {
+                        return LiveEdit::Uncertain;
+                    }
+                    crate::hook::ghost_applied(backspaces, text, trailing_vk);
+                }
                 let Some(vk) = trailing else {
-                    return true;
+                    return LiveEdit::Applied;
                 };
                 let mut inputs = Vec::with_capacity(6);
                 release_held(&mut inputs);
                 inputs.push(key(vk, false));
                 inputs.push(key(vk, true));
-                return send(&inputs);
+                return if send(&inputs) {
+                    LiveEdit::Applied
+                } else {
+                    LiveEdit::Uncertain
+                };
             }
             Err(crate::focus::ReplaceError::Untouched(why)) => {
+                if live.is_some() {
+                    return if still_focused() {
+                        LiveEdit::Untouched
+                    } else {
+                        LiveEdit::Uncertain
+                    };
+                }
                 crate::hook::e2e_trace(format!("inject: text box not used ({why}), keys instead"));
                 righttype::diag::note("text box not used", &[("why", why.into())]);
             }
@@ -129,14 +212,34 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
                     "text box result unclear, not retyped",
                     &[("why", why.into())],
                 );
-                return false;
+                return LiveEdit::Uncertain;
             }
         }
     }
+    let tracked_backspaces = backspaces;
+    let backspaces = if let Some(expected) = context.filter(|_| live.is_some()) {
+        let Some(confirmed) = live_screen_count(expected, backspaces, still_focused) else {
+            return if still_focused() {
+                LiveEdit::Untouched
+            } else {
+                LiveEdit::Uncertain
+            };
+        };
+        if !still_focused() {
+            return LiveEdit::Uncertain;
+        }
+        confirmed
+    } else if !native_box {
+        on_screen_count(backspaces, context)
+    } else {
+        backspaces
+    };
     let mut inputs: Vec<INPUT> = Vec::with_capacity(backspaces * 2 + text.len() * 2 + 4);
 
     // 1. Release any modifier still physically held, so it can't taint the batch.
-    release_held(&mut inputs);
+    if release_modifiers {
+        release_held(&mut inputs);
+    }
     // 2. Delete the mistyped word (and the boundary key that triggered us).
     //    A browser address bar may have selected a completion after the
     //    caret: Delete clears it (and does nothing otherwise, since the word
@@ -145,10 +248,13 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
     // Excel's AutoComplete selects the rest of a cell the same way; there
     // Delete is sent only when something is selected, since a cell may
     // hold text after the caret.
-    let excel_completion = backspaces > 0
+    let excel_completion = live.is_none()
+        && backspaces > 0
         && crate::hook::current_app().is_some_and(|e| righttype::compat::completes_inline(&e))
         && crate::focus::has_selection_within(std::time::Duration::from_millis(40));
-    if backspaces > 0 && (crate::focus::completes_inline() || excel_completion) {
+    // The live path already confirmed a collapsed caret. Delete there would
+    // eat the next character if the caret is inside an existing line.
+    if live.is_none() && backspaces > 0 && (crate::focus::completes_inline() || excel_completion) {
         inputs.push(key(VK_DELETE.0, false));
         inputs.push(key(VK_DELETE.0, true));
     }
@@ -184,20 +290,25 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
     }
 
     if inputs.is_empty() {
-        return true;
+        return LiveEdit::Applied;
     }
 
     // One atomic batch (two when the text must wait for the deletions),
     // guarded so the hook skips every event we generate. `SendInput` returns
     // once every event has passed the low-level hooks, so the pause is a
     // real gap in what the app receives.
+    if !still_focused() {
+        return LiveEdit::Uncertain;
+    }
     INJECTING.store(true, Ordering::SeqCst);
     let (first, rest) = inputs.split_at(split.unwrap_or(inputs.len()));
     let mut sent = SendInput(first, size_of::<INPUT>() as i32) as usize;
     if sent == first.len() && !rest.is_empty() {
         // The pause, within what is left of the key's time in the hook.
         std::thread::sleep(crate::hook::budget_left(gap));
-        sent += SendInput(rest, size_of::<INPUT>() as i32) as usize;
+        if still_focused() {
+            sent += SendInput(rest, size_of::<INPUT>() as i32) as usize;
+        }
     }
     INJECTING.store(false, Ordering::SeqCst);
     righttype::diag::note(
@@ -224,7 +335,55 @@ pub unsafe fn apply(backspaces: usize, text: &str, trailing_vk: Option<u16>) -> 
             Some(_) => {}
         }
     }
-    sent == inputs.len()
+    let applied = sent == inputs.len() && still_focused();
+    if applied && live.is_some() {
+        // The tracked keys include any Thai marks the app dropped.
+        crate::hook::ghost_applied(tracked_backspaces, text, trailing_vk);
+    }
+    if applied {
+        LiveEdit::Applied
+    } else if sent == 0 && still_focused() {
+        LiveEdit::Untouched
+    } else {
+        LiveEdit::Uncertain
+    }
+}
+
+fn live_screen_count(
+    expected: &str,
+    count: usize,
+    still_focused: impl Fn() -> bool,
+) -> Option<usize> {
+    use std::time::Duration;
+    let sequence_checked = crate::hook::tags_language_here();
+    for attempt in 0..3 {
+        if !still_focused() {
+            return None;
+        }
+        let last_read = attempt == 2;
+        let wait =
+            crate::hook::budget_left(Duration::from_millis(if last_read && sequence_checked {
+                60
+            } else {
+                15
+            }));
+        if let Some(before) = crate::focus::text_before_caret_within(count + 2, wait) {
+            if before.ends_with(expected) {
+                return Some(count);
+            }
+            // A trailing mark may be queued behind the accessibility read.
+            // Give it time to land before accepting a shorter reading from
+            // controls known to apply Thai input sequence checking.
+            if last_read && sequence_checked {
+                return righttype::render::sequence_checked_chars_on_screen(expected, &before);
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(crate::hook::budget_left(Duration::from_millis(5)));
+        }
+    }
+    crate::hook::e2e_trace("live English: expected prefix not confirmed".to_string());
+    None
 }
 
 /// How many characters to delete in an app that is not a standard text box
@@ -357,11 +516,10 @@ const VK_MENU_MASK: u16 = 0xE8;
 /// # Safety
 /// Calls `SendInput`.
 pub unsafe fn release_right_alt_masked() -> bool {
-    send(&[
-        key(VK_MENU_MASK, false),
-        key(VK_MENU_MASK, true),
-        key(0xA5, true),
-    ])
+    use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
+    let mut release = key(0xA5, true);
+    release.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    send(&[key(VK_MENU_MASK, false), key(VK_MENU_MASK, true), release])
 }
 
 /// Append key-ups for every modifier still physically held.

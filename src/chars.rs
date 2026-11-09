@@ -13,6 +13,79 @@ use crate::find::{Query, EXACT};
 static NAMES: &[u8] = include_bytes!("../assets/chars/names.bin");
 static CLDR: &str = include_str!("../assets/chars/cldr.txt");
 static LOOK: &str = include_str!("../assets/chars/look.txt");
+static SYMBOLS: &str = include_str!("../assets/chars/symbols.txt");
+
+// Common names for symbols whose Unicode names are technical or unfamiliar.
+const SYMBOL_ALIASES: &[(&str, &str, &str)] = &[
+    (
+        "□",
+        "สี่เหลี่ยมโปร่ง|สี่เหลี่ยม|สี่เหลี่ยมจัตุรัส|กล่องสี่เหลี่ยม",
+        "square|empty square|outline square|box",
+    ),
+    (
+        "■",
+        "สี่เหลี่ยมทึบ|สี่เหลี่ยม|สี่เหลี่ยมจัตุรัส",
+        "square|filled square|solid square",
+    ),
+    (
+        "▭",
+        "สี่เหลี่ยมผืนผ้า|สี่เหลี่ยมผืนผ้าโปร่ง",
+        "rectangle|empty rectangle",
+    ),
+    ("▮", "สี่เหลี่ยมผืนผ้าทึบ", "filled rectangle"),
+    ("○", "วงกลม|วงกลมโปร่ง", "circle|empty circle"),
+    ("●", "วงกลมทึบ", "filled circle"),
+    ("△", "สามเหลี่ยม|สามเหลี่ยมโปร่ง", "triangle|outline triangle"),
+    ("▲", "สามเหลี่ยมทึบ", "filled triangle"),
+    ("◇", "ข้าวหลามตัด|ข้าวหลามตัดโปร่ง", "diamond|outline diamond"),
+    ("◆", "ข้าวหลามตัดทึบ", "filled diamond"),
+    (
+        "☐",
+        "ช่องติ๊ก|ช่องทำเครื่องหมาย|กล่องติ๊ก|เช็กบ็อกซ์|เช็คบ็อกซ์",
+        "checkbox|empty checkbox|unchecked box|check box",
+    ),
+    (
+        "☑",
+        "ช่องติ๊กถูก|กล่องติ๊กถูก|ช่องที่เลือก",
+        "checked checkbox|checkbox checked|checked box|check box",
+    ),
+    (
+        "☒",
+        "ช่องติ๊กกากบาท|กล่องกากบาท",
+        "crossed checkbox|crossed box|check box",
+    ),
+    ("┌", "มุมกรอบซ้ายบน|เส้นกรอบ", "top left corner|box drawing"),
+    ("┐", "มุมกรอบขวาบน|เส้นกรอบ", "top right corner|box drawing"),
+    (
+        "└",
+        "มุมกรอบซ้ายล่าง|เส้นกรอบ",
+        "bottom left corner|box drawing",
+    ),
+    (
+        "┘",
+        "มุมกรอบขวาล่าง|เส้นกรอบ",
+        "bottom right corner|box drawing",
+    ),
+    ("─", "เส้นกรอบแนวนอน|เส้นกรอบ", "horizontal line|box drawing"),
+    ("│", "เส้นกรอบแนวตั้ง|เส้นกรอบ", "vertical line|box drawing"),
+    (
+        "╔",
+        "มุมกรอบเส้นคู่ซ้ายบน|กรอบเส้นคู่",
+        "double line top left corner|box drawing",
+    ),
+    ("█", "บล็อกทึบ|แถบทึบ", "solid block|filled block"),
+    ("♩", "โน้ตเพลง|ตัวดำ", "music note|quarter note"),
+    ("♪", "โน้ตเพลง|เขบ็ตหนึ่งชั้น", "music note|eighth note"),
+    ("♫", "โน้ตเพลง|โน้ตคู่", "music notes|beamed notes"),
+    ("♯", "ชาร์ป|เครื่องหมายชาร์ป", "sharp sign"),
+    ("♭", "แฟลต|เครื่องหมายแฟลต", "flat sign"),
+    ("♔", "หมากรุก|คิงขาว", "chess|white king"),
+    ("♠", "ไพ่|โพดำ", "cards|spades"),
+    ("①", "เลขในวงกลม|หนึ่งในวงกลม", "circled number|circled one"),
+    ("ⓐ", "อักษรในวงกลม|เอในวงกลม", "circled letter|circled a"),
+    ("⚠", "คำเตือน|เครื่องหมายเตือน", "warning sign"),
+    ("⏻", "ปุ่มเปิดปิด|เปิดปิดเครื่อง", "power button|power symbol"),
+];
 
 /// One character (or emoji sequence) and how to find it.
 #[derive(Debug)]
@@ -25,6 +98,7 @@ pub struct Entry {
     /// CLDR keywords, `|`-separated, the first being its short name.
     pub th: &'static str,
     pub en: &'static str,
+    aliases: Option<(&'static str, &'static str)>,
 }
 
 impl Entry {
@@ -32,7 +106,13 @@ impl Entry {
     pub fn label(&self, thai: bool) -> &str {
         let first = |s: &'static str| s.split('|').next().filter(|f| !f.is_empty());
         let preferred = if thai { first(self.th) } else { first(self.en) };
-        preferred.or_else(|| first(self.en)).unwrap_or(&self.name)
+        preferred
+            .or_else(|| {
+                self.aliases
+                    .and_then(|(th, en)| first(if thai { th } else { en }))
+            })
+            .or_else(|| first(self.en))
+            .unwrap_or(&self.name)
     }
 
     /// `U+2192`, or several for a sequence.
@@ -75,7 +155,7 @@ fn decode_names() -> Vec<(char, String)> {
     out
 }
 
-/// Every entry, in code point order (built once).
+/// Unicode names, CLDR sequences, and legacy palette symbols (built once).
 pub fn all() -> &'static [Entry] {
     static ALL: OnceLock<Vec<Entry>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -97,6 +177,7 @@ pub fn all() -> &'static [Entry] {
                     name: name.into_boxed_str(),
                     th,
                     en,
+                    aliases: None,
                 }
             })
             .collect();
@@ -108,9 +189,262 @@ pub fn all() -> &'static [Entry] {
             name: "".into(),
             th,
             en,
+            aliases: None,
         }));
+        for &(text, th, en) in crate::thai_text::SYMBOLS.iter().chain(SYMBOL_ALIASES) {
+            if let Some(entry) = all.iter_mut().find(|e| &*e.text == text) {
+                entry.aliases = Some((th, en));
+            } else {
+                all.push(Entry {
+                    text: text.into(),
+                    name: "".into(),
+                    th: "",
+                    en: "",
+                    aliases: Some((th, en)),
+                });
+            }
+        }
         all
     })
+}
+
+/// Symbols are grouped by use, with common choices first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    Favorites,
+    Common,
+    Math,
+    Numbers,
+    Arrows,
+    Currency,
+    Shapes,
+    Boxes,
+    Writing,
+    Thai,
+    Emoji,
+    Enclosed,
+    Music,
+    Games,
+    Technical,
+    AllSymbols,
+}
+
+impl Category {
+    pub const ALL: [Self; 16] = [
+        Self::Favorites,
+        Self::Common,
+        Self::Math,
+        Self::Numbers,
+        Self::Arrows,
+        Self::Currency,
+        Self::Shapes,
+        Self::Boxes,
+        Self::Writing,
+        Self::Thai,
+        Self::Emoji,
+        Self::Enclosed,
+        Self::Music,
+        Self::Games,
+        Self::Technical,
+        Self::AllSymbols,
+    ];
+
+    pub fn browse(self) -> (&'static str, &'static str, &'static [&'static str]) {
+        match self {
+            Self::Favorites => ("Recent and pinned", "ล่าสุดและที่ปักหมุด", &["★"]),
+            Self::Common => (
+                "Common symbols",
+                "สัญลักษณ์ใช้บ่อย",
+                &[
+                    "✓", "✗", "☐", "☑", "□", "■", "→", "★", "•", "…", "—", "©", "®", "™", "°", "±",
+                ],
+            ),
+            Self::Math => ("Math", "คณิตศาสตร์", &["×", "÷", "±", "≈", "≠", "≤", "≥"]),
+            Self::Numbers => (
+                "Powers and fractions",
+                "ตัวยก ตัวห้อย และเศษส่วน",
+                &["²", "³", "₁", "₂", "½", "¼", "¾"],
+            ),
+            Self::Arrows => ("Arrows", "ลูกศร", &["→", "←", "↑", "↓", "↔", "⇒", "↵"]),
+            Self::Currency => ("Currency", "สกุลเงิน", &["฿", "$", "€", "£", "¥", "₩", "₹"]),
+            Self::Shapes => ("Shapes", "รูปทรง", &["□", "■", "▭", "○", "●", "△", "◇"]),
+            Self::Boxes => (
+                "Checkboxes and borders",
+                "ช่องติ๊กและเส้นกรอบ",
+                &["☐", "☑", "☒", "┌", "─", "│", "█"],
+            ),
+            Self::Writing => (
+                "Punctuation and marks",
+                "เครื่องหมายและวรรคตอน",
+                &["•", "…", "—", "“”", "‘’", "©", "✓"],
+            ),
+            Self::Thai => (
+                "Thai marks",
+                "เครื่องหมายภาษาไทย",
+                &["ๆ", "ฯ", "ฯลฯ", "๏", "๚", "๚ะ", "๛"],
+            ),
+            Self::Emoji => ("Emoji", "อีโมจิ", &["😀", "👍", "❤", "🎉", "🙏", "😊", "✨"]),
+            Self::Enclosed => (
+                "Circled and boxed text",
+                "ตัวเลขและอักษรในกรอบ",
+                &["①", "②", "❶", "ⓐ", "Ⓐ", "🅰", "🅐"],
+            ),
+            Self::Music => ("Music", "ดนตรี", &["♪", "♫", "♩", "♬", "♯", "♭", "♮"]),
+            Self::Games => (
+                "Cards and games",
+                "ไพ่และเกม",
+                &["♠", "♥", "♦", "♣", "♔", "♟", "⚅"],
+            ),
+            Self::Technical => (
+                "Technical and status",
+                "สัญลักษณ์เทคนิคและสถานะ",
+                &["⚠", "⏻", "⌘", "⌥", "⏎", "⏳", "ℹ"],
+            ),
+            Self::AllSymbols => (
+                "All symbols and punctuation",
+                "สัญลักษณ์และวรรคตอนทั้งหมด",
+                &["※", "§", "✦", "☀", "⚙", "☯", "⚓"],
+            ),
+        }
+    }
+
+    pub fn contains(self, entry: &Entry) -> bool {
+        let mut chars = entry.text.chars();
+        let Some(c) = chars.next() else { return false };
+        if self == Self::Emoji {
+            return c >= '\u{1f000}' && !entry.en.is_empty();
+        }
+        if chars.next().is_some() {
+            return false;
+        }
+        if self == Self::AllSymbols {
+            let ranges = symbol_ranges();
+            let cp = c as u32;
+            let index = ranges.partition_point(|&(_, last)| last < cp);
+            return ranges.get(index).is_some_and(|&(first, _)| first <= cp);
+        }
+        let ranges: &[(u32, u32)] = match self {
+            Self::Math => &[
+                (0x2200, 0x22ff),
+                (0x27c0, 0x27ef),
+                (0x2980, 0x2aff),
+                (0x1d400, 0x1d7ff),
+            ],
+            Self::Numbers => &[(0x2070, 0x209f), (0x2150, 0x218f)],
+            Self::Arrows => &[
+                (0x2190, 0x21ff),
+                (0x27f0, 0x27ff),
+                (0x2900, 0x297f),
+                (0x1f800, 0x1f8ff),
+            ],
+            Self::Currency => &[(0x20a0, 0x20cf)],
+            Self::Shapes => &[(0x25a0, 0x25ff), (0x1f780, 0x1f7ff)],
+            Self::Boxes => &[(0x2500, 0x259f), (0x1fb00, 0x1fbff)],
+            Self::Writing => &[(0x2000, 0x206f), (0x2e00, 0x2e7f)],
+            Self::Enclosed => &[
+                (0x2460, 0x24ff),
+                (0x2776, 0x2793),
+                (0x3200, 0x32ff),
+                (0x1f100, 0x1f2ff),
+            ],
+            Self::Music => &[(0x2669, 0x266f), (0x1d000, 0x1d24f)],
+            Self::Games => &[
+                (0x2654, 0x2667),
+                (0x2680, 0x2685),
+                (0x1f000, 0x1f0ff),
+                (0x1fa00, 0x1fa6f),
+            ],
+            Self::Technical => &[
+                (0x2300, 0x23ff),
+                (0x2400, 0x245f),
+                (0x2600, 0x26ff),
+                (0x2700, 0x2775),
+                (0x2b00, 0x2bff),
+            ],
+            Self::Favorites | Self::Common | Self::Thai | Self::Emoji | Self::AllSymbols => &[],
+        };
+        ranges
+            .iter()
+            .any(|&(first, last)| (first..=last).contains(&(c as u32)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Writing,
+    Shapes,
+    Math,
+    EmojiAndMore,
+}
+
+impl Group {
+    pub const ALL: [Self; 4] = [Self::Writing, Self::Shapes, Self::Math, Self::EmojiAndMore];
+
+    pub fn browse(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [Category],
+    ) {
+        use Category::*;
+        match self {
+            Self::Writing => (
+                "Writing & currency",
+                "งานเขียนและสกุลเงิน",
+                "• ฿",
+                &[Writing, Thai, Currency],
+            ),
+            Self::Shapes => (
+                "Shapes, boxes & arrows",
+                "รูปทรง ช่องติ๊ก และลูกศร",
+                "□ ☑ →",
+                &[Shapes, Boxes, Arrows],
+            ),
+            Self::Math => (
+                "Math & numbers",
+                "คณิตศาสตร์และตัวเลข",
+                "± ² ①",
+                &[Math, Numbers, Enclosed],
+            ),
+            Self::EmojiAndMore => (
+                "Emoji, music & more",
+                "อีโมจิ ดนตรี และอื่น ๆ",
+                "☺ ♪ ♠",
+                &[Emoji, Music, Games, Technical],
+            ),
+        }
+    }
+}
+
+fn symbol_ranges() -> &'static [(u32, u32)] {
+    static RANGES: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
+    RANGES.get_or_init(|| {
+        SYMBOLS
+            .lines()
+            .filter_map(|line| {
+                let (first, last) = line.split_once('\t')?;
+                Some((
+                    u32::from_str_radix(first, 16).ok()?,
+                    u32::from_str_radix(last, 16).ok()?,
+                ))
+            })
+            .collect()
+    })
+}
+
+/// Interpret the same U+ notation shown beside a result, including sequences.
+fn code_text(typed: &str) -> Option<String> {
+    let mut text = String::new();
+    for token in typed.split_whitespace() {
+        let hex = token
+            .strip_prefix("U+")
+            .or_else(|| token.strip_prefix("u+"))?;
+        let cp = u32::from_str_radix(hex, 16).ok()?;
+        text.push(char::from_u32(cp)?);
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 /// The characters that look like `typed` (short ASCII: `x`, `-`, `<<`).
@@ -123,14 +457,25 @@ pub fn look_alikes(typed: &str) -> Vec<char> {
         .unwrap_or_default()
 }
 
-/// The best `limit` entries for `query`, best first (ties: lower code
-/// point first).
+/// The best `limit` entries for `query`, with ties in catalog order.
 pub fn search(query: &Query, typed: &str, limit: usize) -> Vec<(u32, &'static Entry)> {
+    let mut hits = matches(query, typed, limit);
+    hits.truncate(limit);
+    hits
+}
+
+/// All ranked matches for the picker, allowing users to browse past page one.
+pub fn matches(query: &Query, typed: &str, fuzzy_below: usize) -> Vec<(u32, &'static Entry)> {
     if query.is_empty() {
         return Vec::new();
     }
-    let looks = look_alikes(typed.trim());
+    let typed = typed.trim();
+    let code = code_text(typed);
+    let looks = look_alikes(typed);
     let score = |e: &'static Entry, typos: bool| -> Option<u32> {
+        if &*e.text == typed || code.as_deref() == Some(&*e.text) {
+            return Some(EXACT + 500);
+        }
         let looks_like = (!looks.is_empty())
             .then(|| {
                 let mut c = e.text.chars();
@@ -147,6 +492,9 @@ pub fn search(query: &Query, typed: &str, limit: usize) -> Vec<(u32, &'static En
         if !e.th.is_empty() || !e.en.is_empty() {
             best = best.max(keywords(e.th).chain(keywords(e.en)).max());
         }
+        if let Some((th, en)) = e.aliases {
+            best = best.max(keywords(th).chain(keywords(en)).max());
+        }
         best.max(looks_like)
     };
     let mut hits: Vec<(u32, &'static Entry)> = all()
@@ -154,14 +502,13 @@ pub fn search(query: &Query, typed: &str, limit: usize) -> Vec<(u32, &'static En
         .filter_map(|e| Some((score(e, false)?, e)))
         .collect();
     // One letter off, only when the exact search found too little.
-    if hits.len() < limit {
+    if hits.len() < fuzzy_below {
         hits = all()
             .iter()
             .filter_map(|e| Some((score(e, true)?, e)))
             .collect();
     }
     hits.sort_by_key(|a| std::cmp::Reverse(a.0));
-    hits.truncate(limit);
     hits
 }
 
@@ -185,6 +532,19 @@ mod tests {
         assert!(arrow.th.contains("ลูกศร"));
         assert_eq!(arrow.code(), "U+2192");
         assert_eq!(arrow.label(true), "ลูกศรชี้ขวา");
+    }
+
+    #[test]
+    fn all_symbols_covers_every_punctuation_and_symbol_code_point() {
+        let ranges = symbol_ranges();
+        assert!(ranges.windows(2).all(|pair| pair[0].1 < pair[1].0));
+        let expected: u32 = ranges.iter().map(|&(first, last)| last - first + 1).sum();
+        assert_eq!(expected, 9369);
+        let actual = all()
+            .iter()
+            .filter(|entry| Category::AllSymbols.contains(entry))
+            .count();
+        assert_eq!(actual, expected as usize);
     }
 
     #[test]
@@ -212,5 +572,19 @@ mod tests {
         // Generous for a debug build on a slow machine; the release target
         // (5 ms) is checked by examples/startup_cost.
         assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn finds_glyphs_codes_and_legacy_names() {
+        for (query, expected) in [
+            ("→", "→"),
+            ("u+2192", "→"),
+            ("U+201C U+201D", "“”"),
+            ("ไปยาลใหญ่", "ฯลฯ"),
+            ("ยกกำลังสอง", "²"),
+            ("°C", "°C"),
+        ] {
+            assert_eq!(top(query, 1), [expected], "{query}");
+        }
     }
 }

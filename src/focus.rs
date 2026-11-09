@@ -965,6 +965,7 @@ impl TextBox {
         delete: usize,
         text: &str,
         context: Option<&str>,
+        require_confirmation: bool,
     ) -> Result<(), ReplaceError> {
         const EM_SETSEL: u32 = 0x00B1;
         const EM_REPLACESEL: u32 = 0x00C2;
@@ -990,10 +991,17 @@ impl TextBox {
         #[cfg(debug_assertions)]
         self.trace_around(start, delete);
         self.ask_within(EM_SETSEL, from, start as isize, STEP_MS)
-            .ok_or(ReplaceError::Untouched("could not select"))?;
+            .ok_or(if require_confirmation {
+                ReplaceError::Unknown("selection not acknowledged")
+            } else {
+                ReplaceError::Untouched("could not select")
+            })?;
         if self.selection_within(STEP_MS) != Some((from, start)) {
             // Put the caret back where it was before giving the job to keys.
-            let _ = self.ask_within(EM_SETSEL, start, start as isize, STEP_MS);
+            let restored = self.ask_within(EM_SETSEL, start, start as isize, STEP_MS);
+            if require_confirmation && restored.is_none() {
+                return Err(ReplaceError::Unknown("caret restoration not acknowledged"));
+            }
             return Err(ReplaceError::Untouched("selection did not take"));
         }
         let mut units: zeroize::Zeroizing<Vec<u16>> =
@@ -1004,6 +1012,9 @@ impl TextBox {
             .ask_within(EM_REPLACESEL, 1, units.as_mut_ptr() as isize, STEP_MS)
             .is_none()
         {
+            if require_confirmation {
+                return Err(ReplaceError::Unknown("replacement not acknowledged"));
+            }
             // Sent, not yet answered: a slow box (a Notepad just opened,
             // Windows 11 Notepad). A sent message is handled before any key
             // typed after it, so it will be done in order: count it as done.

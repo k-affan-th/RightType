@@ -131,6 +131,20 @@ pub fn is_tech_term(token: &str) -> bool {
         .contains(token)
 }
 
+/// Case-sensitive notation. Recognise the keys without changing units,
+/// interpreting the value or normalising the user's spelling.
+pub(crate) fn is_measurement_notation(token: &str) -> bool {
+    const UNITS: &[&str] = &[
+        "mg/mL", "ug/mL", "µg/mL", "μg/mL", "mg/L", "ug/L", "µg/L", "μg/L", "mmHg",
+    ];
+    token == "pH"
+        || UNITS.iter().any(|unit| {
+            token
+                .strip_suffix(unit)
+                .is_some_and(|value| value.is_empty() || (!value.contains('%') && is_number(value)))
+        })
+}
+
 /// A number as written in running text: `40`, `12,480`, `0.912`, `64%`,
 /// `2e-5`, `3.` (a numbered heading), `2567`.
 pub fn is_number(token: &str) -> bool {
@@ -282,6 +296,9 @@ pub fn is_affixed(token: &str, en: &Dictionary) -> bool {
 /// Used only for text typed on the *Thai* layout, where a positive answer
 /// means "these keys were meant as English" — see `policy::detect_token`.
 pub fn is_technical(token: &str, en: &Dictionary) -> bool {
+    if is_measurement_notation(token) || is_tech_term(token) {
+        return true;
+    }
     // Parts of a hyphenated term must be solid on their own: a frequent
     // word (not merely something in the long dictionary tail, which holds
     // `d`, `pk` and `fd`), a short function word, an acronym such as `F1`, a
@@ -313,7 +330,7 @@ pub fn is_technical(token: &str, en: &Dictionary) -> bool {
             // range is `is_number`'s business, not a hyphenated term.
             && parts.iter().any(|p| p.bytes().filter(u8::is_ascii_alphabetic).count() >= 2);
     }
-    is_number(token) || is_acronym(token) || is_derived(token, en) || is_tech_term(token)
+    is_acronym(token) || is_derived(token, en)
 }
 
 /// Can `token` still grow into English — a longer dictionary word, or a

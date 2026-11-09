@@ -163,7 +163,7 @@ def palette_text_tools(t):
         fs.run(t, "palette: year BE to CE", "2569", "2026",
                then=[select_line, palette_search("year")])
         fs.run(t, "palette: special character by name", "25", "25°",
-               then=[palette_search("degree")])
+               then=[palette_search("degree"), lambda: tap(ENTER)])
         fs.run(t, "palette: only the wrong-keyboard words of a selection",
                "hello l;ylfu", "hello สวัสดี",
                then=[select_line, palette_search("wrong-keyboard")])
@@ -454,6 +454,35 @@ def caret_list(t):
              t.read().strip(), "°")
     t.clear()
     t.focus()
+    shift_twice()
+    time.sleep(0.4)
+    for _ in range(4):
+        tap(0x28)  # Math & numbers group
+    tap(ENTER)
+    tap(0x28)  # Powers and fractions
+    tap(ENTER)
+    time.sleep(0.5)
+    tap(ENTER)
+    time.sleep(0.8)
+    fs.check(t.name, "browse a category and insert the selected symbol",
+             t.read().strip(), "²")
+    t.clear()
+    t.focus()
+    shift_twice()
+    time.sleep(0.4)
+    for _ in range(3):
+        tap(0x28)  # Shapes, boxes & arrows group
+    tap(ENTER)
+    tap(ENTER)  # Shapes
+    tap(ENTER)
+    time.sleep(0.6)
+    tap(0x22)  # Page Down
+    tap(ENTER)
+    time.sleep(0.8)
+    fs.check(t.name, "next page of Shapes inserts its own first symbol",
+             t.read().strip(), "▣")
+    t.clear()
+    t.focus()
     fs.check(t.name, "capitals do not open the list",
              traced(lambda: type_keys("Hello World "), "caret list: open"), "no")
     t.clear()
@@ -597,9 +626,9 @@ def right_alt(t):
     2 → ² → ₂; Esc puts the 2 back; the app's menu is not opened."""
     RALT = 0xA5
     def tap_ralt():
-        fs.key(RALT)
+        fs.key(RALT, ext=True)
         time.sleep(0.05)
-        fs.key(RALT, True)
+        fs.key(RALT, True, ext=True)
         time.sleep(0.4)
     t.clear()
     t.focus()
@@ -617,6 +646,18 @@ def right_alt(t):
     type_keys(" ok")
     time.sleep(0.5)
     fs.check(t.name, "typing goes on in the text, not a menu", t.read().strip(), "x2 ok")
+    t.clear()
+    t.focus()
+    type_keys("2")
+    time.sleep(0.3)
+    fs.key(SHIFT)
+    try:
+        tap_ralt()
+        held = bool(user32.GetAsyncKeyState(SHIFT) & 0x8000)
+    finally:
+        fs.key(SHIFT, True)
+    fs.check(t.name, "Right Alt with Shift held leaves the digit and Shift alone",
+             f"{t.read().strip()} / Shift={held}", "2 / Shift=True")
 
 
 def ghosts(t):

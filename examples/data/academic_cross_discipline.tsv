@@ -1,0 +1,96 @@
+physics-1	physics	tune	prose	วัดความเร่ง 9.81 m/s^2 แล้วบันทึกผล
+physics-2	physics	tune	prose	ใช้ laser interferometer วัดระยะและเทียบค่าอ้างอิง
+physics-3	physics	tune	prose	รายงาน Reynolds number ก่อนคำนวณ drag coefficient
+physics-4	physics	tune	joined	วัดที่20 Cแล้วเปรียบเทียบค่า
+physics-5	physics	regression	joined	แรงกระทำ(F=ma)ระบุในสมการ
+physics-6	physics	regression	table	speed (m/s) = 0.080
+physics-7	physics	holdout	citation	อ้างอิง NIST (2021, p. 4) แล้วเทียบหน่วย
+physics-8	physics	holdout	contrast	คงหน่วย mA และ MA ตามต้นฉบับ
+chemistry-1	chemistry	tune	prose	เติม NaCl แล้ววัด pH ของสารละลาย
+chemistry-2	chemistry	tune	prose	เปรียบเทียบ FTIR spectra กับตัวอย่าง SiO2
+chemistry-3	chemistry	tune	prose	ปรับ solvent ratio แล้วรายงานผลของ HPLC
+chemistry-4	chemistry	tune	joined	วัดpHก่อนเติมNaCl
+chemistry-5	chemistry	regression	joined	เปรียบเทียบCH3OHกับสารควบคุม
+chemistry-6	chemistry	regression	table	sample C-07: NaCl 0.050 mol/L
+chemistry-7	chemistry	holdout	citation	Figure 2(a): SiO2 vs TiO2
+chemistry-8	chemistry	holdout	contrast	ต้นฉบับระบุ NaCl และ NACL ในช่องต่างกัน
+biology-1	biology	tune	prose	เปรียบเทียบ qPCR ของ E. coli กับชุดควบคุม
+biology-2	biology	tune	prose	วัด chlorophyll content หลังย้ายต้นกล้า
+biology-3	biology	tune	prose	ใช้ ELISA แล้วเทียบ negative control จากอีกจาน
+biology-4	biology	tune	joined	ตรวจqPCRแล้วเก็บตัวอย่าง
+biology-5	biology	regression	joined	ผลของE. coliในกลุ่มทดลอง
+biology-6	biology	regression	table	sample B-03: Ct 23.04
+biology-7	biology	holdout	citation	อ้างอิง Linnaeus (1758) ในคำอธิบาย
+biology-8	biology	holdout	contrast	ฉลากเขียน DNA และ dna แยกคอลัมน์
+medicine-1	medicine	tune	prose	ในตารางสมมติให้บันทึก HbA1c และ SpO2
+medicine-2	medicine	tune	prose	บันทึกค่า eGFR ในช่องทดสอบแล้วตรวจตำแหน่ง
+medicine-3	medicine	tune	prose	ระบุ ICD-11 และผล CBC ในแบบฟอร์มสมมติ
+medicine-4	medicine	tune	joined	ค่าHbA1cอยู่ในตารางสมมติ
+medicine-5	medicine	regression	joined	ทบทวนECGแล้วระบุหัวข้อ
+medicine-6	medicine	regression	table	case TEST-07: SpO2 98%, HbA1c 6.0%
+medicine-7	medicine	holdout	citation	ตารางสมมติ A: BP 120/80 mmHg
+medicine-8	medicine	holdout	contrast	บันทึกค่าตัวอย่าง 0.50 และ 5.0 คนละช่อง
+pharmacy-1	pharmacy	tune	prose	กรอกหน่วย mg/mL และรหัสล็อต TEST-07
+pharmacy-2	pharmacy	tune	prose	เปรียบเทียบ dissolution profile ของตัวอย่าง
+pharmacy-3	pharmacy	tune	prose	ระบุ HPLC assay แล้วตรวจชื่อสารในตาราง
+pharmacy-4	pharmacy	tune	joined	ฉลากระบุmg/mLข้างช่องชื่อสาร
+pharmacy-5	pharmacy	regression	joined	บันทึกlotTEST-07แล้วขึ้นแถวใหม่
+pharmacy-6	pharmacy	regression	table	sample P-04: 0.05 mg/mL
+pharmacy-7	pharmacy	holdout	citation	Table 3: 5.00 mg/L vs 5.00 ug/L
+pharmacy-8	pharmacy	holdout	contrast	คง mg/mL และ ug/mL ตามฉลากจำลอง
+engineering-1	engineering	tune	prose	อ่านกระแส 4-20 mA แล้วเทียบกับค่าอ้างอิง
+engineering-2	engineering	tune	prose	ใช้ finite element analysis ตรวจการกระจายแรง
+engineering-3	engineering	tune	prose	รายงาน Reynolds number และ pressure drop
+engineering-4	engineering	tune	joined	วัดแรงดันDCแล้วบันทึก
+engineering-5	engineering	regression	joined	ติดตามค่าRMSของสัญญาณ
+engineering-6	engineering	regression	table	sensor S-12: 12.5 mA, 24 V
+engineering-7	engineering	holdout	citation	ดู Figure 4(b) และไฟล์ CAD
+engineering-8	engineering	holdout	contrast	คง mA และ MA ตามสองแถวของต้นฉบับ
+statistics-1	statistics	tune	prose	รายงาน mean และ SD แยกตามกลุ่ม
+statistics-2	statistics	tune	prose	คำนวณ p-value แล้วระบุ 95% CI
+statistics-3	statistics	tune	prose	ใช้ ANOVA ก่อนตรวจ post-hoc contrasts
+statistics-4	statistics	tune	joined	รายงานค่า(p-value)แยกตามกลุ่ม
+statistics-5	statistics	regression	joined	ตรวจSDก่อนคำนวณmean
+statistics-6	statistics	regression	table	n = 48, p < 0.05, 95% CI
+statistics-7	statistics	holdout	citation	Table 2: OR 1.25 (95% CI 1.01-1.55)
+statistics-8	statistics	holdout	contrast	ค่า sd ของกลุ่มเปรียบเทียบกับข้อความ มีหกกลุ่ม
+social-1	social	tune	prose	วิเคราะห์ semi-structured interview แยกตามกลุ่ม
+social-2	social	tune	prose	ตรวจ inter-rater agreement ก่อนสรุปประเด็น
+social-3	social	tune	prose	ใช้ thematic coding กับบทถอดคำพูดภาษาไทย
+social-4	social	tune	joined	ใช้focus groupแล้วบันทึกข้อสังเกต
+social-5	social	regression	joined	แยกopen-endedคำถามจากส่วนประเมิน
+social-6	social	regression	table	item Q-07: Likert 1-5
+social-7	social	holdout	citation	อ้าง Braun and Clarke (2006, p. 79)
+social-8	social	holdout	contrast	เก็บคำพูดว่า OK กับ ok ตามต้นฉบับ
+economics-1	economics	tune	prose	เปรียบเทียบ GDP deflator กับ CPI ในช่วงที่กำหนด
+economics-2	economics	tune	prose	ใช้ difference-in-differences ตรวจผลตามกลุ่ม
+economics-3	economics	tune	prose	รายงาน inflation rate และ unemployment rate
+economics-4	economics	tune	joined	เทียบGDPกับCPIในตารางเดียว
+economics-5	economics	regression	joined	วัดค่าROIแล้วสรุปผล
+economics-6	economics	regression	table	year 2024: CPI 105.2, change -0.30%
+economics-7	economics	holdout	citation	อ้างอิง World Bank (2022, Table 4)
+economics-8	economics	holdout	contrast	คง USD และ usd เมื่อเป็นคนละรหัสทดสอบ
+law-1	law	tune	prose	เปรียบเทียบ ratio decidendi กับหลัก proportionality
+law-2	law	tune	prose	อภิปราย due process ในบทวิเคราะห์คำพิพากษา
+law-3	law	tune	prose	อ้าง stare decisis แล้วเปรียบเทียบกับ obiter dictum
+law-4	law	tune	joined	แยกratio decidendiออกจากคำอ้าง
+law-5	law	regression	joined	ตรวจข้อ12(a)แล้วเทียบกับข้อ12(b)
+law-6	law	regression	table	section 12(a), para. 7, case TEST-01
+law-7	law	holdout	citation	อ้าง Smith v. Jones (2020), para. 12
+law-8	law	holdout	contrast	ข้อความอ้างใช้ shall และ may คนละแห่ง
+humanities-1	humanities	tune	prose	อธิบาย code-switching ในบทสัมภาษณ์สองภาษา
+humanities-2	humanities	tune	prose	วิเคราะห์ speech act แล้วเทียบกับบริบท
+humanities-3	humanities	tune	prose	อภิปราย oral history และการเลือกคำแปล
+humanities-4	humanities	tune	joined	ใช้คำว่าemicแล้วเทียบกับetic
+humanities-5	humanities	regression	joined	แยกคำอ้าง(p. 7)ออกจากบทวิเคราะห์
+humanities-6	humanities	regression	table	note 7: trans. Lee, rev. ed.
+humanities-7	humanities	holdout	citation	อ้าง Garcia (2019, pp. 7-9) แล้วตรวจเชิงอรรถ
+humanities-8	humanities	holdout	contrast	เก็บชื่อ Lee และ lee ตามต้นฉบับตัวอย่าง
+computing-1	computing	tune	prose	ใช้ PyThaiNLP แล้วเทียบ LoRA กับ BioBERT
+computing-2	computing	tune	prose	ทดสอบ LLM กับ GPU และ API
+computing-3	computing	tune	prose	เทียบ XGBoost กับ baseline ในตาราง F1-score
+computing-4	computing	tune	joined	ใช้PyThaiNLPแล้วปรับLoRA
+computing-5	computing	regression	joined	วัดค่า(F1-score)แล้วรายงาน
+computing-6	computing	regression	table	batch 32, learning rate 2e-5
+computing-7	computing	holdout	citation	อ้าง Vaswani et al. (2017) ในส่วนวิธีการ
+computing-8	computing	holdout	contrast	เก็บคำ SQL และ sql ตามรายการทดสอบ

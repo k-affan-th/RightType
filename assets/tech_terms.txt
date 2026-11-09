@@ -10,6 +10,43 @@
 # (`false_positive_audit --check`) fails if an addition makes Thai typed on the
 # English layout stop coming back.
 
+# Chemistry, laboratory methods and clinical notation
+NaCl
+qPCR
+HbA1c
+SpO2
+CH3OH
+ECG
+FTIR
+SiO2
+eGFR
+Linnaeus
+
+# Statistics, engineering and economics
+p-value
+F1-score
+RMS
+CPI
+DC
+mA
+post-hoc
+open-ended
+
+# Research models and author names
+BioBERT
+Vaswani
+
+# Academic prose, taxonomy and legal terminology
+coli
+decidendi
+dictum
+emic
+etic
+ethnography
+jurisprudence
+obiter
+ratio
+
 # Languages and runtimes
 JavaScript
 TypeScript

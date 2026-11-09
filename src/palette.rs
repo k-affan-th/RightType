@@ -96,8 +96,8 @@ enum Command {
     /// Show a section's folded rows (options, more selection changes,
     /// special characters).
     More(Section),
-    /// Type a special character (by its place in `thai_text::SYMBOLS`).
-    Symbol(usize),
+    /// Open the shared symbol picker, carrying over the search.
+    BrowseSymbols,
     /// Type the copied text key by key (remote desktops, VMs).
     TypeClipboard,
     /// A word "Fix this field" would change (by its place in the review):
@@ -236,7 +236,7 @@ impl Command {
                 _ => '\u{E765}',                   // KeyboardClassic
             },
             Command::More(_) => '\u{E712}',        // More
-            Command::Symbol(_) => '\u{E76E}',      // Emoji2
+            Command::BrowseSymbols => '\u{E76E}',  // Emoji2
             Command::TypeClipboard => '\u{E765}',  // KeyboardClassic
             Command::Review(_) => '\u{E8AB}',      // Switch
             Command::ApplyReview => '\u{E73E}',    // CheckMark
@@ -442,6 +442,9 @@ fn refilter(p: &Palette) {
         if page && !open {
             return false;
         }
+        if command == Command::BrowseSymbols {
+            return true;
+        }
         if p.item_folded[i] && !searching && !open {
             return false;
         }
@@ -474,7 +477,11 @@ fn refilter(p: &Palette) {
                 numbers.push(k);
                 numbers.len()
             });
-            let label = &p.labels.borrow()[i];
+            let labels = p.labels.borrow();
+            let symbol_search = (p.items[i].1 == Command::BrowseSymbols
+                && !symbol_query(&raw_filter).is_empty())
+            .then(|| trf(T::PaletteSearchSymbols, &[("text", raw_filter.trim())]));
+            let label = symbol_search.as_deref().unwrap_or(&labels[i]);
             let text = match number {
                 Some(n) => format!("{n}\t{label}"),
                 None => format!("\t{label}"),
@@ -554,6 +561,18 @@ fn refilter(p: &Palette) {
     *p.visible.borrow_mut() = visible;
     *p.numbers.borrow_mut() = numbers;
     select(p, 0);
+}
+
+fn symbol_query(filter: &str) -> &str {
+    let query = filter.trim();
+    if matches!(
+        query.to_ascii_lowercase().as_str(),
+        "symbol" | "symbols" | "special characters" | "สัญลักษณ์" | "อักขระพิเศษ"
+    ) {
+        ""
+    } else {
+        query
+    }
 }
 
 /// The number shown on the `k`-th shown item, if it has one.
@@ -769,6 +788,12 @@ fn run_shown(p: &Rc<Palette>, k: usize) {
         return;
     };
     let command = p.items[i].1;
+    if command == Command::BrowseSymbols {
+        let query = symbol_query(&p.filter.borrow()).to_owned();
+        close(p, true);
+        crate::caretlist::request_open_from_palette(p.previous, query);
+        return;
+    }
     if let Command::More(section) = command {
         // Open the section's folded rows in place; the first of them is
         // selected.
@@ -965,7 +990,7 @@ fn commands(app: Option<&str>, words: &[String], selection: Option<&str>) -> Vec
             Section::Symbols,
             tr(T::PaletteMoreSymbols).to_string(),
             "›",
-            Command::More(Section::Symbols),
+            Command::BrowseSymbols,
         );
         add(
             Section::Symbols,
@@ -973,14 +998,6 @@ fn commands(app: Option<&str>, words: &[String], selection: Option<&str>) -> Vec
             "",
             Command::KeyMap,
         );
-        for (i, (symbol, th, en)) in righttype::thai_text::SYMBOLS.iter().enumerate() {
-            add(
-                Section::Symbols,
-                format!("{symbol}   {th} · {en}"),
-                "",
-                Command::Symbol(i),
-            );
-        }
     }
     // A calmer mode on offer for this app.
     if let (Some(app), Some((exe, mode))) = (app, apps::offer()) {
@@ -1186,15 +1203,15 @@ fn commands(app: Option<&str>, words: &[String], selection: Option<&str>) -> Vec
         "",
         Command::Settings,
     );
-    // Folded: the options, the special characters, and all but the first
+    // Folded: the options and all but the first
     // two changes to the selection.
     let mut in_selection = 0;
     for entry in &mut list {
-        if let Command::More(_) | Command::KeyMap = entry.command {
+        if let Command::More(_) | Command::BrowseSymbols | Command::KeyMap = entry.command {
             continue;
         }
         entry.folded = match entry.section {
-            Section::Options | Section::Symbols => true,
+            Section::Options => true,
             Section::Selection => {
                 in_selection += 1;
                 in_selection > 2
@@ -1542,6 +1559,7 @@ fn close(p: &Rc<Palette>, refocus: bool) {
         word.zeroize();
     }
     p.selection.borrow_mut().zeroize();
+    p.filter.borrow_mut().zeroize();
     for label in p.labels.borrow_mut().iter_mut() {
         label.zeroize();
     }
@@ -1654,16 +1672,7 @@ fn run(command: Command, app: Option<&str>) {
             config::persist();
         }
         // Handled in `run_shown`.
-        Command::More(_) | Command::Review(_) | Command::ApplyReview => {}
-        Command::Symbol(i) => {
-            if let Some((symbol, _, _)) = righttype::thai_text::SYMBOLS.get(i) {
-                crate::manual::request_type(
-                    PREVIOUS.load(Ordering::Acquire),
-                    symbol.to_string(),
-                    true,
-                );
-            }
-        }
+        Command::More(_) | Command::Review(_) | Command::ApplyReview | Command::BrowseSymbols => {}
         Command::TypeClipboard => {
             crate::manual::request_type_clipboard(PREVIOUS.load(Ordering::Acquire))
         }

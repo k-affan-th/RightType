@@ -12,11 +12,48 @@ use crate::secret::{self, SecretKind};
 use crate::segment;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
+use zeroize::Zeroizing;
 
 /// Shortest in-flight token the live path will consider at all. Two-character
 /// candidates are excluded because valid short words (`สว`) are frequently true
 /// prefixes of longer intended words (`สวัสดี`).
 pub const MIN_LIVE_COMMIT_CHARS: usize = 3;
+
+/// The English reading of an unfinished Thai-layout token. A longer English
+/// prefix can switch the layout before the whole word is known. Only the
+/// keys already typed are written.
+pub fn live_english(run: &str, en: &Dictionary, th: &Dictionary) -> Option<String> {
+    const MIN_ENGLISH_LETTERS: usize = 5;
+    const MIN_PREFIX_LETTERS: usize = 7;
+    if run.chars().count() < MIN_ENGLISH_LETTERS {
+        return None;
+    }
+    let keys = Zeroizing::new(th_to_en(run));
+    if !keys.bytes().all(|c| c.is_ascii_alphabetic())
+        // Rare fragments and all-caps key runs collide with Thai typos.
+        || !keys.bytes().skip(1).all(|c| c.is_ascii_lowercase())
+    {
+        return None;
+    }
+    let known = en.contains(&keys)
+        && (keys.len() >= MIN_PREFIX_LETTERS
+            || english::is_common(&keys)
+            || english::is_tech_term(&keys));
+    let has_continuation = keys.len() >= MIN_PREFIX_LETTERS && en.has_extension(&keys);
+    if (!known && !has_continuation)
+        || th.contains(run)
+        || crate::abbrev::reads_as_abbreviation(run, th)
+        || segment::is_viable_prefix(run, th)
+    {
+        return None;
+    }
+    if has_continuation {
+        return Some(keys.to_string());
+    }
+    let d = detect_token(run, InputLayout::ThaiKedmanee, en, th)?;
+    let corrected = Zeroizing::new(d.corrected);
+    (d.confidence == Confidence::High && *corrected == *keys).then(|| corrected.to_string())
+}
 
 /// D-008: keystrokes a Thai reading must survive before the run is anchored —
 /// the layout switched, the run released, and the reading no longer revisable.
@@ -184,10 +221,19 @@ pub fn detect_token(
             if !has_latin && !has_thai {
                 return us_layout_letterless(token, th);
             }
-            if !has_latin || has_thai || english::is_compound(token.trim()) {
+            if !has_latin
+                || has_thai
+                || english::is_measurement_notation(
+                    token.trim().trim_matches(['(', ')', '"', ',', '.']),
+                )
+                || english::is_compound(token.trim())
+            {
                 return None;
             }
             if let Some(d) = us_layout_abbreviation(token, th) {
+                return Some(d);
+            }
+            if let Some(d) = joined_technical_reading(token, layout, en, th) {
                 return Some(d);
             }
             // `!` `?` `)` after a Thai word are meant as typed (no Thai word
@@ -237,7 +283,10 @@ pub fn detect_token(
                 .or_else(|| thai_layout_trailing_mark(token, th))
                 .or_else(|| {
                     (!is_thai)
-                        .then(|| thai_layout_mixed_token(token, en, th))
+                        .then(|| {
+                            joined_technical_reading(token, layout, en, th)
+                                .or_else(|| thai_layout_mixed_token(token, en, th))
+                        })
                         .flatten()
                 })
         }
@@ -494,6 +543,7 @@ fn thai_layout_technical(token: &str, en: &Dictionary, th: &Dictionary) -> Optio
     // (Shift+F), and a Thai syllable built on one (`โฮ๋` reads `FVJ`) is far
     // likelier than an acronym starting with F.
     if english::is_acronym(core)
+        && !english::is_tech_term(core)
         && thai_core
             .chars()
             .any(|c| matches!(c, 'เ' | 'แ' | 'โ' | 'ใ' | 'ไ'))
@@ -709,6 +759,282 @@ fn is_hard_secret(token: &str) -> bool {
     )
 }
 
+/// A bounded edit of the verified text before the pending separator.
+pub struct ContextEdit {
+    pub before: Zeroizing<String>,
+    pub after: Zeroizing<String>,
+}
+
+/// Read a complete two-word expression or a three-token statistical expression.
+/// Prior tokens are in reverse order and must have a single Space between them.
+pub fn contextual_reading(
+    [previous, older]: [Option<&str>; 2],
+    current: &str,
+    th: &Dictionary,
+) -> Option<ContextEdit> {
+    let previous = previous?;
+    if current.is_empty() {
+        return None;
+    }
+    if let Some(older) = older {
+        if let Some(after) = statistical_expression(older, previous, current) {
+            let before = Zeroizing::new(format!("{older} {previous} {current}"));
+            if *before != *after {
+                return Some(ContextEdit { before, after });
+            }
+        }
+    }
+    for (left, right) in [
+        ("focus", "group"),
+        ("purposive", "sampling"),
+        ("social", "capital"),
+        ("real", "wage"),
+        ("prima", "facie"),
+        ("Western", "blot"),
+        ("stare", "decisis"),
+        ("obiter", "dictum"),
+        ("ratio", "decidendi"),
+    ] {
+        let Some(prefix) = phrase_flank(previous, left, true, th) else {
+            continue;
+        };
+        let Some(suffix) = phrase_flank(current, right, false, th) else {
+            continue;
+        };
+        let before = Zeroizing::new(format!("{previous} {current}"));
+        let after = Zeroizing::new(format!("{prefix}{left} {right}{suffix}"));
+        if *before != *after {
+            return Some(ContextEdit { before, after });
+        }
+    }
+    None
+}
+
+fn phrase_flank(token: &str, term: &str, at_end: bool, th: &Dictionary) -> Option<String> {
+    let strip = |word: &str| {
+        if at_end {
+            token.strip_suffix(word)
+        } else {
+            token.strip_prefix(word)
+        }
+    };
+    let flank = strip(term).or_else(|| {
+        if token.is_ascii() {
+            return None;
+        }
+        let mapped = Zeroizing::new(en_to_th(term));
+        strip(mapped.as_str()).filter(|_| !segment::is_fully_known(token, th))
+    })?;
+    if flank.is_empty() || is_well_formed_thai_chunk(flank, th) {
+        return Some(flank.to_owned());
+    }
+    let thai = en_to_th(flank);
+    is_well_formed_thai_chunk(&thai, th).then_some(thai)
+}
+
+fn statistical_expression(
+    variable: &str,
+    operator: &str,
+    value: &str,
+) -> Option<Zeroizing<String>> {
+    if variable.chars().count() != 1 || operator.chars().count() != 1 {
+        return None;
+    }
+    let matches = |shown: &str, key: &str| shown == key || shown == en_to_th(key);
+    let (variable, operator) = if matches(variable, "n") && matches(operator, "=") {
+        ("n", "=")
+    } else if matches(variable, "p") {
+        (
+            "p",
+            ["<", ">", "="]
+                .into_iter()
+                .find(|op| matches(operator, op))?,
+        )
+    } else {
+        return None;
+    };
+    let reading = Zeroizing::new(th_to_en(value));
+    for shown in [value, reading.as_str()] {
+        let number = shown.strip_suffix(',').unwrap_or(shown);
+        let valid = if variable == "n" {
+            !number.is_empty() && number.len() <= 7 && number.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            number.strip_prefix("0.").is_some_and(|fraction| {
+                (1..=6).contains(&fraction.len()) && fraction.bytes().all(|b| b.is_ascii_digit())
+            })
+        };
+        if valid {
+            return Some(Zeroizing::new(format!("{variable} {operator} {shown}")));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn contextual_reading_keeps_ambiguous_or_correct_text() {
+    let th = crate::dict::thai();
+    for (context, current) in [
+        ([Some("ใช้focus"), None], "groupแล้ว"),
+        ([Some("ใช้focus"), None], "groups"),
+        ([Some("หก"), None], "กลุ่ม"),
+        ([Some("="), Some("p")], "2"),
+        ([Some("<"), Some("q")], "0.05"),
+    ] {
+        assert!(
+            contextual_reading(context, current, th).is_none(),
+            "{context:?} {current}"
+        );
+    }
+}
+
+/// Match exact technical spans separated by complete Thai chunks. Work in
+/// physical-key order so the same rule applies on either starting layout.
+/// Multiple complete readings are ambiguous and are left to the usual policy.
+pub fn joined_technical_reading(
+    token: &str,
+    layout: InputLayout,
+    en: &Dictionary,
+    th: &Dictionary,
+) -> Option<Detection> {
+    let token = token.trim();
+    let keys = match layout {
+        InputLayout::ThaiKedmanee => th_to_en(token),
+        InputLayout::UsQwerty => token.to_owned(),
+    };
+    const MAX_JOINED_KEYS: usize = 64;
+    const MAX_TERM_KEYS: usize = 24;
+    if !(5..=MAX_JOINED_KEYS).contains(&keys.len())
+        || !keys.is_ascii()
+        || is_hard_secret(&keys)
+        || english::is_word(&keys, en)
+        || english::is_email(&keys)
+        || english::is_web_address(&keys)
+    {
+        return None;
+    }
+    let thai = match layout {
+        InputLayout::ThaiKedmanee => token.to_owned(),
+        InputLayout::UsQwerty => en_to_th(&keys),
+    };
+    if is_well_formed_thai_chunk(&thai, th) {
+        return None;
+    }
+    let offsets: Vec<_> = thai
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .chain(std::iter::once(thai.len()))
+        .collect();
+    let thai_span = |from, to| &thai[offsets[from]..offsets[to]];
+    let known_thai = |from, to| {
+        is_well_formed_thai_chunk(thai_span(from, to), th)
+            && (layout == InputLayout::ThaiKedmanee || !en.contains(&keys[from..to]))
+    };
+    let mut readings = vec![Vec::new(); keys.len() + 1];
+    let mut result = Vec::new();
+    for start in 0..keys.len() {
+        let mut terms = (start + 2..=keys.len().min(start + MAX_TERM_KEYS))
+            .filter_map(|end| {
+                if start == 0 && end == keys.len() {
+                    return None;
+                }
+                let span = &keys[start..end];
+                let term = span
+                    .strip_prefix('(')
+                    .and_then(|core| core.strip_suffix(')'))
+                    .unwrap_or(span);
+                let exact = english::is_tech_term(term)
+                    || english::is_measurement_notation(term)
+                    || (term.len() >= 3 && is_common_acronym(term))
+                    || is_joined_notation(span);
+                (exact
+                    && (layout == InputLayout::UsQwerty
+                        || !segment::is_fully_known(thai_span(start, end), th)))
+                .then_some((end, span))
+            })
+            .peekable();
+        if terms.peek().is_some() {
+            let mut prefixes = Vec::new();
+            if start == 0 || known_thai(0, start) {
+                keep_distinct_reading(&mut prefixes, thai_span(0, start).to_owned());
+            }
+            for (previous, prior) in readings.iter().enumerate().take(start).skip(1) {
+                if !prior.is_empty() && known_thai(previous, start) {
+                    for reading in prior {
+                        keep_distinct_reading(
+                            &mut prefixes,
+                            format!("{reading}{}", thai_span(previous, start)),
+                        );
+                    }
+                }
+            }
+            for (end, term) in terms {
+                for prefix in &prefixes {
+                    keep_distinct_reading(&mut readings[end], format!("{prefix}{term}"));
+                }
+            }
+        }
+        if !readings[start].is_empty() && known_thai(start, keys.len()) {
+            for reading in &readings[start] {
+                keep_distinct_reading(
+                    &mut result,
+                    format!("{reading}{}", thai_span(start, keys.len())),
+                );
+            }
+        }
+    }
+    for reading in readings.pop().unwrap_or_default() {
+        keep_distinct_reading(&mut result, reading);
+    }
+    if result.len() != 1 {
+        return None;
+    }
+    let corrected = result.pop()?;
+    (corrected != token).then_some(Detection {
+        corrected,
+        confidence: Confidence::High,
+        evidence: Evidence::ExactDictionary,
+    })
+}
+
+fn keep_distinct_reading(readings: &mut Vec<String>, candidate: String) {
+    if readings.len() < 2 && !readings.contains(&candidate) {
+        readings.push(candidate);
+    }
+}
+
+/// Compact, delimited notation inside Thai prose, e.g. (F=ma) or 12(a).
+/// Delimiters are part of the anchor and must survive the replacement.
+fn is_joined_notation(span: &str) -> bool {
+    if let Some((label, serial)) = span.split_once('-') {
+        let code = label.trim_start_matches(|c: char| c.is_ascii_lowercase());
+        return (3..=8).contains(&code.len())
+            && code.bytes().all(|b| b.is_ascii_uppercase())
+            && (2..=6).contains(&serial.len())
+            && serial.bytes().all(|b| b.is_ascii_digit());
+    }
+    if let Some(initial) = span.strip_suffix('.') {
+        return initial.len() == 1 && initial.bytes().all(|b| b.is_ascii_uppercase());
+    }
+    let Some(body) = span.strip_suffix(')') else {
+        return false;
+    };
+    if let Some(equation) = body.strip_prefix('(') {
+        return equation.split_once('=').is_some_and(|(lhs, rhs)| {
+            lhs.len() == 1
+                && lhs.bytes().all(|b| b.is_ascii_alphabetic())
+                && (1..=4).contains(&rhs.len())
+                && rhs.bytes().all(|b| b.is_ascii_alphabetic())
+        });
+    }
+    body.split_once('(').is_some_and(|(number, item)| {
+        (1..=4).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && item.len() == 1
+            && item.bytes().all(|b| b.is_ascii_lowercase())
+    })
+}
+
 /// A Thai word and an English word typed together without a space while on
 /// the Thai layout (or after the Thai prefix was anchored by `reconcile_run`):
 /// `ส่งไฟล์พำยนพะ` → `ส่งไฟล์report`, `กินษโฉ` → `กินKFC`.
@@ -731,6 +1057,8 @@ fn thai_layout_mixed_token(token: &str, en: &Dictionary, th: &Dictionary) -> Opt
         // Thai prefix + wrong-layout English tail (`ส่งไฟล์report`, `กินKFC`).
         if is_well_formed_thai_chunk(head, th) && !th.contains(tail) {
             let en_tail = th_to_en(tail);
+            let exact_technical =
+                english::is_tech_term(&en_tail) && !segment::is_fully_known(tail, th);
             let is_acro = !segment::is_fully_known(tail, th)
                 && en_tail.len() >= 3
                 && en_tail.chars().all(|c| c.is_ascii_uppercase())
@@ -742,7 +1070,7 @@ fn thai_layout_mixed_token(token: &str, en: &Dictionary, th: &Dictionary) -> Opt
                     || (!segment::is_fully_known(tail, th)
                         && no_real_thai_word(tail, th)
                         && english::is_common(&en_tail)));
-            if is_acro || is_word {
+            if exact_technical || is_acro || is_word {
                 return Some(Detection {
                     corrected: format!("{head}{en_tail}"),
                     confidence: Confidence::High,
@@ -753,6 +1081,8 @@ fn thai_layout_mixed_token(token: &str, en: &Dictionary, th: &Dictionary) -> Opt
         // Wrong-layout English prefix + Thai tail (`KFCอร่อยมาก`, `reportสรุปผล`).
         if !th.contains(head) && tail.chars().count() >= 3 && is_well_formed_thai_chunk(tail, th) {
             let en_head = th_to_en(head);
+            let exact_technical =
+                english::is_tech_term(&en_head) && !segment::is_fully_known(head, th);
             let is_acro = !segment::is_fully_known(head, th)
                 && en_head.len() >= 3
                 && en_head.chars().all(|c| c.is_ascii_uppercase())
@@ -764,7 +1094,7 @@ fn thai_layout_mixed_token(token: &str, en: &Dictionary, th: &Dictionary) -> Opt
                     || (!segment::is_fully_known(head, th)
                         && no_real_thai_word(head, th)
                         && english::is_common(&en_head)));
-            if is_acro || is_word {
+            if exact_technical || is_acro || is_word {
                 return Some(Detection {
                     corrected: format!("{en_head}{tail}"),
                     confidence: Confidence::High,
@@ -985,7 +1315,8 @@ pub fn revise_converted(token: &str, en: &Dictionary, th: &Dictionary) -> Option
             evidence: Evidence::ExactDictionary,
         });
     }
-    thai_layout_mixed_token(token, en, th)
+    joined_technical_reading(token, InputLayout::ThaiKedmanee, en, th)
+        .or_else(|| thai_layout_mixed_token(token, en, th))
 }
 
 /// Learning is allowed only for ordinary text produced under exact US QWERTY
@@ -1555,6 +1886,56 @@ mod tests {
         assert_eq!(thai_spelling("นำ้", th).as_deref(), Some("น้ำ"));
         assert_eq!(thai_spelling("นํา้", th).as_deref(), Some("น้ำ"));
         assert_eq!(thai_spelling("นํ้า", th).as_deref(), Some("น้ำ"));
+    }
+
+    #[test]
+    fn academic_measurements_keep_case_and_units_on_either_layout() {
+        let (en, th) = (crate::dict::english(), crate::dict::thai());
+        for notation in [
+            "pH",
+            "mg/mL",
+            "ug/mL",
+            "mg/L",
+            "ug/L",
+            "mmHg",
+            "0.050mg/mL",
+            "5.00ug/L",
+        ] {
+            let raw = crate::layout::en_to_th(notation);
+            assert_eq!(on_thai(&raw).as_deref(), Some(notation), "{raw}");
+            assert_eq!(on_us(notation), None, "{notation}");
+            for (end, _) in notation.char_indices().skip(1) {
+                let prefix = &notation[..end];
+                assert!(
+                    matches!(live_reading(prefix, false, en, th), Reading::AsTyped),
+                    "{prefix}"
+                );
+            }
+        }
+        for text in ["µg/mL", "MG/ML", "0.050", "5.00", "p < 0.05"] {
+            assert_eq!(on_us(text), None, "{text}");
+        }
+        for thai in ["หก", "จุ", "เพนียด"] {
+            assert_eq!(on_thai(thai), None, "{thai}");
+        }
+    }
+
+    #[test]
+    fn exact_technical_terms_can_touch_thai_without_a_space() {
+        for (thai, term) in [
+            ("ใช้", "LoRA"),
+            ("ตรวจ", "qPCR"),
+            ("วัด", "HbA1c"),
+            ("เติม", "NaCl"),
+        ] {
+            let raw_term = crate::layout::en_to_th(term);
+            for (raw, expected) in [
+                (format!("{thai}{raw_term}"), format!("{thai}{term}")),
+                (format!("{raw_term}{thai}"), format!("{term}{thai}")),
+            ] {
+                assert_eq!(on_thai(&raw).as_deref(), Some(expected.as_str()), "{raw}");
+            }
+        }
     }
 
     #[test]
