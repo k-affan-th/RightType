@@ -921,15 +921,21 @@ fn statistical_expression(
     };
 
     // 4. Delimiter and Trailing Punctuation on current (e.g. ")", "]", ",", ".", ";")
-    let current_reading = Zeroizing::new(th_to_en(current));
-    // Determine if current (or current_reading) has trailing delimiter
-    let (val_en_core, close_suffix) = {
+    // First strip literal close bracket/parenthesis directly from current string
+    // because in Thai layouts (e.g. Kedmanee Shift+X) ')' is already an ASCII character
+    // which th_to_en would otherwise map to 'X'.
+    let (current_num_part, close_bracket) = if let Some(rest) = current.strip_suffix(')') {
+        (rest, ")")
+    } else if let Some(rest) = current.strip_suffix(']') {
+        (rest, "]")
+    } else {
+        (current, "")
+    };
+
+    let current_reading = Zeroizing::new(th_to_en(current_num_part));
+    let (val_en_core, punct_suffix) = {
         let cr = current_reading.as_str();
-        if let Some(rest) = cr.strip_suffix(')') {
-            (rest, ")")
-        } else if let Some(rest) = cr.strip_suffix(']') {
-            (rest, "]")
-        } else if let Some(rest) = cr.strip_suffix(',') {
+        if let Some(rest) = cr.strip_suffix(',') {
             (rest, ",")
         } else if let Some(rest) = cr.strip_suffix('.') {
             (rest, ".")
@@ -943,6 +949,8 @@ fn statistical_expression(
     if !is_valid_numeric_literal(val_en_core) {
         return None;
     }
+
+    let close_suffix = format!("{punct_suffix}{close_bracket}");
 
     // 5. Guard for Group 2 consonants:
     // If identifier is an ambiguous consonant (e.g. 'p' / 'ย'), we ONLY convert if the operator
@@ -1027,6 +1035,28 @@ fn contextual_reading_recognizes_extended_scientific_expressions() {
     let edit = contextual_reading([Some("ฒ"), Some("ๆ")], "จใจถม", th);
     assert!(edit.is_some(), "Should recognize q < 0.05, with comma");
     assert_eq!(*edit.unwrap().after, "q < 0.05,");
+
+    // Test with enclosing parentheses: "(ย" + "ฒ" + "จใจถ)" -> "(p < 0.05)"
+    let edit = contextual_reading([Some("ฒ"), Some("(ย")], "จใจถ)", th);
+    assert!(edit.is_some(), "Should recognize (p < 0.05)");
+    assert_eq!(*edit.unwrap().after, "(p < 0.05)");
+}
+
+#[cfg(test)]
+#[test]
+fn contextual_reading_protects_thai_consonant_variables_and_dictionary_words() {
+    let th = crate::dict::thai();
+    // Thai "ร = 5" where "=" and "5" are typed on English layout: must NOT turn into "i = 5"
+    assert!(contextual_reading([Some("="), Some("ร")], "5", th).is_none());
+
+    // Thai "ก = 1" where "=" and "1" are English: must NOT turn into "d = 1"
+    assert!(contextual_reading([Some("="), Some("ก")], "1", th).is_none());
+
+    // Thai word "กด = 1" where "กด" is a Thai word in dictionary: must NOT turn into "df = 1"
+    assert!(contextual_reading([Some("="), Some("กด")], "1", th).is_none());
+
+    // Thai phrase with "หก"
+    assert!(contextual_reading([Some("หก"), None], "กลุ่ม", th).is_none());
 }
 
 /// Match exact technical spans separated by complete Thai chunks. Work in
