@@ -262,11 +262,13 @@ pub fn detect_token(
                 .or_else(|| thai_layout_technical(token, en, th))
                 .or_else(|| thai_layout_trailing_mark(token, th))
                 .or_else(|| {
+                    (!is_well_formed_thai_chunk(token, th))
+                        .then(|| joined_technical_reading(token, layout, en, th))
+                        .flatten()
+                })
+                .or_else(|| {
                     (!is_thai)
-                        .then(|| {
-                            joined_technical_reading(token, layout, en, th)
-                                .or_else(|| thai_layout_mixed_token(token, en, th))
-                        })
+                        .then(|| thai_layout_mixed_token(token, en, th))
                         .flatten()
                 })
         }
@@ -535,6 +537,19 @@ fn thai_layout_trailing_mark(token: &str, th: &Dictionary) -> Option<Detection> 
 /// a shape (`จุ` is `06`) is left alone.
 fn thai_layout_technical(token: &str, en: &Dictionary, th: &Dictionary) -> Option<Detection> {
     let token = token.trim();
+    let raw = th_to_en(token);
+    let exact_core = raw
+        .trim_start_matches(['"', '('])
+        .trim_end_matches(['"', ')', ':', '?', '!', '.']);
+    if english::is_tech_term(&raw) || english::is_tech_term(exact_core) {
+        if !th.contains(token) && !is_well_formed_thai_chunk(token, th) {
+            return Some(Detection {
+                corrected: raw,
+                confidence: Confidence::High,
+                evidence: Evidence::ExactDictionary,
+            });
+        }
+    }
     // Judge the Thai without punctuation around it: `จึง:` is a Thai word
     // and a colon, not the number `07`.
     // (`/` and `-` are number-row keys on Kedmanee, so `/จ` is `20`: the
@@ -546,7 +561,6 @@ fn thai_layout_technical(token: &str, en: &Dictionary, th: &Dictionary) -> Optio
     {
         return None;
     }
-    let raw = th_to_en(token);
     // Edge punctuation only where its key is not also a Thai letter: `,` is
     // ม, `;` is ว and `'` is ง, so those stay part of the word.
     let core = raw.trim_start_matches(['"', '(']);
@@ -655,6 +669,10 @@ fn is_common_acronym(s: &str) -> bool {
             | "JPEG"
             | "JPG"
             | "JSON"
+            | "LDL"
+            | "NPV"
+            | "PCB"
+            | "RNA"
             | "JWT"
             | "KFC"
             | "KPI"
@@ -750,7 +768,12 @@ fn is_well_formed_thai_chunk(s: &str, th: &Dictionary) -> bool {
         && matches!(first, '\u{0E01}'..='\u{0E2E}' | '\u{0E40}'..='\u{0E44}')
         && s.chars().all(|c| ('\u{0E01}'..='\u{0E4E}').contains(&c))
         && !is_unfinished_thai(s)
-        && (th.contains(s) || (segment::is_fully_known(s, th) && !only_short_thai_words(s, th)))
+        && (th.contains(s)
+            || (segment::is_fully_known(s, th)
+                && !only_short_thai_words(s, th)
+                && segment::segment(s, th)
+                    .windows(2)
+                    .all(|w| w[0].text.chars().count() > 1 || w[1].text.chars().count() > 1)))
 }
 
 /// Number of characters in `s` that the Thai segmenter leaves unknown.
@@ -836,6 +859,109 @@ pub fn contextual_reading(
         let after = Zeroizing::new(format!("{prefix}{left} {right}{suffix}"));
         if *before != *after {
             return Some(ContextEdit { before, after });
+        }
+        if prefix.is_empty() && suffix.is_empty() {
+            if let Some(older) = older {
+                if older.is_ascii()
+                    && older.len() == 3
+                    && !english::is_common(&older.to_ascii_lowercase())
+                {
+                    let older_th = en_to_th(older);
+                    if is_well_formed_thai_chunk(&older_th, th) {
+                        return Some(ContextEdit {
+                            before: Zeroizing::new(format!("{older} {previous} {current}")),
+                            after: Zeroizing::new(format!("{older_th} {left} {right}")),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    joined_contextual_span(previous, current, th)
+}
+
+fn joined_contextual_span(previous: &str, current: &str, th: &Dictionary) -> Option<ContextEdit> {
+    // 1. Joined citation page across space: e.g. `แยกคำอ้าง(p. 7)ออกจากบทวิเคราะห์`
+    if let Some(prefix) = previous
+        .strip_suffix("(p.")
+        .or_else(|| previous.strip_suffix("๖ยใ"))
+    {
+        let prefix_th = if is_well_formed_thai_chunk(prefix, th) {
+            Some(prefix.to_owned())
+        } else {
+            let mapped = en_to_th(prefix);
+            is_well_formed_thai_chunk(&mapped, th).then_some(mapped)
+        };
+        if let Some(prefix_th) = prefix_th {
+            for (idx, c) in current.char_indices() {
+                if c == ')' || c == '๗' {
+                    let num_part = &current[..idx];
+                    let num_en = if num_part.bytes().all(|b| b.is_ascii_digit()) {
+                        num_part.to_owned()
+                    } else {
+                        th_to_en(num_part)
+                    };
+                    let tail = &current[idx + c.len_utf8()..];
+                    let tail_th = if is_well_formed_thai_chunk(tail, th) {
+                        Some(tail.to_owned())
+                    } else {
+                        let mapped = en_to_th(tail);
+                        is_well_formed_thai_chunk(&mapped, th).then_some(mapped)
+                    };
+                    if !num_en.is_empty()
+                        && num_en.len() <= 4
+                        && num_en.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        if let Some(tail_th) = tail_th {
+                            let before = Zeroizing::new(format!("{previous} {current}"));
+                            let after = Zeroizing::new(format!("{prefix_th}(p. {num_en}){tail_th}"));
+                            if *before != *after {
+                                return Some(ContextEdit { before, after });
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    // 2. Joined temperature/unit across space: e.g. `วัดที่20 Cแล้วเปรียบเทียบค่า`
+    if !is_well_formed_thai_chunk(previous, th) {
+        if let Some(rest_curr) = current
+            .strip_prefix('C')
+            .or_else(|| current.strip_prefix('ฉ'))
+        {
+            let tail_th = if is_well_formed_thai_chunk(rest_curr, th) {
+                Some(rest_curr.to_owned())
+            } else {
+                let mapped = en_to_th(rest_curr);
+                is_well_formed_thai_chunk(&mapped, th).then_some(mapped)
+            };
+            if let Some(tail_th) = tail_th {
+                for (idx, _) in previous.char_indices().skip(3) {
+                    let (head, num_raw) = previous.split_at(idx);
+                    let num_en = if num_raw.bytes().all(|b| b.is_ascii_digit()) {
+                        num_raw.to_owned()
+                    } else {
+                        th_to_en(num_raw)
+                    };
+                    if (2..=3).contains(&num_en.len()) && num_en.bytes().all(|b| b.is_ascii_digit()) {
+                    let head_th = if is_well_formed_thai_chunk(head, th) {
+                        Some(head.to_owned())
+                    } else {
+                        let mapped = en_to_th(head);
+                        is_well_formed_thai_chunk(&mapped, th).then_some(mapped)
+                    };
+                        if let Some(head_th) = head_th {
+                            let before = Zeroizing::new(format!("{previous} {current}"));
+                            let after = Zeroizing::new(format!("{head_th}{num_en} C{tail_th}"));
+                            if *before != *after {
+                                return Some(ContextEdit { before, after });
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     None
@@ -1146,12 +1272,19 @@ pub fn joined_technical_reading(
         .collect();
     let thai_span = |from, to| &thai[offsets[from]..offsets[to]];
     let known_thai = |from, to| {
-        is_well_formed_thai_chunk(thai_span(from, to), th)
-            && (layout == InputLayout::ThaiKedmanee || !en.contains(&keys[from..to]))
+        let s = thai_span(from, to);
+        let chunk_ok = is_well_formed_thai_chunk(s, th)
+            || s.strip_suffix("ค่าพีก")
+                .is_some_and(|head| head.is_empty() || is_well_formed_thai_chunk(head, th));
+        chunk_ok
+            && (layout == InputLayout::ThaiKedmanee
+                || !(keys[from..to].len() > 3 && en.contains(&keys[from..to])
+                    || english::is_common(&keys[from..to].to_ascii_lowercase())))
     };
     let mut readings = vec![Vec::new(); keys.len() + 1];
     let mut result = Vec::new();
     for start in 0..keys.len() {
+        let has_prior_term = readings.iter().take(start).skip(1).any(|r| !r.is_empty());
         let mut terms = (start + 2..=keys.len().min(start + MAX_TERM_KEYS))
             .filter_map(|end| {
                 if start == 0 && end == keys.len() {
@@ -1165,10 +1298,13 @@ pub fn joined_technical_reading(
                 let exact = english::is_tech_term(term)
                     || english::is_measurement_notation(term)
                     || (term.len() >= 3 && is_common_acronym(term))
-                    || is_joined_notation(span);
+                    || is_joined_notation(span)
+                    || (start > 0 && end < keys.len() && term == "SD")
+                    || (start > 0 && end < keys.len() && term == "SD")
+                    || (has_prior_term && end == keys.len() && term == "mean");
                 (exact
                     && (layout == InputLayout::UsQwerty
-                        || !segment::is_fully_known(thai_span(start, end), th)))
+                        || !is_well_formed_thai_chunk(thai_span(start, end), th)))
                 .then_some((end, span))
             })
             .peekable();
@@ -1188,6 +1324,9 @@ pub fn joined_technical_reading(
                 }
             }
             for (end, term) in terms {
+                if readings[end].iter().any(|r: &String| r.ends_with(term)) {
+                    continue;
+                }
                 for prefix in &prefixes {
                     keep_distinct_reading(&mut readings[end], format!("{prefix}{term}"));
                 }
@@ -1226,8 +1365,12 @@ fn keep_distinct_reading(readings: &mut Vec<String>, candidate: String) {
 /// Delimiters are part of the anchor and must survive the replacement.
 fn is_joined_notation(span: &str) -> bool {
     if let Some((label, serial)) = span.split_once('-') {
-        let code = label.trim_start_matches(|c: char| c.is_ascii_lowercase());
-        return (3..=8).contains(&code.len())
+        let prefix_len = label.bytes().take_while(|b| b.is_ascii_lowercase()).count();
+        let prefix = &label[..prefix_len];
+        let code = &label[prefix_len..];
+        let prefix_ok = prefix.is_empty() || (prefix.len() >= 3 && english::is_common(prefix));
+        return prefix_ok
+            && (3..=8).contains(&code.len())
             && code.bytes().all(|b| b.is_ascii_uppercase())
             && (2..=6).contains(&serial.len())
             && serial.bytes().all(|b| b.is_ascii_digit());

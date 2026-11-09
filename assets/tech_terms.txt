@@ -19,6 +19,10 @@ CH3OH
 ECG
 FTIR
 SiO2
+TiO2
+LC-MS
+QTc
+Cmax
 eGFR
 Linnaeus
 
@@ -26,7 +30,9 @@ Linnaeus
 p-value
 F1-score
 RMS
+RMSE
 CPI
+impedance
 DC
 mA
 post-hoc
