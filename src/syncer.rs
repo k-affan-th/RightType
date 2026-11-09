@@ -11,10 +11,74 @@
 //! this transition window, translates them to the destination layout once the OS confirms
 //! the switch, and safely falls back to raw keys if the transition times out.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use crate::decoder::{DecodeAction, DualHypothesisDecoder};
+use crate::domain::DomainManager;
+use crate::momentum::MomentumEngine;
 
 /// Default grace window for OS layout acknowledgment (150 ms).
 pub const DEFAULT_QUENCH_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// Fully integrated autonomous typing coordinator.
+pub struct AutonomousEngine {
+    pub momentum: MomentumEngine,
+    pub domain: Arc<DomainManager>,
+    pub decoder: DualHypothesisDecoder,
+    pub quenching: KeyQuenchingBuffer,
+}
+
+impl AutonomousEngine {
+    pub fn new() -> Self {
+        Self {
+            momentum: MomentumEngine::new(),
+            domain: Arc::new(DomainManager::new()),
+            decoder: DualHypothesisDecoder::new(),
+            quenching: KeyQuenchingBuffer::new(),
+        }
+    }
+
+    pub fn with_domain(domain: Arc<DomainManager>) -> Self {
+        Self {
+            momentum: MomentumEngine::new(),
+            domain,
+            decoder: DualHypothesisDecoder::new(),
+            quenching: KeyQuenchingBuffer::new(),
+        }
+    }
+
+    /// Evaluates a token through the full autonomous engine pipeline:
+    /// Momentum $\times$ Domain Context $\times$ Dual Hypothesis Decoder.
+    pub fn evaluate_token(&mut self, token: &str, at_boundary: bool) -> DecodeAction {
+        let bias = self.momentum.current_bias();
+        let domain_mask = self.domain.current_domain();
+
+        let action = self.decoder.evaluate(token, at_boundary, bias, domain_mask);
+
+        if at_boundary {
+            self.momentum.observe_boundary(' ');
+            match &action {
+                DecodeAction::ConvertBoundary { target_layout_is_thai, .. } => {
+                    self.momentum.observe_token(token, *target_layout_is_thai);
+                }
+                DecodeAction::KeepAsIs => {
+                    let is_thai = token.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c));
+                    self.momentum.observe_token(token, is_thai);
+                }
+                _ => {}
+            }
+        }
+
+        action
+    }
+}
+
+impl Default for AutonomousEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// In-flight key quenching and asynchronous layout synchronization buffer.
 pub struct KeyQuenchingBuffer {

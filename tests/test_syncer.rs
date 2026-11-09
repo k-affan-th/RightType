@@ -107,3 +107,32 @@ fn test_rapid_consecutive_syncs() {
     let r2 = buf.acknowledge_os_layout();
     assert_eq!(r2, vec!['d']);
 }
+
+#[test]
+fn test_autonomous_engine_coordination() {
+    use righttype::decoder::DecodeAction;
+    use righttype::domain::DOMAIN_PROGRAMMING;
+    use righttype::syncer::AutonomousEngine;
+
+    let mut engine = AutonomousEngine::new();
+
+    // 1. Initial neutral bias
+    assert_eq!(engine.momentum.current_bias().th_weight, 50);
+
+    // 2. Continuous Thai prose accumulates Thai bias
+    for _ in 0..5 {
+        engine.evaluate_token("สวัสดี", true);
+    }
+    assert!(engine.momentum.current_bias().th_weight > 50);
+
+    // 3. Technical term like "API" immediately recognized even with Thai bias
+    assert!(engine.momentum.is_fast_track_technical("API"));
+
+    // 4. In programming domain, "fn" evaluates cleanly
+    engine.domain.update_focus_l1_l2("code.exe", "main.rs");
+    assert_eq!(engine.domain.current_domain(), DOMAIN_PROGRAMMING);
+
+    // 5. In programming domain at boundary, "แนกำ" converts to "code"
+    let action = engine.evaluate_token("แนกำ", true);
+    assert!(matches!(action, DecodeAction::ConvertBoundary { .. }));
+}
