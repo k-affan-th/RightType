@@ -114,41 +114,41 @@ pub struct Palette {
 }
 
 const DARK: Palette = Palette {
-    bg: 0x1E2024,
-    surface: 0x282B30,
-    surface_hover: 0x2F3238,
-    inset: 0x1A1C20,
-    border: 0x383C42,
-    text: 0xE6E8EB,
-    text_dim: 0x9DA3AB,
-    accent: 0x7FA6D6,
-    accent_hover: 0x92B4DE,
-    accent_pressed: 0x6990C0,
-    on_accent: 0x0F1B2A,
-    button: 0x33373D,
-    button_hover: 0x3B4046,
-    button_pressed: 0x2B2E33,
-    toggle_off: 0xB4BAC2,
-    keycap: 0x33373D,
-    keycap_border: 0x454A51,
+    bg: 0x1E1E1E,
+    surface: 0x2B2B2B,
+    surface_hover: 0x363636,
+    inset: 0x222222,
+    border: 0x3D3D3D,
+    text: 0xF3F3F3,
+    text_dim: 0x9D9D9D,
+    accent: 0x60CDFF,
+    accent_hover: 0x7AD5FF,
+    accent_pressed: 0x48BCE8,
+    on_accent: 0x000000,
+    button: 0x333333,
+    button_hover: 0x3D3D3D,
+    button_pressed: 0x292929,
+    toggle_off: 0x8A8A8A,
+    keycap: 0x333333,
+    keycap_border: 0x4D4D4D,
 };
 
 const LIGHT: Palette = Palette {
-    bg: 0xF4F5F7,
+    bg: 0xF3F3F3,
     surface: 0xFFFFFF,
-    surface_hover: 0xF7F8FA,
-    inset: 0xF4F5F7,
-    border: 0xE1E4E8,
-    text: 0x1E2125,
-    text_dim: 0x5B6068,
-    accent: 0x3B6EA5,
-    accent_hover: 0x335F92,
-    accent_pressed: 0x2A5079,
+    surface_hover: 0xF8F8F8,
+    inset: 0xEEEEEE,
+    border: 0xE5E5E5,
+    text: 0x1A1A1A,
+    text_dim: 0x616161,
+    accent: 0x0067C0,
+    accent_hover: 0x1875D1,
+    accent_pressed: 0x005AA2,
     on_accent: 0xFFFFFF,
-    button: 0xFBFBFC,
+    button: 0xFBFCFD,
     button_hover: 0xF3F4F6,
     button_pressed: 0xECEEF1,
-    toggle_off: 0x7A8089,
+    toggle_off: 0x8A8A8A,
     keycap: 0xF7F8FA,
     keycap_border: 0xD3D7DC,
 };
@@ -2239,10 +2239,10 @@ impl Surface {
             }
             Kind::Toggle { sub, icon } => {
                 if hot {
-                    g.fill_round(rc, pxf(6.0), p.surface_hover);
+                    g.fill_round(rc, pxf(8.0), p.surface_hover);
                 }
-                let sw_w = px(40);
-                let sw_h = px(20);
+                let sw_w = px(44);
+                let sw_h = px(22);
                 let right = rc.right - px(16);
                 let sw = RECT {
                     left: right - sw_w,
@@ -2250,15 +2250,17 @@ impl Surface {
                     right,
                     bottom: rc.top + ((rc.bottom - rc.top) - sw_h) / 2 + sw_h,
                 };
-                let knob_r = if pressed { pxf(7.0) } else { pxf(6.0) };
+                let pill_r = sw_h as f32 / 2.0;
+                let knob_r = if pressed { pxf(8.0) } else { pxf(7.0) };
                 let cy = (sw.top + sw.bottom) as f32 / 2.0;
                 if checked {
                     let c = if hot { p.accent_hover } else { p.accent };
-                    g.fill_round(sw, sw_h as f32 / 2.0, c);
-                    g.fill_circle(sw.right as f32 - pxf(10.0), cy, knob_r, p.on_accent);
+                    g.fill_round(sw, pill_r, c);
+                    g.fill_circle(sw.right as f32 - pxf(11.0), cy, knob_r, p.on_accent);
                 } else {
-                    g.stroke_round(sw, sw_h as f32 / 2.0, pxf(1.0).max(1.0), p.toggle_off);
-                    g.fill_circle(sw.left as f32 + pxf(10.0), cy, knob_r, p.toggle_off);
+                    g.fill_round(sw, pill_r, p.inset);
+                    g.stroke_round(sw, pill_r, pxf(1.5).max(1.0), p.toggle_off);
+                    g.fill_circle(sw.left as f32 + pxf(11.0), cy, knob_r, p.toggle_off);
                 }
                 // Title and description, left of the switch; after the icon tile
                 // when there is one.
@@ -3093,8 +3095,8 @@ pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
 /// A card: surface fill with a hairline border.
 pub fn card(g: &Gfx, rc: RECT) {
     let p = pal();
-    g.fill_round(rc, pxf(8.0), p.border);
-    g.fill_round(inset(rc, px(1)), pxf(7.0), p.surface);
+    g.fill_round(rc, pxf(12.0), p.border);
+    g.fill_round(inset(rc, px(1)), pxf(11.0), p.surface);
 }
 
 /// A hairline between two card rows.
@@ -3122,8 +3124,8 @@ impl WithHeight for RECT {
 /// The segmented picker's track behind its radio buttons.
 pub fn track(g: &Gfx, rc: RECT) {
     let p = pal();
-    g.fill_round(rc, pxf(6.0), p.border);
-    g.fill_round(inset(rc, px(1)), pxf(5.0), p.inset);
+    g.fill_round(rc, pxf(8.0), p.border);
+    g.fill_round(inset(rc, px(1)), pxf(7.0), p.inset);
 }
 
 /// A text field's frame, drawn around an edit control at `rc`.
