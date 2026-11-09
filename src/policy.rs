@@ -788,12 +788,19 @@ pub fn contextual_reading(
         ("focus", "group"),
         ("purposive", "sampling"),
         ("social", "capital"),
+        ("social", "class"),
+        ("sample", "size"),
         ("real", "wage"),
+        ("cash", "flow"),
+        ("supply", "chain"),
+        ("human", "capital"),
         ("prima", "facie"),
         ("Western", "blot"),
         ("stare", "decisis"),
         ("obiter", "dictum"),
         ("ratio", "decidendi"),
+        ("in", "vitro"),
+        ("in", "vivo"),
     ] {
         let Some(prefix) = phrase_flank(previous, left, true, th) else {
             continue;
@@ -1057,6 +1064,23 @@ fn contextual_reading_protects_thai_consonant_variables_and_dictionary_words() {
 
     // Thai phrase with "หก"
     assert!(contextual_reading([Some("หก"), None], "กลุ่ม", th).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn contextual_reading_handles_curated_academic_phrases() {
+    let th = crate::dict::thai();
+    let left = crate::layout::en_to_th("social");
+    let right = crate::layout::en_to_th("class");
+    let edit = contextual_reading([Some(&left), None], &right, th);
+    assert!(edit.is_some(), "Should recognize social class");
+    assert_eq!(*edit.unwrap().after, "social class");
+
+    let left = crate::layout::en_to_th("sample");
+    let right = crate::layout::en_to_th("size");
+    let edit = contextual_reading([Some(&left), None], &right, th);
+    assert!(edit.is_some(), "Should recognize sample size");
+    assert_eq!(*edit.unwrap().after, "sample size");
 }
 
 /// Match exact technical spans separated by complete Thai chunks. Work in
