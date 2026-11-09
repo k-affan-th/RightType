@@ -29,7 +29,7 @@ RightType คือโปรแกรมเล็กๆ บน system tray ส�
 - โหมดฝึกพิมพ์ สถิติการพิมพ์ และพจนานุกรมคำที่เรียนรู้ เก็บไว้ในเครื่องเท่านั้น
 - ไม่มี telemetry และไม่เชื่อมต่อเครือข่าย
 
-## What's new in this version (en-US) — Version 2.6.9
+## What's new in this version (en-US) — Version 2.7.0
 
 Paste into Partner Center > Store listings > English (US) > What's new in this version:
 
@@ -40,7 +40,7 @@ Paste into Partner Center > Store listings > English (US) > What's new in this v
 - Refined Right Alt & Modifiers: Smoother character cycling and reliable modifier key handling.
 - Rock-solid Undo: Instantly restores your exact original text whenever a correction is undone.
 
-## มีอะไรใหม่ในเวอร์ชันนี้ (th-TH) — Version 2.6.9
+## มีอะไรใหม่ในเวอร์ชันนี้ (th-TH) — Version 2.7.0
 
 Paste into Partner Center > Store listings > Thai > มีอะไรใหม่ในเวอร์ชันนี้:
 

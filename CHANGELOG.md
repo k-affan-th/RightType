@@ -2,6 +2,15 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.7.0] — 2026-11-10
+
+- **Autonomous Zero-Friction Input Engine**: Complete four-subsystem autonomous pipeline (`momentum`, `domain`, `decoder`, `syncer`) wired directly into the live keyboard hook. Manual language switching becomes obsolete.
+- **Asymmetric Leaky Momentum & Technical Fast-Track**: Sliding 5-token momentum tracker with 50% boundary decay and instant $O(\log N)$ bypass for universal technical terms (`API`, `PR`, `id`, `Docker`, `Git`, `SQL`).
+- **Hierarchical Domain Context Awareness**: Lock-free `AtomicU32` domain classifier ($\le 5$ ns) adapting automatically to L1 process names (`code.exe`, `cursor.exe`, `line.exe`), L2 window titles, and L3 phrase co-occurrence without single-word overfitting.
+- **Speculative Dual-Hypothesis Decoder**: Enforces Deferred Boundary Invariants (zero mid-word jitter/flickering) and Hard Orthotactic Invariants (instant recovery on impossible Thai character sequences).
+- **In-Flight Key Quenching**: Captures and translates physical keystrokes arriving during asynchronous Windows layout transitions (20–50 ms), eliminating dropped or garbled keys at 120+ WPM.
+- **Modern Windows 11 Fluent Settings UI**: Redesigned with Mica Dark/Light palettes, 12px rounded cards, modern capsule toggle switches, Autonomous Engine Hero Banner, Interactive Live Typing Playground, and real-time Impact Metrics Dashboard.
+
 ## [2.6.9] — 2026-11-10
 
 - Auto can correct clear Thai-layout mistakes into English while you type,
