@@ -1314,6 +1314,7 @@ pub type Painter = Box<dyn Fn(&Gfx, HDC, RECT, u8)>;
 
 /// Receives the id of a clicked control.
 type ClickHandler = Rc<dyn Fn(u16)>;
+type ChangeHandler = Rc<dyn Fn(u16)>;
 
 /// One themed window's controls and fonts.
 pub struct Surface {
@@ -1328,6 +1329,7 @@ pub struct Surface {
     handler: RefCell<Option<nwg::RawEventHandler>>,
     on_click: RefCell<Option<ClickHandler>>,
     on_table: RefCell<Option<TableHandler>>,
+    on_change: RefCell<Option<ChangeHandler>>,
     /// How far the shown page is scrolled down, in 96-DPI units.
     scroll: std::cell::Cell<i32>,
     /// The height of pages taller than the window, in 96-DPI units: those
@@ -1475,6 +1477,7 @@ impl Surface {
             handler: RefCell::new(None),
             on_click: RefCell::new(None),
             on_table: RefCell::new(None),
+            on_change: RefCell::new(None),
             scroll: std::cell::Cell::new(0),
             page_heights: RefCell::new(HashMap::new()),
             faded: RefCell::new(HashMap::new()),
@@ -1500,6 +1503,7 @@ impl Surface {
     pub fn detach(&self) {
         self.on_click.borrow_mut().take();
         self.on_table.borrow_mut().take();
+        self.on_change.borrow_mut().take();
         if let Some(h) = self.handler.borrow_mut().take() {
             let _ = nwg::unbind_raw_event_handler(&h);
         }
@@ -1513,6 +1517,11 @@ impl Surface {
     /// Called with the table's id when one of its rows is acted on.
     pub fn on_table(&self, f: impl Fn(u16, TableEvent) + 'static) {
         *self.on_table.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Called with the control id when an edit field's text changes (EN_CHANGE).
+    pub fn on_change(&self, f: impl Fn(u16) + 'static) {
+        *self.on_change.borrow_mut() = Some(Rc::new(f));
     }
 
     fn brush(&self, color: Rgb) -> HBRUSH {
@@ -1541,6 +1550,14 @@ impl Surface {
                 let dpi = (w & 0xFFFF) as u32;
                 if dpi != 0 && dpi != self.dpi.get() {
                     self.rescale(dpi, &*(l as *const RECT));
+                }
+                Some(LRESULT(0))
+            }
+            WM_COMMAND if (w >> 16) & 0xFFFF == 0x0300 && l != 0 => {
+                let id = (w & 0xFFFF) as u16;
+                let cb = self.on_change.borrow().clone();
+                if let Some(cb) = cb {
+                    cb(id);
                 }
                 Some(LRESULT(0))
             }
