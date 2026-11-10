@@ -450,6 +450,10 @@ unsafe fn caps_act(action: CapsAction, vk: Option<u16>) {
                 }
             }
         }
+        CapsAction::Revert => {
+            trace_note("CapsLock peek released: reverted to original layout");
+            caps_switch();
+        }
         CapsAction::SwitchThenReplay => {
             // A key the switch could not apply to is dropped, never typed
             // twice or in the old layout.

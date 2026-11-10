@@ -1906,6 +1906,36 @@ pub fn live_reading(run: &str, holding_thai: bool, en: &Dictionary, th: &Diction
     }
 }
 
+/// Recovers mismatched closing delimiters caused by cross-layout typing (e.g. "OAuth. -> "OAuth", (Meetingจ -> (Meeting), (Meeting๗ -> (Meeting))
+pub fn recover_asymmetric_delimiters(token: &str) -> Option<String> {
+    if token.chars().count() < 3 {
+        return None;
+    }
+
+    let mut chars: Vec<char> = token.chars().collect();
+    let first = chars[0];
+    let last = *chars.last()?;
+
+    let (_expected_open, expected_close, thai_slip_matches): (char, char, &[char]) = match first {
+        '"' => ('"', '"', &['.', 'ง']),
+        '\'' => ('\'', '\'', &['ง']),
+        '(' => ('(', ')', &['จ', '๗']),
+        '[' => ('[', ']', &['ล']),
+        '{' => ('{', '}', &['ฅ', 'ซ']),
+        '<' => ('<', '>', &['ฒ']),
+        _ => return None,
+    };
+
+    if thai_slip_matches.contains(&last) {
+        chars.pop();
+        chars.push(expected_close);
+        let recovered: String = chars.into_iter().collect();
+        return Some(recovered);
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

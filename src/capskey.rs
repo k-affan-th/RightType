@@ -75,13 +75,14 @@ pub enum Action {
     Switch,
     ToggleCapsLock,
     SwitchThenReplay,
+    Revert,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum State {
     Idle,
     Down { since: Instant },
-    Chorded,
+    Chorded { count: u32, since: Instant },
     HoldFired,
 }
 
@@ -123,15 +124,29 @@ impl CapsKey {
                     Action::Switch
                 }
             }
+            State::Chorded { count, since } => {
+                // If 2 or more keys were typed while holding CapsLock and within peek window (1500ms),
+                // revert back to original layout (Language Peek)!
+                // If only 1 key was typed, it was a fast-typing rollover: keep the switched layout.
+                if count >= 2 && now.saturating_duration_since(since) <= Duration::from_millis(1500) {
+                    Action::Revert
+                } else {
+                    Action::None
+                }
+            }
             _ => Action::None,
         }
     }
 
     pub fn other_key_down(&mut self, _now: Instant) -> Action {
         match self.state {
-            State::Down { .. } => {
-                self.state = State::Chorded;
+            State::Down { since } => {
+                self.state = State::Chorded { count: 1, since };
                 Action::SwitchThenReplay
+            }
+            State::Chorded { ref mut count, .. } => {
+                *count = count.saturating_add(1);
+                Action::None
             }
             _ => Action::None,
         }
@@ -212,7 +227,16 @@ mod tests {
         assert_eq!(k.other_key_down(t0 + ms(50)), Action::SwitchThenReplay);
         assert_eq!(k.other_key_down(t0 + ms(60)), Action::None);
         assert_eq!(k.hold_elapsed(t0 + ms(500)), Action::None);
-        assert_eq!(k.caps_up(t0 + ms(700)), Action::None);
+        assert_eq!(k.caps_up(t0 + ms(700)), Action::Revert);
+    }
+
+    #[test]
+    fn single_key_rollover_maintains_new_layout() {
+        let t0 = Instant::now();
+        let mut k = CapsKey::new(500);
+        k.caps_down(t0, false);
+        assert_eq!(k.other_key_down(t0 + ms(50)), Action::SwitchThenReplay);
+        assert_eq!(k.caps_up(t0 + ms(100)), Action::None);
     }
 
     #[test]

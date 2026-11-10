@@ -53,6 +53,25 @@ impl DualHypothesisDecoder {
             return DecodeAction::KeepAsIs;
         }
 
+        // 1.2 Smart Paired Delimiter Recovery:
+        // Recovers cross-layout slips on closing paired delimiters ("OAuth. -> "OAuth", (Meetingจ -> (Meeting), etc.)
+        if let Some(recovered) = crate::policy::recover_asymmetric_delimiters(token) {
+            let replace_len = token.chars().count();
+            if at_boundary {
+                return DecodeAction::ConvertBoundary {
+                    before: token.to_string(),
+                    after: recovered,
+                    target_layout_is_thai: false,
+                };
+            } else {
+                return DecodeAction::ImmediateHardCorrection {
+                    replace_len,
+                    insert: recovered,
+                    target_layout_is_thai: false,
+                };
+            }
+        }
+
         // 2. Intra-Thai Orthotactic Healing:
         // Before checking impossible Thai clusters, heal intra-Thai typos (mark inversions,
         // Sara Am variations, chatter mark deduplication, or Kedmanee shift slips).
