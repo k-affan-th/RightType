@@ -614,6 +614,7 @@ pub fn set_enabled(on: bool) {
             st.recent.clear();
             st.suggestion = None;
             st.live_hint = None;
+            st.lexical_tracker.reset();
         });
     }
 }
@@ -714,6 +715,7 @@ thread_local! {
 struct HookState {
     buf: WordBuffer,
     seed: secret::SeedTracker,
+    lexical_tracker: righttype::code::LexicalTracker,
     /// Foreground window + keyboard layout the buffer belongs to. When either
     /// changes — Alt-Tab, a click into another app, or a Thai/Eng layout switch —
     /// the buffered word no longer matches what's in front of the caret, so we
@@ -768,6 +770,7 @@ impl HookState {
         Self {
             buf: WordBuffer::new(),
             seed: secret::SeedTracker::new(),
+            lexical_tracker: righttype::code::LexicalTracker::new(),
             last_hwnd: 0,
             last_hkl: 0,
             last_focus_generation: 0,
@@ -3217,7 +3220,12 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // focused field (a Tab that ended the word may have moved focus, so a
     // hint made at a Tab boundary is never taken by Tab), and not a password
     // field.
+    let is_terminal_or_code = {
+        let domain = ENGINE.with(|e| e.borrow().domain.current_domain());
+        (domain & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)) != 0
+    };
     if vk == VK_TAB.0
+        && !is_terminal_or_code
         && !is_down(VK_SHIFT)
         && !is_down(VK_CONTROL)
         && !is_down(VK_MENU)
@@ -3237,6 +3245,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     }
     // Tab while a hint is showing for the word still being typed: flip it now.
     if vk == VK_TAB.0
+        && !is_terminal_or_code
         && !is_down(VK_SHIFT)
         && !is_down(VK_CONTROL)
         && !is_down(VK_MENU)
@@ -3708,6 +3717,16 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         let mut st = s.borrow_mut();
         let poisoned = st.buf.is_poisoned();
         let completed = st.buf.observe(key);
+        match key {
+            Key::Char(c) => st.lexical_tracker.observe_char(c),
+            Key::Backspace => st.lexical_tracker.observe_backspace(),
+            Key::Boundary => {
+                if vk == VK_RETURN.0 {
+                    st.lexical_tracker.observe_char('\n');
+                }
+            }
+            Key::Reset => st.lexical_tracker.reset(),
+        }
         if completed.is_none() && key == Key::Boundary {
             if vk == VK_SPACE.0 && !poisoned {
                 st.recent.extra_space();
@@ -4046,8 +4065,8 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 }
             };
             let prose = if line_matters {
-                crate::focus::text_before_caret_within(160, Duration::from_millis(80))
-                    .map(|t| righttype::code::line_is_prose(&t))
+                let in_prose = STATE.with(|s| s.borrow().lexical_tracker.is_prose());
+                Some(in_prose)
             } else {
                 None
             };

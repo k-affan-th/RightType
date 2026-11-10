@@ -233,6 +233,227 @@ pub fn is_code_editor(exe: &str) -> bool {
     CODE_EDITORS.contains(&exe)
 }
 
+/// Returns true if `token` is CLI syntax: flag, path, env var, shell operator, or common CLI tool.
+pub fn is_cli_syntax_token(token: &str) -> bool {
+    let t = token.trim();
+    if t.is_empty() {
+        return false;
+    }
+
+    // 1. Shell operators & redirections
+    if matches!(t, "|" | "||" | "&&" | ">" | ">>" | "<" | "<<" | "2>&1" | ";" | "&") {
+        return true;
+    }
+
+    // 2. Flags: -v, -rf, --version, --help, -p, etc.
+    if t.starts_with('-') && t.len() >= 2 {
+        let rest = t.trim_start_matches('-');
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return true;
+        }
+    }
+
+    // 3. Environment variables: $VAR, ${VAR}, %VAR%
+    if (t.starts_with('$') && t.len() >= 2)
+        || (t.starts_with('%') && t.ends_with('%') && t.len() >= 3)
+    {
+        return true;
+    }
+
+    // 4. File paths and relative directories:
+    // Starts with /, \, ./, ../, ~, C:\
+    if t.starts_with("./")
+        || t.starts_with(".\\")
+        || t.starts_with("../")
+        || t.starts_with("..\\")
+        || t.starts_with('~')
+        || t.starts_with('/')
+        || t.starts_with('\\')
+    {
+        return true;
+    }
+    // Drive letter: e.g. "C:\" or "D:/"
+    if t.len() >= 3 && t.as_bytes()[1] == b':' && (t.as_bytes()[2] == b'/' || t.as_bytes()[2] == b'\\') {
+        return true;
+    }
+    // File paths with extensions or slashes
+    if t.contains('/') || t.contains('\\') {
+        return true;
+    }
+
+    // Common file extensions in CLI and software projects
+    const CLI_EXTS: &[&str] = &[
+        ".sh", ".ps1", ".bat", ".cmd", ".json", ".yaml", ".yml",
+        ".toml", ".lock", ".exe", ".dll", ".so", ".tar.gz", ".zip",
+        ".py", ".rs", ".js", ".ts", ".go", ".c", ".cpp", ".h"
+    ];
+    for &ext in CLI_EXTS {
+        if t.ends_with(ext) && t.len() > ext.len() {
+            return true;
+        }
+    }
+
+    // 5. Well-known CLI commands and binaries (lowercased ASCII)
+    const CORE_CLI_COMMANDS: &[&str] = &[
+        // Version control
+        "git", "gh", "svn", "hg",
+        // Containers & Infra
+        "docker", "podman", "kubectl", "helm", "terraform", "aws", "gcloud", "az",
+        // Languages, build tools, package managers
+        "cargo", "rustc", "rustup", "npm", "pnpm", "yarn", "npx", "pip", "python", "python3", "py",
+        "node", "deno", "bun", "go", "make", "cmake", "gradle", "mvn", "dotnet", "gem", "composer",
+        // Common shell utilities
+        "cd", "ls", "dir", "pwd", "mkdir", "rm", "rmdir", "cp", "mv", "cat", "type",
+        "grep", "find", "curl", "wget", "ssh", "scp", "tar", "zip", "unzip",
+        "chmod", "chown", "sudo", "kill", "ps", "top", "echo", "clear", "cls",
+        "exit", "history", "man", "apt", "brew", "choco", "winget", "pwsh", "powershell", "cmd",
+        "bash", "zsh", "sh"
+    ];
+
+    for &cmd in CORE_CLI_COMMANDS {
+        if t.eq_ignore_ascii_case(cmd) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Real-time zero-allocation lexical state tracker for code editors and terminals.
+/// Tracks comment and string literal states without thread-hopping or UIA COM calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LexicalState {
+    Code,
+    LineComment,
+    BlockComment,
+    String(char), // quote character: '"', '\'', or '`'
+}
+
+#[derive(Debug, Clone)]
+pub struct LexicalTracker {
+    state: LexicalState,
+    prev_char: Option<char>,
+    escaped: bool,
+}
+
+impl Default for LexicalTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LexicalTracker {
+    pub const fn new() -> Self {
+        Self {
+            state: LexicalState::Code,
+            prev_char: None,
+            escaped: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = LexicalState::Code;
+        self.prev_char = None;
+        self.escaped = false;
+    }
+
+    #[inline]
+    pub fn state(&self) -> LexicalState {
+        self.state
+    }
+
+    #[inline]
+    pub fn is_prose(&self) -> bool {
+        matches!(self.state, LexicalState::LineComment | LexicalState::BlockComment | LexicalState::String(_))
+    }
+
+    /// Feeds a character into the lexical state machine (<= 35 ns).
+    pub fn observe_char(&mut self, c: char) {
+        let prev = self.prev_char;
+        self.prev_char = Some(c);
+
+        match self.state {
+            LexicalState::Code => {
+                // Newline resets Code state
+                if c == '\n' || c == '\r' {
+                    self.prev_char = None;
+                    return;
+                }
+                // '#' starts line comment (Python, Bash, YAML, Ruby, etc.)
+                if c == '#' {
+                    self.state = LexicalState::LineComment;
+                    return;
+                }
+                // '//' starts line comment
+                if prev == Some('/') && c == '/' {
+                    self.state = LexicalState::LineComment;
+                    return;
+                }
+                // '/*' starts block comment
+                if prev == Some('/') && c == '*' {
+                    self.state = LexicalState::BlockComment;
+                    return;
+                }
+                // '--' starts SQL/Lua line comment
+                if prev == Some('-') && c == '-' {
+                    self.state = LexicalState::LineComment;
+                    return;
+                }
+                // String delimiters: '"' or '`'
+                if c == '"' || c == '`' {
+                    self.state = LexicalState::String(c);
+                    self.escaped = false;
+                    return;
+                }
+                // Single quote: string only if preceded by whitespace, operator, or start of line
+                if c == '\'' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
+                    self.state = LexicalState::String('\'');
+                    self.escaped = false;
+                    return;
+                }
+            }
+            LexicalState::LineComment => {
+                // Newline ends line comment
+                if c == '\n' || c == '\r' {
+                    self.state = LexicalState::Code;
+                    self.prev_char = None;
+                }
+            }
+            LexicalState::BlockComment => {
+                // '*/' ends block comment
+                if prev == Some('*') && c == '/' {
+                    self.state = LexicalState::Code;
+                }
+            }
+            LexicalState::String(q) => {
+                if self.escaped {
+                    self.escaped = false;
+                    return;
+                }
+                if c == '\\' {
+                    self.escaped = true;
+                    return;
+                }
+                // Matching unescaped closing quote
+                if c == q {
+                    self.state = LexicalState::Code;
+                    return;
+                }
+                // Single-line strings terminate on unescaped newline (except template literals '`')
+                if (c == '\n' || c == '\r') && q != '`' {
+                    self.state = LexicalState::Code;
+                    self.prev_char = None;
+                }
+            }
+        }
+    }
+
+    /// Handles backspace by resetting prev_char to avoid spurious transitions.
+    pub fn observe_backspace(&mut self) {
+        self.prev_char = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

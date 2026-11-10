@@ -46,6 +46,13 @@ impl DualHypothesisDecoder {
             return DecodeAction::KeepAsIs;
         }
 
+        // 1.1 Developer & CLI Syntax Shield:
+        // CLI flags (-v, -rf, --version), paths (./build, /etc, ~\), env vars ($PATH, %TEMP%),
+        // operators (|, &&, >), and core CLI commands (git, docker, npm, cargo, etc.)
+        if crate::code::is_cli_syntax_token(token) {
+            return DecodeAction::KeepAsIs;
+        }
+
         // 2. Intra-Thai Orthotactic Healing:
         // Before checking impossible Thai clusters, heal intra-Thai typos (mark inversions,
         // Sara Am variations, chatter mark deduplication, or Kedmanee shift slips).

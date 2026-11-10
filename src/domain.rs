@@ -12,6 +12,7 @@ pub const DOMAIN_GENERAL: u32 = 1 << 0;
 pub const DOMAIN_PROGRAMMING: u32 = 1 << 1;
 pub const DOMAIN_STATISTICS: u32 = 1 << 2;
 pub const DOMAIN_CHAT: u32 = 1 << 3;
+pub const DOMAIN_TERMINAL: u32 = 1 << 4;
 
 /// Contract for domain context providers.
 pub trait DomainContext: Send + Sync {
@@ -147,6 +148,28 @@ fn classify_l1_process(process_name: &str) -> u32 {
         }
     }
 
+    // Terminal and command shell apps
+    const TERMINAL_EXES: &[&str] = &[
+        "windowsterminal.exe",
+        "wt.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "cmd.exe",
+        "wezterm-gui.exe",
+        "alacritty.exe",
+        "mintty.exe",
+        "conhost.exe",
+        "warp.exe",
+        "tabby.exe",
+        "git-bash.exe",
+    ];
+
+    for &exe in TERMINAL_EXES {
+        if stem.eq_ignore_ascii_case(exe) {
+            return DOMAIN_TERMINAL | DOMAIN_PROGRAMMING;
+        }
+    }
+
     // Chat apps
     const CHAT_EXES: &[&str] = &[
         "line.exe",
@@ -193,6 +216,17 @@ fn classify_l2_title(title: &str) -> u32 {
     for &kw in STATS_KEYWORDS {
         if contains_ignore_ascii_case(title, kw) {
             domain |= DOMAIN_STATISTICS;
+            break;
+        }
+    }
+
+    // Check terminal keywords in window title
+    const TERMINAL_KEYWORDS: &[&str] = &[
+        "windows powershell", "command prompt", "terminal", "bash", "zsh", "fish", "pwsh"
+    ];
+    for &kw in TERMINAL_KEYWORDS {
+        if contains_ignore_ascii_case(title, kw) {
+            domain |= DOMAIN_TERMINAL | DOMAIN_PROGRAMMING;
             break;
         }
     }
