@@ -877,6 +877,28 @@ pub fn contextual_reading(
             }
         }
     }
+    // Contrast acronym pair: e.g. `SQL และ หๆส` -> `SQL และ sql`, `OK กับ นา` -> `OK กับ ok`, `USD และ ีหก` -> `USD และ usd`
+    if let Some(older) = older {
+        if matches!(previous, "และ" | "กับ" | "หรือ" | "c]t" | "dy[" | "siือ") {
+            let cur_en = th_to_en(current);
+            if (2..=6).contains(&older.len())
+                && older.chars().all(|c| c.is_ascii_uppercase())
+                && cur_en.eq_ignore_ascii_case(older)
+            {
+                let before = Zeroizing::new(format!("{older} {previous} {current}"));
+                let prev_th = if previous.is_ascii() { en_to_th(previous) } else { previous.to_owned() };
+                let after = Zeroizing::new(format!("{older} {prev_th} {cur_en}"));
+                return Some(ContextEdit { before, after });
+            }
+        }
+    }
+    // Statistical metric: e.g. `ค่า หก ของ...` -> `ค่า sd ของ...` (keys `sd` on Thai Kedmanee spell `หก`)
+    if matches!(previous, "ค่า" | "8jk") && current == "หก" {
+        let before = Zeroizing::new(format!("{previous} {current}"));
+        let prev_th = if previous.is_ascii() { en_to_th(previous) } else { previous.to_owned() };
+        let after = Zeroizing::new(format!("{prev_th} sd"));
+        return Some(ContextEdit { before, after });
+    }
     joined_contextual_span(previous, current, th)
 }
 
@@ -1299,7 +1321,6 @@ pub fn joined_technical_reading(
                     || english::is_measurement_notation(term)
                     || (term.len() >= 3 && is_common_acronym(term))
                     || is_joined_notation(span)
-                    || (start > 0 && end < keys.len() && term == "SD")
                     || (start > 0 && end < keys.len() && term == "SD")
                     || (has_prior_term && end == keys.len() && term == "mean");
                 (exact

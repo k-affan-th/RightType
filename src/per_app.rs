@@ -201,13 +201,25 @@ pub const CHAT_APPS: &[&str] = &[
     "ms-teams.exe",
     "teams.exe",
     "discord.exe",
+    "discordcanary.exe",
+    "discordptb.exe",
     "slack.exe",
     "telegram.exe",
     "whatsapp.exe",
     "messenger.exe",
+    "facebookmessenger.exe",
     "signal.exe",
     "zoom.exe",
     "skype.exe",
+    "wechat.exe",
+    "viber.exe",
+    "mattermost.exe",
+    "rocketchat.exe",
+    "zulip.exe",
+    "element.exe",
+    "dingtalk.exe",
+    "lark.exe",
+    "feishu.exe",
 ];
 
 /// Is `exe` a chat app (built in, or one of `extra`)?
@@ -264,6 +276,36 @@ mod tests {
             parse_list("code.exe\nC:\\\\x.exe = auto\nfoo.exe = fast\nok.exe = auto");
         assert_eq!(skipped, 3);
         assert_eq!(modes.len(), 1);
+    }
+
+    #[test]
+    fn chat_apps_include_major_enterprise_and_messaging_clients() {
+        for app in [
+            "line.exe",
+            "teams.exe",
+            "ms-teams.exe",
+            "discord.exe",
+            "discordcanary.exe",
+            "slack.exe",
+            "telegram.exe",
+            "whatsapp.exe",
+            "messenger.exe",
+            "facebookmessenger.exe",
+            "wechat.exe",
+            "viber.exe",
+            "mattermost.exe",
+            "rocketchat.exe",
+            "zulip.exe",
+            "element.exe",
+            "dingtalk.exe",
+            "lark.exe",
+            "feishu.exe",
+        ] {
+            assert!(is_chat_app(app, &[]), "expected {app} to be recognized as chat app");
+            assert!(is_chat_app(&app.to_uppercase(), &[]), "expected uppercase {app} to be recognized");
+        }
+        assert!(!is_chat_app("notepad.exe", &[]));
+        assert!(!is_chat_app("code.exe", &[]));
     }
 
     #[test]

@@ -1,4 +1,10 @@
-use windows::Win32::Foundation::RECT;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
 
 #[test]
 fn test_modern_palette_contrast() {
