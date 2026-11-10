@@ -117,6 +117,21 @@ fn main() {
     if args.first().map(String::as_str) == Some("--watchdog") {
         instance::run_watchdog(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("--settings") {
+        unsafe {
+            use windows::Win32::UI::HiDpi::{
+                SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+            };
+            if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_err() {
+                let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+            }
+        }
+        native_windows_gui::init().expect("Failed to init Native Windows GUI");
+        settings::open();
+        native_windows_gui::dispatch_thread_events();
+        return;
+    }
     let restarts: Option<u32> = args
         .iter()
         .position(|a| a == "--restarted")

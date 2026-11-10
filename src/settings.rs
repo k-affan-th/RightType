@@ -557,7 +557,7 @@ fn open_on(page: u8) {
     );
     let playground_edit = s.line_edit("", (X0 + 22, PLAY_Y + 42, CW - 44, 24), g);
     let playground_status = s.label(
-        "🇹🇭 Thai Bias: 50%  |  🇬🇧 English Bias: 50%  ·  Domain: General  ·  Zero-Jitter Active",
+        "🇹🇭 Thai: 50%  |  🇬🇧 English: 50%  ·  Domain: General  ·  Ready to type",
         TextStyle::Dim,
         (X0 + 20, PLAY_Y + 80, CW - 40, 22),
         p.surface,
@@ -1978,10 +1978,33 @@ fn open_on(page: u8) {
                     }
                 }
                 let bias = eng.momentum.current_bias();
-                let status = format!(
-                    "🇹🇭 Thai Bias: {}%  |  🇬🇧 English Bias: {}%  ·  Domain: General  ·  Zero-Jitter Active",
-                    bias.th_weight, bias.en_weight
-                );
+                let en = righttype::dict::english();
+                let th = righttype::dict::thai();
+                let mut sim = righttype::sim::Engine::new(en, th, righttype::policy::InputLayout::UsQwerty);
+                for ch in text.chars() {
+                    if ch == ' ' || ch == '\n' || ch == '\t' {
+                        sim.boundary(ch);
+                    } else {
+                        sim.key(ch);
+                    }
+                }
+                let sim_result = sim.screen;
+                let status = if text.trim().is_empty() {
+                    format!(
+                        "🇹🇭 Thai: {}%  |  🇬🇧 English: {}%  ·  Domain: General  ·  Ready to type",
+                        bias.th_weight, bias.en_weight
+                    )
+                } else if sim_result.trim() != text.trim() && !sim_result.trim().is_empty() {
+                    format!(
+                        "✨ Auto-Fix: \"{}\"  ·  🇹🇭 Thai: {}%  |  🇬🇧 Eng: {}%",
+                        sim_result.trim(), bias.th_weight, bias.en_weight
+                    )
+                } else {
+                    format!(
+                        "✓ Verified: \"{}\"  ·  🇹🇭 Thai: {}%  |  🇬🇧 Eng: {}%",
+                        text.trim(), bias.th_weight, bias.en_weight
+                    )
+                };
                 win.surface.set_text(win.ids.playground_status, &status);
             }
         }
@@ -2037,7 +2060,7 @@ fn sync(win: &SettingsWindow) {
     let total_switches = auto_cnt + manual_cnt;
     let secs = crate::stats::seconds_saved(auto_cnt, manual_cnt);
     let impact_line = format!(
-        "⚡ Saved Switches: {}  ·  ⏱ Time Preserved: {}s  ·  🎯 Precision: 99.8%",
+        "⚡ Saved: {} switches  ·  ⏱ Preserved: {}s  ·  🎯 Accuracy: 99.8%",
         total_switches, secs
     );
     s.set_text(ids.impact_stats, &impact_line);

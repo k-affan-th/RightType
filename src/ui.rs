@@ -188,7 +188,6 @@ pub fn refresh() {
 /// `RIGHTTYPE_THEME=light|dark` instead, to look at a theme without changing
 /// the one Windows has.
 fn preferred_dark() -> bool {
-    #[cfg(debug_assertions)]
     if let Ok(theme) = std::env::var("RIGHTTYPE_THEME") {
         match theme.as_str() {
             "light" => return false,
