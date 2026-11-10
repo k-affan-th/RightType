@@ -87,6 +87,13 @@ pub const PAIRS: &[(&str, &str, bool)] = &[
     ("ปรับปรุ่ง", "ปรับปรุง", false),
     ("ผู้บรืหาร", "ผู้บริหาร", false),
     ("กะเพาะ", "กระเพาะ", false),
+    ("ได็", "ได้", false),
+    ("เป้น", "เป็น", false),
+    ("เห้น", "เห็น", false),
+    ("ให็", "ให้", false),
+    ("ต็อง", "ต้อง", false),
+    ("ไม๋", "ไม่", false),
+    ("อย๋าง", "อย่าง", false),
 ];
 
 /// Letters of `text` the dictionary does not account for.

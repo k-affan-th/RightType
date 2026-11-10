@@ -6,6 +6,7 @@ use crate::english;
 use crate::layout::{en_to_th, th_to_en};
 use crate::momentum::LanguageBias;
 use crate::segment;
+use crate::thai_text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeAction {
@@ -45,7 +46,31 @@ impl DualHypothesisDecoder {
             return DecodeAction::KeepAsIs;
         }
 
-        // 2. Hard Orthotactic Invariant:
+        // 2. Intra-Thai Orthotactic Healing:
+        // Before checking impossible Thai clusters, heal intra-Thai typos (mark inversions,
+        // Sara Am variations, chatter mark deduplication, or Kedmanee shift slips).
+        // Only tokens that do not start with a floating mark (which are English slips) are candidates.
+        if !starts_with_floating_mark(token) {
+            let healed = thai_text::heal_orthotactics(token);
+            if healed != token {
+                let replace_len = token.chars().count();
+                if at_boundary {
+                    return DecodeAction::ConvertBoundary {
+                        before: token.to_string(),
+                        after: healed,
+                        target_layout_is_thai: true,
+                    };
+                } else {
+                    return DecodeAction::ImmediateHardCorrection {
+                        replace_len,
+                        insert: healed,
+                        target_layout_is_thai: true,
+                    };
+                }
+            }
+        }
+
+        // 3. Hard Orthotactic Invariant:
         // Impossible Thai clusters immediately trigger ImmediateHardCorrection even when at_boundary == false.
         if is_impossible_thai_cluster(token) {
             let insert = th_to_en(token);
@@ -177,6 +202,19 @@ fn is_diacritic(c: char) -> bool {
 }
 
 #[inline]
+fn starts_with_floating_mark(s: &str) -> bool {
+    if let Some(first) = s.chars().find(|&c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
+        is_tone(first)
+            || is_upper_vowel(first)
+            || is_lower_vowel(first)
+            || is_diacritic(first)
+            || is_following_vowel(first)
+            || is_repetition_or_abbrev(first)
+    } else {
+        false
+    }
+}
+
 fn is_following_vowel(c: char) -> bool {
     matches!(c, '\u{0E30}' | '\u{0E32}' | '\u{0E33}' | '\u{0E45}')
 }

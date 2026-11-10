@@ -3746,6 +3746,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 let action = ENGINE.with(|e| e.borrow_mut().evaluate_token(&run, false));
                 if let righttype::decoder::DecodeAction::ImmediateHardCorrection { replace_len, insert, target_layout_is_thai } = action {
                     inject::apply(replace_len, &insert, None);
+                    STATE.with(|s| {
+                        s.borrow_mut().buf.replace(&insert);
+                    });
                     let target_layout = if target_layout_is_thai {
                         policy::InputLayout::ThaiKedmanee
                     } else {

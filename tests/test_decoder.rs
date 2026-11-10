@@ -137,10 +137,10 @@ fn test_hard_orthotactic_violation_immediate_correction() {
         );
     }
 
-    // 5. Duplicate tone marks or illegal tone positions
+    // 5. Duplicate tone marks are healed to valid Thai rather than switching to English
     let duplicate_tones = [
-        ("กก้้", "ddhh"),
-        ("คน่่", "8ojj"),
+        ("กก้้", "กก้"),
+        ("คน่่", "คน่"),
     ];
     for (token, expected_insert) in duplicate_tones {
         let action = decoder.evaluate(token, false, bias, domain);
@@ -149,9 +149,9 @@ fn test_hard_orthotactic_violation_immediate_correction() {
             DecodeAction::ImmediateHardCorrection {
                 replace_len: token.chars().count(),
                 insert: expected_insert.to_string(),
-                target_layout_is_thai: false,
+                target_layout_is_thai: true,
             },
-            "Duplicate tone '{token}' must trigger ImmediateHardCorrection"
+            "Duplicate tone '{token}' must heal to Thai '{expected_insert}'"
         );
     }
 }

@@ -31,6 +31,33 @@ pub fn normalize(input: &str) -> String {
     text
 }
 
+/// Heals intra-Thai typing mistakes, including mark inversions (tone typed before
+/// vowel above/below), Sara Am tone misplacements, mark chatter deduplication,
+/// and Kedmanee Shift slips on combining keys (Phinthu -> Sara I, standalone Nikhahit -> Mai Han-Akat).
+pub fn heal_orthotactics(input: &str) -> String {
+    let normalized = normalize(input);
+    let mut replaced = false;
+    let healed_chars: String = normalized
+        .chars()
+        .map(|c| match c {
+            '\u{0E3A}' => {
+                replaced = true;
+                '\u{0E34}' // Phinthu (Shift+b) -> Sara I (b)
+            }
+            '\u{0E4D}' => {
+                replaced = true;
+                '\u{0E31}' // Standalone Nikhahit (Shift+y) -> Mai Han-Akat (y)
+            }
+            _ => c,
+        })
+        .collect();
+    if replaced {
+        normalize(&healed_chars)
+    } else {
+        normalized
+    }
+}
+
 fn normalize_pass(input: &str) -> String {
     let chars: Vec<char> = input.chars().map(from_private_use).collect();
     let mut out: Vec<char> = Vec::with_capacity(chars.len());
