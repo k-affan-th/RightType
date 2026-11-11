@@ -463,6 +463,15 @@ pub unsafe fn press_chord(keys: &[u16]) -> bool {
     send(&inputs)
 }
 
+/// Instant buffer reversal: batch delete mistyped characters with backspaces
+/// and atomically re-inject the converted Unicode text without touching clipboard.
+///
+/// # Safety
+/// Calls SendInput.
+pub unsafe fn inject_reversal(backspaces: usize, text: &str) -> bool {
+    apply(backspaces, text, None)
+}
+
 /// Send the key-up of each of `keys` (keys Windows counts as held down).
 ///
 /// # Safety

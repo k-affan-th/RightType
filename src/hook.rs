@@ -695,6 +695,7 @@ unsafe fn cycle_mode() {
                 let mut st = s.borrow_mut();
                 st.suggestion = None;
                 st.bracket_tracker.reset();
+                st.reversal_buffer.clear();
             });
         }
         _ => {
@@ -725,6 +726,7 @@ struct HookState {
     seed: secret::SeedTracker,
     lexical_tracker: righttype::code::LexicalTracker,
     bracket_tracker: righttype::bracket::BracketTracker,
+    reversal_buffer: righttype::reversal::ReversalBuffer,
     /// Foreground window + keyboard layout the buffer belongs to. When either
     /// changes — Alt-Tab, a click into another app, or a Thai/Eng layout switch —
     /// the buffered word no longer matches what's in front of the caret, so we
@@ -781,6 +783,7 @@ impl HookState {
             seed: secret::SeedTracker::new(),
             lexical_tracker: righttype::code::LexicalTracker::new(),
             bracket_tracker: righttype::bracket::BracketTracker::new(),
+            reversal_buffer: righttype::reversal::ReversalBuffer::new(),
             last_hwnd: 0,
             last_hkl: 0,
             last_focus_generation: 0,
@@ -2115,6 +2118,7 @@ fn caret_may_have_moved() {
         st.suggestion = None;
         st.live_hint = None;
         st.bracket_tracker.reset();
+        st.reversal_buffer.clear();
         live
     });
     // A live reading still on screen is never judged at a word's end now.
@@ -3378,6 +3382,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             st.buf.clear();
             st.mark = TokenMark::Plain;
             st.recent.clear();
+            st.reversal_buffer.clear();
         });
     }
 
@@ -3409,6 +3414,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     st.buf.clear();
                     st.owned = None;
                     st.mark = TokenMark::Plain;
+                    st.reversal_buffer.clear();
                 });
             }
             let action = CAPS.with(|c| c.borrow_mut().caps_down(Instant::now(), caps_repeat));
@@ -3437,6 +3443,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             let mut st = s.borrow_mut();
             st.suggestion = None;
             st.bracket_tracker.reset();
+            st.reversal_buffer.clear();
         });
         ghost_forget();
         return false;
@@ -3452,6 +3459,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             st.live_hint = None;
             st.recent.clear();
             st.bracket_tracker.reset();
+            st.reversal_buffer.clear();
         });
         ghost_forget();
         return false;
@@ -3525,6 +3533,18 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 KeyGuard::Off => {}
             }
         }
+    }
+
+    // Zero-Latency Instant Buffer Reversal: Ctrl+Alt+Backspace [RPI: 92.0]
+    if vk == VK_BACK.0
+        && is_down(VK_CONTROL)
+        && is_down(VK_MENU)
+        && !is_down(VK_SHIFT)
+    {
+        if !repeat {
+            execute_instant_buffer_reversal();
+        }
+        return true;
     }
 
     // Ctrl+Backspace after Thai: one Thai word, not the whole run (Thai has
@@ -3635,6 +3655,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 st.buf.clear();
                 st.owned = None;
                 st.mark = TokenMark::Plain;
+                st.reversal_buffer.clear();
             });
             return false;
         }
@@ -3737,7 +3758,11 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // A caret move by key, with a live reading still shown: judged now, while
     // the typed keys are still known (the buffer is reset just below).
     if key == Key::Reset {
-        STATE.with(|s| s.borrow_mut().bracket_tracker.reset());
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.bracket_tracker.reset();
+            st.reversal_buffer.clear();
+        });
         keyboard_caret_move();
     }
     if let Some(cause) = watch_rewrite(key) {
@@ -3777,6 +3802,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     let mut st = s.borrow_mut();
                     st.buf.clear();
                     st.mark = TokenMark::Plain;
+                    st.reversal_buffer.pop();
                 });
                 inject::inject_symmetric_backspace();
                 return true;
@@ -3793,6 +3819,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                         st.buf.clear();
                         st.mark = TokenMark::Plain;
                         st.lexical_tracker.observe_char(c);
+                        let layout = current_layout_id()
+                            .map(righttype::reversal::Layout::from)
+                            .unwrap_or(righttype::reversal::Layout::English);
+                        st.reversal_buffer.push(c, layout);
                     });
                     inject::inject_closing_pair(close);
                     return false; // Physical opening key passes through to app
@@ -3819,14 +3849,37 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         let poisoned = st.buf.is_poisoned();
         let completed = st.buf.observe(key);
         match key {
-            Key::Char(c) => st.lexical_tracker.observe_char(c),
-            Key::Backspace => st.lexical_tracker.observe_backspace(),
+            Key::Char(c) => {
+                st.lexical_tracker.observe_char(c);
+                let layout = current_layout_id()
+                    .map(righttype::reversal::Layout::from)
+                    .unwrap_or(righttype::reversal::Layout::English);
+                st.reversal_buffer.push(c, layout);
+            }
+            Key::Backspace => {
+                st.lexical_tracker.observe_backspace();
+                st.reversal_buffer.pop();
+            }
             Key::Boundary => {
                 if vk == VK_RETURN.0 {
                     st.lexical_tracker.observe_char('\n');
+                    st.reversal_buffer.clear();
+                } else if vk == VK_SPACE.0 {
+                    let layout = current_layout_id()
+                        .map(righttype::reversal::Layout::from)
+                        .unwrap_or(righttype::reversal::Layout::English);
+                    st.reversal_buffer.push(' ', layout);
+                } else if vk == VK_TAB.0 {
+                    let layout = current_layout_id()
+                        .map(righttype::reversal::Layout::from)
+                        .unwrap_or(righttype::reversal::Layout::English);
+                    st.reversal_buffer.push('\t', layout);
                 }
             }
-            Key::Reset => st.lexical_tracker.reset(),
+            Key::Reset => {
+                st.lexical_tracker.reset();
+                st.reversal_buffer.clear();
+            }
         }
         if completed.is_none() && key == Key::Boundary {
             if vk == VK_SPACE.0 && !poisoned {
@@ -5322,6 +5375,29 @@ unsafe fn convert_last_word() {
     converted.zeroize();
 }
 
+/// Zero-Latency Instant Buffer Reversal: batch delete mistyped run with
+/// backspaces and atomically re-inject the converted Unicode text across layouts.
+unsafe fn execute_instant_buffer_reversal() {
+    let action = STATE.with(|s| s.borrow().reversal_buffer.plan_reversal());
+    if let Some(action) = action {
+        let text = action.text_to_inject;
+        let bs = action.backspaces_to_send;
+        if bs > 0 || !text.is_empty() {
+            crate::inject::inject_reversal(bs, &text);
+            activate_layout(layout_of(&text));
+            crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ToastFlippedOne));
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.reversal_buffer.clear();
+                st.buf.clear();
+                st.mark = TokenMark::Plain;
+                st.owned = None;
+                st.undo = None;
+            });
+        }
+    }
+}
+
 /// Put the raw keystrokes back and stop owning the run. Returns `true` if we
 /// were owning anything (and therefore handled the key).
 unsafe fn withdraw_owned_run() -> bool {
@@ -5891,6 +5967,7 @@ unsafe fn sync_context() {
             st.suggestion = None;
             st.live_hint = None;
             st.bracket_tracker.reset();
+            st.reversal_buffer.clear();
             ghost_tail_forget();
             st.last_hwnd = hwnd_i;
             st.last_hkl = hkl_i;
@@ -6239,5 +6316,20 @@ mod tests {
         });
 
         super::set_auto_bracket(false);
+    }
+
+    #[test]
+    fn reversal_buffer_state_wiring() {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.reversal_buffer.clear();
+            assert_eq!(st.reversal_buffer.len(), 0);
+            st.reversal_buffer.push('a', righttype::reversal::Layout::English);
+            assert_eq!(st.reversal_buffer.len(), 1);
+            let plan = st.reversal_buffer.plan_reversal().unwrap();
+            assert_eq!(plan.backspaces_to_send, 1);
+            st.reversal_buffer.clear();
+            assert_eq!(st.reversal_buffer.len(), 0);
+        });
     }
 }
