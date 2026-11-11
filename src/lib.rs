@@ -30,11 +30,13 @@
 //! - [`spelling`] — common Thai misspellings, put right (opt-in).
 //! - [`snippets`] — a short trigger becomes a longer text, on either keyboard.
 //! - [`sim`] — the hook's Auto pipeline replayed on a string, for benchmarks and tests.
+//! - [`audio`] — psychoacoustic micro-click tactile audio feedback.
 
 pub mod abbrev;
 pub mod accents;
 pub mod app_quality;
 pub mod atcaret;
+pub mod audio;
 pub mod breaks;
 pub mod bracket;
 pub mod buffer;

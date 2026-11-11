@@ -56,25 +56,25 @@
   pub fn shutdown();
   ```
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 Create `tests/test_audio.rs` verifying waveform bounds (16-bit 48kHz mono PCM), sound bank generation, and non-blocking playback dispatch without panic.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 Run: `cargo test --test test_audio`
 Expected: FAIL with "unresolved import `righttype::audio`"
 
-- [ ] **Step 3: Implement `src/audio.rs`**
+- [x] **Step 3: Implement `src/audio.rs`**
 Implement static synthesis for 3 tactile micro-transients:
 - `Correction`: 4.2ms exponential decay pulse at 2.8kHz with subtle white noise onset.
 - `LanguageSwitch`: 3.5ms low-frequency resonant thud at 850Hz.
 - `SecretQuarantine`: Muted 2.0ms high-pitch tick at 4.2kHz.
 Implement WASAPI / waveOut worker loop with an atomic ring buffer.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 Run: `cargo test --test test_audio`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 ```bash
 git add src/audio.rs src/lib.rs tests/test_audio.rs
 git commit -m "feat(audio): implement psychoacoustic micro-click WASAPI engine"
