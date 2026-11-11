@@ -49,7 +49,9 @@ impl DualHypothesisDecoder {
         // 1.1 Developer & CLI Syntax Shield:
         // CLI flags (-v, -rf, --version), paths (./build, /etc, ~\), env vars ($PATH, %TEMP%),
         // operators (|, &&, >), and core CLI commands (git, docker, npm, cargo, etc.)
-        if crate::code::is_cli_syntax_token(token) {
+        // 1.1b Markdown & Knowledge Base Prose Syntax Shield:
+        // Headers (#), task lists (- [ ]), blockquotes (>), links, and frontmatter (---)
+        if crate::code::is_cli_syntax_token(token) || crate::code::is_markdown_syntax_token(token) {
             return DecodeAction::KeepAsIs;
         }
 

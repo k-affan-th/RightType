@@ -146,6 +146,22 @@ pub fn line_is_prose(before: &str) -> bool {
     if trimmed.starts_with("* ") || trimmed == "*" {
         return true;
     }
+    // Markdown headers, blockquotes, bullet lists, and task items
+    if trimmed.starts_with("# ")
+        || trimmed.starts_with("## ")
+        || trimmed.starts_with("### ")
+        || trimmed.starts_with("#### ")
+        || trimmed.starts_with("##### ")
+        || trimmed.starts_with("###### ")
+        || trimmed.starts_with("> ")
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("+ ")
+        || trimmed.starts_with("- [ ] ")
+        || trimmed.starts_with("- [x] ")
+        || trimmed.starts_with("- [X] ")
+    {
+        return true;
+    }
     let chars: Vec<char> = line.chars().collect();
     let mut quote: Option<char> = None;
     let mut block = false;
@@ -325,14 +341,81 @@ pub fn is_cli_syntax_token(token: &str) -> bool {
     false
 }
 
-/// Real-time zero-allocation lexical state tracker for code editors and terminals.
-/// Tracks comment and string literal states without thread-hopping or UIA COM calls.
+/// Returns true if `token` is Markdown syntax: header, task list / bullet item,
+/// blockquote, link syntax / URL, horizontal rule, or YAML frontmatter.
+#[inline]
+pub fn is_markdown_syntax_token(token: &str) -> bool {
+    let t = token.trim();
+    if t.is_empty() {
+        return false;
+    }
+
+    // 1. Headers: #, ##, ###, ####, #####, ######
+    if t.starts_with('#') && t.chars().all(|c| c == '#') && t.len() <= 6 {
+        return true;
+    }
+
+    // 2. Task lists and checkboxes:
+    // "- [ ]", "- [x]", "- [X]", "-[ ]", "-[x]", "-[X]", "[ ]", "[x]", "[X]"
+    if matches!(
+        t,
+        "- [ ]" | "- [x]" | "- [X]" | "-[ ]" | "-[x]" | "-[X]" | "[ ]" | "[x]" | "[X]"
+    ) {
+        return true;
+    }
+
+    // 3. Bullet list markers:
+    // "-", "*", "+"
+    if matches!(t, "-" | "*" | "+") {
+        return true;
+    }
+
+    // 4. Blockquotes:
+    // ">", ">>", ">>>"
+    if t.starts_with('>') && t.chars().all(|c| c == '>') {
+        return true;
+    }
+
+    // 5. Horizontal rules & YAML frontmatter:
+    // "---", "***", "___"
+    if matches!(t, "---" | "***" | "___") {
+        return true;
+    }
+
+    // 6. Markdown link delimiters and syntax wrappers:
+    // "[", "]", "(", ")", "[]", "()", "![]"
+    if matches!(t, "[" | "]" | "(" | ")" | "[]" | "()" | "![]") {
+        return true;
+    }
+
+    // 7. URLs in markdown links: e.g. "https://...", "http://...", "ftp://..."
+    if t.starts_with("https://") || t.starts_with("http://") || t.starts_with("ftp://") {
+        return true;
+    }
+
+    // 8. Markdown link pattern: e.g. "[text](url)"
+    if t.starts_with('[') && t.contains("](") && t.ends_with(')') {
+        return true;
+    }
+
+    false
+}
+
+/// Real-time zero-allocation lexical state tracker for code editors, terminals,
+/// and Markdown / knowledge base editors (Notion, Obsidian, Slack, GitHub).
+/// Tracks comment, string, header, task list, quote, and link states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LexicalState {
     Code,
     LineComment,
     BlockComment,
     String(char), // quote character: '"', '\'', or '`'
+    MarkdownHeader,
+    MarkdownTask,
+    MarkdownBlockquote,
+    MarkdownLinkText,
+    MarkdownLinkUrl,
+    Frontmatter,
 }
 
 #[derive(Debug, Clone)]
@@ -340,6 +423,12 @@ pub struct LexicalTracker {
     state: LexicalState,
     prev_char: Option<char>,
     escaped: bool,
+    /// Stack-allocated prefix buffer for line-start Markdown syntax (0 heap allocations).
+    line_buf: [char; 8],
+    line_buf_len: u8,
+    is_line_start: bool,
+    in_frontmatter: bool,
+    parent_state: Option<LexicalState>,
 }
 
 impl Default for LexicalTracker {
@@ -354,6 +443,11 @@ impl LexicalTracker {
             state: LexicalState::Code,
             prev_char: None,
             escaped: false,
+            line_buf: ['\0'; 8],
+            line_buf_len: 0,
+            is_line_start: true,
+            in_frontmatter: false,
+            parent_state: None,
         }
     }
 
@@ -361,6 +455,11 @@ impl LexicalTracker {
         self.state = LexicalState::Code;
         self.prev_char = None;
         self.escaped = false;
+        self.line_buf = ['\0'; 8];
+        self.line_buf_len = 0;
+        self.is_line_start = true;
+        self.in_frontmatter = false;
+        self.parent_state = None;
     }
 
     #[inline]
@@ -370,7 +469,16 @@ impl LexicalTracker {
 
     #[inline]
     pub fn is_prose(&self) -> bool {
-        matches!(self.state, LexicalState::LineComment | LexicalState::BlockComment | LexicalState::String(_))
+        matches!(
+            self.state,
+            LexicalState::LineComment
+                | LexicalState::BlockComment
+                | LexicalState::String(_)
+                | LexicalState::MarkdownHeader
+                | LexicalState::MarkdownTask
+                | LexicalState::MarkdownBlockquote
+                | LexicalState::MarkdownLinkText
+        )
     }
 
     /// Feeds a character into the lexical state machine (<= 35 ns).
@@ -378,85 +486,306 @@ impl LexicalTracker {
         let prev = self.prev_char;
         self.prev_char = Some(c);
 
-        match self.state {
-            LexicalState::Code => {
-                // Newline resets Code state
-                if c == '\n' || c == '\r' {
-                    self.prev_char = None;
+        // 1. Newline resets line-based lexical state and restores line-start
+        if c == '\n' || c == '\r' {
+            self.prev_char = None;
+            self.line_buf_len = 0;
+            self.is_line_start = true;
+            match self.state {
+                LexicalState::LineComment
+                | LexicalState::MarkdownHeader
+                | LexicalState::MarkdownTask
+                | LexicalState::MarkdownBlockquote
+                | LexicalState::MarkdownLinkText
+                | LexicalState::MarkdownLinkUrl
+                | LexicalState::Code => {
+                    self.state = if self.in_frontmatter {
+                        LexicalState::Frontmatter
+                    } else {
+                        LexicalState::Code
+                    };
+                }
+                LexicalState::String(q) if q != '`' => {
+                    self.state = if self.in_frontmatter {
+                        LexicalState::Frontmatter
+                    } else {
+                        LexicalState::Code
+                    };
+                }
+                LexicalState::Frontmatter => {
+                    // Stays in frontmatter across lines
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // 2. Active Frontmatter processing
+        if self.state == LexicalState::Frontmatter {
+            if self.is_line_start {
+                if c == '-' && (self.line_buf_len as usize) < self.line_buf.len() {
+                    self.line_buf[self.line_buf_len as usize] = '-';
+                    self.line_buf_len += 1;
+                    if self.line_buf_len == 3
+                        && self.line_buf[0] == '-'
+                        && self.line_buf[1] == '-'
+                        && self.line_buf[2] == '-'
+                    {
+                        self.in_frontmatter = false;
+                        self.state = LexicalState::Code;
+                        self.is_line_start = false;
+                    }
                     return;
                 }
-                // '#' starts line comment (Python, Bash, YAML, Ruby, etc.)
-                if c == '#' {
+                self.is_line_start = false;
+            }
+            return;
+        }
+
+        // 3. Active Markdown link processing
+        if self.state == LexicalState::MarkdownLinkText {
+            if c == ']' {
+                self.state = LexicalState::Code;
+            }
+            return;
+        }
+        if self.state == LexicalState::MarkdownLinkUrl {
+            if c == ')' {
+                self.state = self.parent_state.take().unwrap_or(LexicalState::Code);
+            }
+            return;
+        }
+        if prev == Some(']') && c == '(' {
+            self.state = LexicalState::MarkdownLinkUrl;
+            return;
+        }
+
+        // 4. LineComment processing (including Markdown headers before space, and frontmatter detection)
+        if self.state == LexicalState::LineComment {
+            if c == '#' && self.is_line_start && (self.line_buf_len as usize) < 6 {
+                self.line_buf[self.line_buf_len as usize] = '#';
+                self.line_buf_len += 1;
+                return;
+            }
+            if c == ' '
+                && self.is_line_start
+                && self.line_buf_len > 0
+                && self.line_buf[..self.line_buf_len as usize].iter().all(|&ch| ch == '#')
+            {
+                self.state = LexicalState::MarkdownHeader;
+                self.is_line_start = false;
+                return;
+            }
+            if c == '-'
+                && self.is_line_start
+                && self.line_buf_len == 2
+                && self.line_buf[0] == '-'
+                && self.line_buf[1] == '-'
+            {
+                self.line_buf[2] = '-';
+                self.line_buf_len = 3;
+                self.state = LexicalState::Frontmatter;
+                self.in_frontmatter = true;
+                self.is_line_start = false;
+                return;
+            }
+            self.is_line_start = false;
+            return;
+        }
+
+        // 5. BlockComment processing
+        if self.state == LexicalState::BlockComment {
+            if prev == Some('*') && c == '/' {
+                self.state = LexicalState::Code;
+            }
+            return;
+        }
+
+        // 6. String literal processing
+        if let LexicalState::String(q) = self.state {
+            if self.escaped {
+                self.escaped = false;
+                return;
+            }
+            if c == '\\' {
+                self.escaped = true;
+                return;
+            }
+            if c == q {
+                self.state = LexicalState::Code;
+            }
+            return;
+        }
+
+        // 7. MarkdownTask processing (task lists and bullet lists)
+        if self.state == LexicalState::MarkdownTask {
+            if self.is_line_start {
+                if self.line_buf_len == 2 && c == '[' {
+                    self.line_buf[2] = '[';
+                    self.line_buf_len = 3;
+                    return;
+                }
+                if self.line_buf_len == 3 && (c == ' ' || c == 'x' || c == 'X') {
+                    self.line_buf[3] = c;
+                    self.line_buf_len = 4;
+                    return;
+                }
+                if self.line_buf_len == 4 && c == ']' {
+                    self.line_buf[4] = ']';
+                    self.line_buf_len = 5;
+                    return;
+                }
+                if self.line_buf_len == 5 && c == ' ' {
+                    self.line_buf[5] = ' ';
+                    self.line_buf_len = 6;
+                    self.is_line_start = false;
+                    return;
+                }
+                self.is_line_start = false;
+            }
+            if c == '[' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
+                self.parent_state = Some(self.state);
+                self.state = LexicalState::MarkdownLinkText;
+                return;
+            }
+            return;
+        }
+
+        // 8. MarkdownBlockquote and MarkdownHeader processing
+        if self.state == LexicalState::MarkdownBlockquote || self.state == LexicalState::MarkdownHeader {
+            if c == '[' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
+                self.parent_state = Some(self.state);
+                self.state = LexicalState::MarkdownLinkText;
+                return;
+            }
+            return;
+        }
+
+        // 9. LexicalState::Code processing
+        // Link text starting in code mode (must not be preceded by alphanumeric e.g. arr[i])
+        if c == '[' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
+            self.parent_state = Some(self.state);
+            self.state = LexicalState::MarkdownLinkText;
+            return;
+        }
+
+        // Line-start syntax triggers
+        if self.is_line_start {
+            // Indentation
+            if (c == ' ' || c == '\t') && self.line_buf_len == 0 {
+                return;
+            }
+
+            // '#' starts LineComment (which may become MarkdownHeader on ' ')
+            if c == '#' {
+                self.line_buf[0] = '#';
+                self.line_buf_len = 1;
+                self.state = LexicalState::LineComment;
+                return;
+            }
+
+            // '>' starts blockquote buffer
+            if c == '>' {
+                if (self.line_buf_len as usize) < self.line_buf.len() {
+                    self.line_buf[self.line_buf_len as usize] = '>';
+                    self.line_buf_len += 1;
+                }
+                return;
+            }
+            if c == ' '
+                && self.line_buf_len > 0
+                && self.line_buf[..self.line_buf_len as usize].iter().all(|&ch| ch == '>')
+            {
+                self.state = LexicalState::MarkdownBlockquote;
+                self.is_line_start = false;
+                return;
+            }
+
+            // '-' at line start (could be bullet, task, SQL comment, or frontmatter)
+            if c == '-' {
+                if self.line_buf_len == 0 {
+                    self.line_buf[0] = '-';
+                    self.line_buf_len = 1;
+                    return;
+                }
+                if self.line_buf_len == 1 && self.line_buf[0] == '-' {
+                    self.line_buf[1] = '-';
+                    self.line_buf_len = 2;
                     self.state = LexicalState::LineComment;
                     return;
                 }
-                // '//' starts line comment
-                if prev == Some('/') && c == '/' {
-                    self.state = LexicalState::LineComment;
-                    return;
-                }
-                // '/*' starts block comment
-                if prev == Some('/') && c == '*' {
-                    self.state = LexicalState::BlockComment;
-                    return;
-                }
-                // '--' starts SQL/Lua line comment
-                if prev == Some('-') && c == '-' {
-                    self.state = LexicalState::LineComment;
-                    return;
-                }
-                // String delimiters: '"' or '`'
-                if c == '"' || c == '`' {
-                    self.state = LexicalState::String(c);
-                    self.escaped = false;
-                    return;
-                }
-                // Single quote: string only if preceded by whitespace, operator, or start of line
-                if c == '\'' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
-                    self.state = LexicalState::String('\'');
-                    self.escaped = false;
-                    return;
-                }
             }
-            LexicalState::LineComment => {
-                // Newline ends line comment
-                if c == '\n' || c == '\r' {
-                    self.state = LexicalState::Code;
-                    self.prev_char = None;
-                }
+            if c == ' ' && self.line_buf_len == 1 && self.line_buf[0] == '-' {
+                self.line_buf[1] = ' ';
+                self.line_buf_len = 2;
+                self.state = LexicalState::MarkdownTask;
+                return;
             }
-            LexicalState::BlockComment => {
-                // '*/' ends block comment
-                if prev == Some('*') && c == '/' {
-                    self.state = LexicalState::Code;
-                }
+
+            // '*' or '+' bullet item
+            if (c == '*' || c == '+') && self.line_buf_len == 0 {
+                self.line_buf[0] = c;
+                self.line_buf_len = 1;
+                return;
             }
-            LexicalState::String(q) => {
-                if self.escaped {
-                    self.escaped = false;
-                    return;
-                }
-                if c == '\\' {
-                    self.escaped = true;
-                    return;
-                }
-                // Matching unescaped closing quote
-                if c == q {
-                    self.state = LexicalState::Code;
-                    return;
-                }
-                // Single-line strings terminate on unescaped newline (except template literals '`')
-                if (c == '\n' || c == '\r') && q != '`' {
-                    self.state = LexicalState::Code;
-                    self.prev_char = None;
-                }
+            if c == ' ' && self.line_buf_len == 1 && (self.line_buf[0] == '*' || self.line_buf[0] == '+') {
+                self.state = LexicalState::MarkdownTask;
+                self.is_line_start = false;
+                return;
             }
+
+            self.is_line_start = false;
+        }
+
+        // C/Rust line comments: '//'
+        if prev == Some('/') && c == '/' {
+            self.state = LexicalState::LineComment;
+            return;
+        }
+        // C/Rust block comments: '/*'
+        if prev == Some('/') && c == '*' {
+            self.state = LexicalState::BlockComment;
+            return;
+        }
+        // SQL/Lua line comments: '--' (mid-line)
+        if prev == Some('-') && c == '-' {
+            self.state = LexicalState::LineComment;
+            return;
+        }
+        // Python/Bash/YAML line comments: '#' (mid-line)
+        if c == '#' {
+            self.state = LexicalState::LineComment;
+            return;
+        }
+        // String delimiters: '"' or '`'
+        if c == '"' || c == '`' {
+            self.state = LexicalState::String(c);
+            self.escaped = false;
+            return;
+        }
+        // Single quote: string only if preceded by whitespace, operator, or start of line
+        if c == '\'' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
+            self.state = LexicalState::String('\'');
+            self.escaped = false;
         }
     }
 
     /// Handles backspace by resetting prev_char to avoid spurious transitions.
     pub fn observe_backspace(&mut self) {
         self.prev_char = None;
+        if self.line_buf_len > 0 {
+            self.line_buf_len -= 1;
+            if self.line_buf_len == 0 && matches!(
+                self.state,
+                LexicalState::MarkdownHeader
+                    | LexicalState::MarkdownTask
+                    | LexicalState::MarkdownBlockquote
+                    | LexicalState::LineComment
+            ) {
+                self.state = LexicalState::Code;
+                self.is_line_start = true;
+            }
+        }
     }
 }
 
