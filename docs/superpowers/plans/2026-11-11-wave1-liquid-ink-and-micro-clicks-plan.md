@@ -148,25 +148,25 @@ git commit -m "feat(render): scaffold DirectComposition Caret overlay for Liquid
   ) -> windows::core::Result<()>;
   ```
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 Add unit tests verifying cubic Bezier ease-out interpolation curve values:
 $t=0.0 \to \text{opacity}=0.0$, $t=0.5 \to \text{opacity}=0.8$, $t=1.0 \to \text{opacity}=1.0$; and verifying that glyph bounds correctly clip within monitor geometry.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 Run: `cargo test --test test_liquid_ink`
 Expected: FAIL with missing `render_morph_frame` or curve assertion failure.
 
-- [ ] **Step 3: Implement DirectWrite text layout & 65ms cross-fade animation**
+- [x] **Step 3: Implement DirectWrite text layout & 65ms cross-fade animation**
 Implement dual-visual rendering:
 - Old glyphs fade out with slight 2px vertical drift.
 - New glyphs slide in with smooth cubic ease.
 - Auto-completes in 65ms, flushing with `DwmFlush`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 Run: `cargo test --test test_liquid_ink`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 ```bash
 git add src/liquid_ink.rs tests/test_liquid_ink.rs
 git commit -m "feat(render): implement DirectWrite 65ms cross-fade glyph morphing"
