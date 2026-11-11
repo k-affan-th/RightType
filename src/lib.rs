@@ -31,6 +31,7 @@
 //! - [`snippets`] — a short trigger becomes a longer text, on either keyboard.
 //! - [`sim`] — the hook's Auto pipeline replayed on a string, for benchmarks and tests.
 //! - [`audio`] — psychoacoustic micro-click tactile audio feedback.
+//! - [`liquid_ink`] — fluid DirectComposition caret overlay masking backspace flicker.
 
 pub mod abbrev;
 pub mod accents;
@@ -62,6 +63,7 @@ pub mod keycast;
 pub mod latex;
 pub mod layout;
 pub mod ledger;
+pub mod liquid_ink;
 pub mod macros;
 pub mod mathsimple;
 pub mod motion;

@@ -107,21 +107,21 @@ git commit -m "feat(audio): implement psychoacoustic micro-click WASAPI engine"
   }
   ```
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 Create `tests/test_liquid_ink.rs` testing window creation flags (`WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT`), screen bounds clamping, and morph cancellation on caret jump.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 Run: `cargo test --test test_liquid_ink`
 Expected: FAIL with "unresolved import `righttype::liquid_ink`"
 
-- [ ] **Step 3: Implement DirectComposition scaffold in `src/liquid_ink.rs`**
+- [x] **Step 3: Implement DirectComposition scaffold in `src/liquid_ink.rs`**
 Implement hidden top-level layered window with DirectComposition device and visual root. Implement `trigger_morph` and `cancel` state management.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 Run: `cargo test --test test_liquid_ink`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 ```bash
 git add src/liquid_ink.rs src/lib.rs tests/test_liquid_ink.rs
 git commit -m "feat(render): scaffold DirectComposition Caret overlay for Liquid-Ink"
