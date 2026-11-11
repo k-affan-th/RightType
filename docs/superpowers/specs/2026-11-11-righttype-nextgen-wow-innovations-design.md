@@ -205,3 +205,59 @@ $$P(\text{slip}(k_{\text{target}} \mid k_{\text{pressed}})) = \frac{1}{2\pi \sig
 2. **Zero Dynamic Allocation in Hot Paths**: Audio triggering, visual notification dispatch, and bracket tracking must use pre-allocated buffers or stack arrays.
 3. **Strict Opt-In UI Guard**: Every sensory or visual innovation (Liquid-Ink, Psychoacoustic Click, Copilot) must have an explicit toggle in Fluent Settings (`src/settings.rs`) with bilingual labels (`src/i18n.rs`).
 4. **Safety & Zero-Trace**: All user-typed text processed for diffs or phonetic healing must pass through `src/safety.rs` Shannon entropy filter ($\ge 3.8$ bits/char) to quarantine passwords and keys.
+
+---
+
+## 9. RPI Remediation & Legacy Architecture Overhaul Plan
+
+A quantitative RPI audit is only half the engineering equation; this section codifies concrete architectural remediations for pre-existing modules that carry UX debt or lag behind our North Star.
+
+### 9.1. Module Remediation Blueprints
+
+#### 1. `predict.rs` — Preemptive Window-Focus Prediction (RPI 3.240 $\to$ Target 4.350 / 87.0%)
+- **Debt / Bottleneck**: Preemptively swapping OS input layout on window focus changes induces severe cognitive friction when the user intended to type in the opposite language.
+- **Engineering Remediation**:
+  1. *Deprecate Active Switching*: Eliminate forced `SetForegroundWindow` / `ActivateKeyboardLayout` calls upon focus change.
+  2. *Passive Ambient Caret Cue*: Render a 1px subtle accent badge or micro-chip near the caret (`TH` / `EN`) via the DirectComposition overlay scaffold in Wave 1.
+  3. *Bayesian Prior Weighting*: Feed application focus history solely as a prior probability weight ($P_{\text{prior}}$) into the first two keystrokes of a word rather than forcing an upfront layout change.
+
+#### 2. `learn.rs` — Local Auto-Learning Engine (RPI 3.700 $\to$ Target 4.600 / 92.0%)
+- **Debt / Bottleneck**: Learning words based strictly on frequency risks memorizing repetitive mistypes or sensitive strings (tokens, personal IDs).
+- **Engineering Remediation**:
+  1. *Entropy Quarantine Gate*: Directly wire `safety.rs` Shannon entropy filter ($\ge 3.8$ bits/char) into `learn::observe()`. High-entropy strings are immediately discarded.
+  2. *Phonotactic Feasibility Filter*: Validate candidate Thai words against `thai_text.rs` orthographic grammar; ungrammatical consonant clusters are rejected.
+  3. *Visual Inspection UI*: Expose a "Learned Words" ledger in Fluent Settings (`settings.rs`) allowing users to review and purge learned vocabulary with one click.
+
+#### 3. `palette.rs` — Quick Action Palette (RPI 3.915 $\to$ Target 4.550 / 91.0%)
+- **Debt / Bottleneck**: Heavy Win32 modal overlay window (64KB file) diverts user focus and contradicts the "invisible background ghost" ethos.
+- **Engineering Remediation**:
+  1. *Ambient Mini-HUD*: Refactor heavy modal window into a compact Direct2D capsule anchored directly below the active word.
+  2. *Inline Contextual Suggestions*: For numerical inputs (e.g. `1500`), present a transient non-intrusive chip `[๑,๕๐๐] [หนึ่งพันห้าร้อยบาทถ้วน]` where `Tab` or `1`/`2` commits instantly.
+
+#### 4. `atcaret.rs` / `focus.rs` — Caret Coordinate Resolution & UIA (RPI 3.945 $\to$ Target 4.650 / 93.0%)
+- **Debt / Bottleneck**: Synchronous COM UI Automation calls stall on sluggish apps (50–300ms in Electron/Chromium) and sometimes return stale $(0, 0)$ coordinates.
+- **Engineering Remediation (Wave 1 Prerequisite)**:
+  1. *Lock-Free Asynchronous Caret Cache*: Background worker listens to `EVENT_OBJECT_LOCATIONCHANGE` and writes atomic bit-packed `(x: i32, y: i32)` into an `AtomicU64`, enabling render threads to query caret position in $0\,\mu\text{s}$.
+  2. *Fast Win32 Hierarchy*: Query `GetGUIThreadInfo` and `EM_POSFROMCHAR` first; fall back to COM UIA with a strict $15\,\text{ms}$ timeout.
+
+#### 5. `repair.rs` / `clipboard.rs` — Selection & Field Repair (RPI 4.245 $\to$ Target 4.850 / 97.0%)
+- **Debt / Bottleneck**: Fallback selection conversion simulates `Ctrl+C` $\to$ rewrite $\to$ `Ctrl+V`, inducing visual flicker and risk of clipboard contention.
+- **Engineering Remediation (Wave 3 Universal Text Time-Machine)**:
+  1. *DirectComposition Diff Highlighting*: Project in-place red/green diff underlines directly on screen before replacement.
+  2. *ReversalBuffer Synthetic Injection*: Discard clipboard round-trips; inject replacements token-by-token through zero-allocation input chords.
+
+#### 6. `code.rs` / `domain.rs` — Developer & Terminal Shield (RPI 4.750 $\to$ Target 4.900 / 98.0%)
+- **Debt / Bottleneck**: Process-level and markdown fence heuristics do not differentiate between code tokens and Thai comments within source files.
+- **Engineering Remediation**:
+  1. *Line-Level Lexical Comment Tracking*: Distinguish comments (`//`, `#`, `/*`, `--`) from code tokens, enabling full Thai typo healing inside comments while shielding identifiers.
+
+### 9.2. Remediation Scorecard Summary
+
+| Module / Subsystem | Current RPI | Target RPI | Delta | Delivery Wave |
+| :--- | :---: | :---: | :---: | :---: |
+| **`predict.rs`** (Layout Prediction) | 3.240 (64.8%) | **4.350 (87.0%)** | +22.2% | **Wave 1** (Ambient Cue) |
+| **`learn.rs`** (Auto-Learning Engine) | 3.700 (74.0%) | **4.600 (92.0%)** | +18.0% | **Wave 2** (Phonotactic Gate) |
+| **`palette.rs`** (Action Palette) | 3.915 (78.3%) | **4.550 (91.0%)** | +12.7% | **Wave 3** (Capsule Mini-HUD) |
+| **`atcaret.rs` / `focus.rs`** (Caret Engine) | 3.945 (78.9%) | **4.650 (93.0%)** | +14.1% | **Wave 1** (Lock-Free Caret Cache) |
+| **`repair.rs` / `clipboard.rs`** (Selection) | 4.245 (84.9%) | **4.850 (97.0%)** | +12.1% | **Wave 3** (Universal Time-Machine) |
+| **`code.rs` / `domain.rs`** (Developer Shield) | 4.750 (95.0%) | **4.900 (98.0%)** | +3.0% | **Wave 2** (Comment AST Shield) |
