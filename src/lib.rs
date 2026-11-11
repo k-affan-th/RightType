@@ -36,6 +36,7 @@ pub mod accents;
 pub mod app_quality;
 pub mod atcaret;
 pub mod breaks;
+pub mod bracket;
 pub mod buffer;
 pub mod capskey;
 pub mod chars;
