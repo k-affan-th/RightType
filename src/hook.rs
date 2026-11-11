@@ -5806,6 +5806,9 @@ where
 
 /// Translate a raw key into a [`Key`] for the buffer, or `None` to ignore it.
 unsafe fn classify(vk: u16, scan: u16) -> Option<Key> {
+    if is_modifier(vk) {
+        return None;
+    }
     // Any Ctrl/Alt chord is a command, not text: drop the in-progress word.
     if is_down(VK_CONTROL) || is_down(VK_MENU) {
         return Some(Key::Reset);
@@ -6331,5 +6334,20 @@ mod tests {
             st.reversal_buffer.clear();
             assert_eq!(st.reversal_buffer.len(), 0);
         });
+    }
+
+    #[test]
+    fn classify_modifiers_return_none_and_do_not_reset() {
+        unsafe {
+            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0, 0), None);
+            assert_eq!(super::classify(0xA2, 0), None); // VK_LCONTROL
+            assert_eq!(super::classify(0xA3, 0), None); // VK_RCONTROL
+            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0, 0), None);
+            assert_eq!(super::classify(0xA4, 0), None); // VK_LMENU
+            assert_eq!(super::classify(0xA5, 0), None); // VK_RMENU
+            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0, 0), None);
+            assert_eq!(super::classify(0xA0, 0), None); // VK_LSHIFT
+            assert_eq!(super::classify(0xA1, 0), None); // VK_RSHIFT
+        }
     }
 }
