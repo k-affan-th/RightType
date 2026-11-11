@@ -646,6 +646,7 @@ impl LexicalTracker {
             if c == '[' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
                 self.parent_state = Some(self.state);
                 self.state = LexicalState::MarkdownLinkText;
+                self.is_line_start = false;
                 return;
             }
             return;
@@ -656,6 +657,7 @@ impl LexicalTracker {
             if c == '[' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
                 self.parent_state = Some(self.state);
                 self.state = LexicalState::MarkdownLinkText;
+                self.is_line_start = false;
                 return;
             }
             return;
@@ -666,6 +668,7 @@ impl LexicalTracker {
         if c == '[' && prev.map_or(true, |p| !p.is_ascii_alphanumeric()) {
             self.parent_state = Some(self.state);
             self.state = LexicalState::MarkdownLinkText;
+            self.is_line_start = false;
             return;
         }
 
@@ -773,7 +776,7 @@ impl LexicalTracker {
     /// Handles backspace by resetting prev_char to avoid spurious transitions.
     pub fn observe_backspace(&mut self) {
         self.prev_char = None;
-        if self.line_buf_len > 0 {
+        if self.is_line_start && self.line_buf_len > 0 {
             self.line_buf_len -= 1;
             if self.line_buf_len == 0 && matches!(
                 self.state,
@@ -783,7 +786,6 @@ impl LexicalTracker {
                     | LexicalState::LineComment
             ) {
                 self.state = LexicalState::Code;
-                self.is_line_start = true;
             }
         }
     }

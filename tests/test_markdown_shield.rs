@@ -342,3 +342,82 @@ fn test_markdown_adversarial_code_cases() {
     // 3. Thai bullet without space "-สวัสดี" must NOT be markdown syntax token
     assert!(!is_markdown_syntax_token("-สวัสดี"));
 }
+
+#[test]
+fn test_markdown_mid_line_backspace_preserves_prose() {
+    let mut tracker = LexicalTracker::new();
+
+    // 1. Markdown header with mid-line backspace: "# Header"
+    for c in "# Header".chars() {
+        tracker.observe_char(c);
+    }
+    assert_eq!(tracker.state(), LexicalState::MarkdownHeader);
+    assert!(tracker.is_prose());
+
+    // User typos and presses Backspace twice mid-line
+    tracker.observe_backspace();
+    tracker.observe_backspace();
+    assert_eq!(
+        tracker.state(),
+        LexicalState::MarkdownHeader,
+        "Mid-line backspace must NOT reset header state to Code"
+    );
+    assert!(
+        tracker.is_prose(),
+        "Mid-line backspace must preserve is_prose() == true"
+    );
+
+    // Types corrected text
+    for c in "prose".chars() {
+        tracker.observe_char(c);
+    }
+    assert!(tracker.is_prose());
+
+    // 2. Line comment with mid-line backspace: "// comment"
+    tracker.reset();
+    for c in "// comment".chars() {
+        tracker.observe_char(c);
+    }
+    assert_eq!(tracker.state(), LexicalState::LineComment);
+    assert!(tracker.is_prose());
+    tracker.observe_backspace();
+    assert_eq!(
+        tracker.state(),
+        LexicalState::LineComment,
+        "Mid-line backspace must NOT reset line comment state to Code"
+    );
+    assert!(tracker.is_prose());
+
+    // 3. Task item with mid-line backspace: "- [ ] task"
+    tracker.reset();
+    for c in "- [ ] task".chars() {
+        tracker.observe_char(c);
+    }
+    assert_eq!(tracker.state(), LexicalState::MarkdownTask);
+    assert!(tracker.is_prose());
+    tracker.observe_backspace();
+    assert_eq!(tracker.state(), LexicalState::MarkdownTask);
+    assert!(tracker.is_prose());
+
+    // 4. Blockquote with mid-line backspace: "> quote"
+    tracker.reset();
+    for c in "> quote".chars() {
+        tracker.observe_char(c);
+    }
+    assert_eq!(tracker.state(), LexicalState::MarkdownBlockquote);
+    assert!(tracker.is_prose());
+    tracker.observe_backspace();
+    assert_eq!(tracker.state(), LexicalState::MarkdownBlockquote);
+    assert!(tracker.is_prose());
+
+    // 5. Line-start backspace correctly undoes prefix when at line start:
+    tracker.reset();
+    tracker.observe_char('#');
+    assert_eq!(tracker.state(), LexicalState::LineComment);
+    tracker.observe_backspace();
+    assert_eq!(
+        tracker.state(),
+        LexicalState::Code,
+        "Deleting prefix '#' at line start must reset state to Code"
+    );
+}
