@@ -1519,6 +1519,7 @@ impl Surface {
     }
 
     /// Called with the control id when an edit field's text changes (EN_CHANGE).
+    #[allow(dead_code)]
     pub fn on_change(&self, f: impl Fn(u16) + 'static) {
         *self.on_change.borrow_mut() = Some(Rc::new(f));
     }

@@ -583,18 +583,23 @@ pub fn mark_onboarded() {
     }
 }
 
+/// Save a config to disk (and to the sync folder, when settings are synced).
+pub fn save(cfg: &Config) {
+    write_local(cfg);
+    if cfg.sync_settings {
+        write_shared(cfg);
+    }
+}
+
 /// Snapshot the current runtime state and write it to disk (and to the sync
 /// folder, when settings are synced). Best-effort.
 pub fn persist() {
     let cfg = snapshot();
-    write_local(&cfg);
-    if cfg.sync_settings {
-        write_shared(&cfg);
-    }
+    save(&cfg);
 }
 
 /// The running state as a config.
-fn snapshot() -> Config {
+pub fn snapshot() -> Config {
     Config {
         // A pause is temporary: it must not be saved as "off".
         enabled: hook::is_enabled() || crate::session::is_paused(),

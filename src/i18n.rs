@@ -514,6 +514,10 @@ texts! {
     RowCaret => "Hints at the text cursor", "แสดงป้ายข้างเคอร์เซอร์";
     SubCaretShort => "A TH / EN tag at the cursor, and Suggest hints.", "ป้าย TH / EN ข้างเคอร์เซอร์ และคำแนะนำ";
     SubCaret => "A TH / EN tag when the language switches, and Suggest hints (Tab to use).", "ป้าย TH / EN เมื่อสลับภาษา และคำแนะนำ (กด Tab เพื่อใช้)";
+    RowAutoBracket => "Auto-close brackets and quotes", "ปิดคู่วงเล็บและเครื่องหมายคำพูดอัตโนมัติ";
+    SubAutoBracket => "Pairs (), [], {}, \"\", '' in general apps and skips closing characters. Suppressed in code editors.", "ใส่ตัวปิดคู่ () [] {} \"\" '' อัตโนมัติในแอปทั่วไป และข้ามตัวปิดเมื่อพิมพ์ซ้ำ ปิดการทำงานอัตโนมัติในโปรแกรมเขียนโค้ด";
+    RowInstantReversal => "Instant sentence reversal", "กู้คืนประโยคที่พิมพ์ผิดทันที";
+    SubInstantReversal => "Replaces an entire mistyped sentence across layouts with Ctrl+Alt+Backspace.", "แปลงทั้งประโยคที่เผลอพิมพ์ผิดภาษาข้ามผังแป้นพิมพ์ทันทีด้วย Ctrl+Alt+Backspace";
     LearnedCount => "Learned words: {n}", "คำที่เรียนรู้แล้ว: {n}";
     BtnEditLearned => "Edit…", "แก้ไข…";
     HeadLanguage => "Language", "ภาษา";

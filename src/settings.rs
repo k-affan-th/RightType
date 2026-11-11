@@ -56,6 +56,10 @@ const PAGE_SNIPPETS: u8 = 6;
 const PAGE_KEYBOARD: u8 = 7;
 const PAGE_TOOLS: u8 = 8;
 const PAGE_SPONSOR: u8 = 9;
+#[allow(dead_code)]
+pub const PAGE_BEHAVIOUR: u8 = PAGE_GENERAL;
+#[allow(dead_code)]
+pub const PAGE_TYPING: u8 = PAGE_KEYBOARD;
 /// Width of the box a word is typed in on the Learned words page; the Add
 /// button follows it and the Remove button sits at the right edge.
 const LEARNED_WORD_W: i32 = 240;
@@ -210,7 +214,7 @@ const SP_CARD2_H: i32 = 216;
 /// Toggle rows on the General page: y of each row inside the behaviour card.
 const ROW_H: i32 = 64;
 const CARD_B_Y: i32 = 282;
-const GENERAL_HEIGHT: i32 = CARD_B_Y + 5 * ROW_H + 88;
+const GENERAL_HEIGHT: i32 = CARD_B_Y + 7 * ROW_H + 88;
 /// The per-field language card on the Apps page.
 const PREDICT_Y: i32 = 548;
 /// The Keyboard page: its three cards (y of each card's top) and how tall
@@ -280,6 +284,9 @@ struct Ids {
     learn: u16,
     caret_hints: u16,
     spelling: u16,
+    auto_bracket: u16,
+    #[allow(dead_code)]
+    instant_reversal: u16,
     learned: u16,
     edit_learned: u16,
     learned_table: u16,
@@ -639,7 +646,48 @@ fn open_on(page: u8) {
         p.surface,
         g,
     );
-    let learned_y = CARD_B_Y + 5 * ROW_H + 14;
+    let auto_bracket = s.toggle_icon(
+        tr(T::RowAutoBracket),
+        tr(T::SubAutoBracket),
+        icons::SNIPPETS,
+        row(5),
+        p.surface,
+        g,
+    );
+    s.info_after(
+        tr(T::InfoMore),
+        tr(T::SubAutoBracket),
+        row(5),
+        true,
+        tr(T::RowAutoBracket),
+        p.surface,
+        g,
+    );
+    let reversal_y = CARD_B_Y + 6 * ROW_H;
+    let keys_w = 175;
+    let x_keys = X0 + CW - 20 - keys_w;
+    s.label(
+        tr(T::RowInstantReversal),
+        TextStyle::Body,
+        (X0 + 64, reversal_y + 14, x_keys - (X0 + 64) - 10, 20),
+        p.surface,
+        g,
+    );
+    s.label(
+        tr(T::SubInstantReversal),
+        TextStyle::Small,
+        (X0 + 64, reversal_y + 36, x_keys - (X0 + 64) - 10, 20),
+        p.surface,
+        g,
+    );
+    let instant_reversal = s.label(
+        "Ctrl + Alt + Backspace",
+        TextStyle::Keys,
+        (x_keys, reversal_y + 20, keys_w, 24),
+        p.surface,
+        g,
+    );
+    let learned_y = CARD_B_Y + 7 * ROW_H + 14;
     let learned = s.label(
         "",
         TextStyle::Dim,
@@ -1791,6 +1839,8 @@ fn open_on(page: u8) {
         learn,
         caret_hints,
         spelling,
+        auto_bracket,
+        instant_reversal,
         learned,
         edit_learned,
         learned_table,
@@ -1980,6 +2030,7 @@ fn sync(win: &SettingsWindow) {
     s.set_checked(ids.learn, learn::is_enabled());
     s.set_checked(ids.caret_hints, crate::caret::is_enabled());
     s.set_checked(ids.spelling, hook::fixes_spelling());
+    s.set_checked(ids.auto_bracket, hook::auto_bracket());
     s.set_checked(
         ids.sync_settings,
         config::SYNC_SETTINGS.load(Ordering::Relaxed),
@@ -2139,6 +2190,12 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     } else if id == ids.caret_hints {
         crate::caret::set_enabled(s.checked(ids.caret_hints));
         config::persist();
+    } else if id == ids.auto_bracket {
+        let state = s.checked(ids.auto_bracket);
+        hook::set_auto_bracket(state);
+        let mut cfg = config::snapshot();
+        cfg.auto_bracket = state;
+        config::save(&cfg);
     } else if id == ids.clear_learned {
         learn::clear();
         fill_learned(win, None);
@@ -3283,10 +3340,17 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             let dy = ui::page_scroll();
             card(g, rect(X0, 98 - dy, CW, 132));
             track(g, rect(X0 + 16, 110 - dy, CW - 32, 48));
-            card(g, rect(X0, CARD_B_Y - dy, CW, 5 * ROW_H + 64));
-            for i in 1..=5 {
+            card(g, rect(X0, CARD_B_Y - dy, CW, 7 * ROW_H + 64));
+            for i in 1..=7 {
                 divider(hdc, X0 + 16, CARD_B_Y + i * ROW_H + 2 - dy, CW - 32);
             }
+            ui::icon_tile(
+                g,
+                hdc,
+                rect(X0 + 20, CARD_B_Y + 6 * ROW_H + 18 - dy, 32, 32),
+                icons::UNDO,
+                true,
+            );
         }
         PAGE_TOOLS => {
             let dy = ui::page_scroll();
@@ -3473,5 +3537,26 @@ mod switch_card_tests {
         assert_eq!(hold_preset(700), 2);
         assert_eq!(hold_preset(800), 2);
         assert_eq!(hold_preset(1000), 2);
+    }
+
+    #[test]
+    fn page_constants_and_auto_bracket_wiring() {
+        assert_eq!(PAGE_BEHAVIOUR, PAGE_GENERAL);
+        assert_eq!(PAGE_TYPING, PAGE_KEYBOARD);
+
+        hook::set_auto_bracket(false);
+        assert!(!hook::auto_bracket());
+
+        let mut cfg = config::snapshot();
+        cfg.auto_bracket = true;
+        config::save(&cfg);
+        hook::set_auto_bracket(true);
+        assert!(hook::auto_bracket());
+
+        // Restore
+        cfg.auto_bracket = false;
+        config::save(&cfg);
+        hook::set_auto_bracket(false);
+        assert!(!hook::auto_bracket());
     }
 }
