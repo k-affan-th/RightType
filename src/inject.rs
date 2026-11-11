@@ -496,6 +496,67 @@ pub unsafe fn replay_key(vk: u16) -> bool {
     send(&[down, up])
 }
 
+/// Inject closing delimiter character followed by VK_LEFT to place the caret
+/// between the opened and closed delimiter pair. Zero heap allocations.
+///
+/// # Safety
+/// Calls `SendInput`.
+pub unsafe fn inject_closing_pair(close: char) -> bool {
+    let code = close as u16;
+    let mut left_down = key(0x25, false); // VK_LEFT
+    left_down.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    let mut left_up = key(0x25, true);
+    left_up.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+
+    let inputs = [
+        unicode(code, false),
+        unicode(code, true),
+        left_down,
+        left_up,
+    ];
+    send(&inputs)
+}
+
+/// Emit synthetic VK_RIGHT to step the caret over an expected closing delimiter.
+/// Zero heap allocations.
+///
+/// # Safety
+/// Calls `SendInput`.
+pub unsafe fn inject_skip_over() -> bool {
+    let mut right_down = key(0x27, false); // VK_RIGHT
+    right_down.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    let mut right_up = key(0x27, true);
+    right_up.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+
+    let inputs = [right_down, right_up];
+    send(&inputs)
+}
+
+/// Symmetric delete: swallow backspace at empty pair `(|)` and delete both delimiters.
+/// Sends VK_RIGHT followed by 2x VK_BACK. Zero heap allocations.
+///
+/// # Safety
+/// Calls `SendInput`.
+pub unsafe fn inject_symmetric_backspace() -> bool {
+    let mut right_down = key(0x27, false); // VK_RIGHT
+    right_down.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    let mut right_up = key(0x27, true);
+    right_up.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+
+    let bs_down = key(VK_BACK.0, false);
+    let bs_up = key(VK_BACK.0, true);
+
+    let inputs = [
+        right_down,
+        right_up,
+        bs_down,
+        bs_up,
+        bs_down,
+        bs_up,
+    ];
+    send(&inputs)
+}
+
 /// Keys that need the extended flag to be told apart from the numeric
 /// keypad's (arrows, the Insert/Home/PgUp block, Divide, Apps).
 fn is_extended(vk: u16) -> bool {

@@ -233,6 +233,12 @@ pub fn is_code_editor(exe: &str) -> bool {
     CODE_EDITORS.contains(&exe)
 }
 
+/// Returns true if Auto-Bracket should be suppressed based on active domain context or editor executable name.
+#[inline]
+pub fn should_suppress_auto_bracket(domain: u32, exe: &str) -> bool {
+    (domain & crate::domain::DOMAIN_PROGRAMMING != 0) || is_code_editor(exe)
+}
+
 /// Returns true if `token` is CLI syntax: flag, path, env var, shell operator, or common CLI tool.
 pub fn is_cli_syntax_token(token: &str) -> bool {
     let t = token.trim();

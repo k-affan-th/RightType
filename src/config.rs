@@ -88,6 +88,10 @@ pub struct Config {
     /// The typist's snippets (trigger → text, and which keyboard).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snippets: Vec<SnippetConfig>,
+    /// Auto-close paired delimiters ((), [], {}, "", '') across general Windows apps.
+    /// Disabled by default (Opt-In). Suppressed automatically in code editors.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_bracket: bool,
     /// Write English prefixes with their hyphen (`re-login`).
     pub fix_hyphens: bool,
     /// Auto shows Thai while the word is being typed. Off: each word is judged
@@ -258,6 +262,7 @@ impl Default for Config {
             rest_reminder: false,
             guard_fake_keyboards: true,
             snippets: Vec::new(),
+            auto_bracket: false,
             sync_settings: false,
         }
     }
@@ -322,6 +327,7 @@ pub fn apply(cfg: &Config) {
     hook::set_fixes_hyphens(cfg.fix_hyphens);
     hook::set_live_typing(cfg.live_typing);
     hook::set_live_typing_in_editors(cfg.live_typing_in_editors);
+    hook::set_auto_bracket(cfg.auto_bracket);
     hook::set_deletes_thai_words(cfg.delete_thai_words);
     hook::set_guards_enter(cfg.guard_enter);
     hook::set_chat_apps(cfg.chat_apps.clone());
@@ -615,6 +621,7 @@ fn snapshot() -> Config {
         fix_hyphens: hook::fixes_hyphens(),
         live_typing: hook::live_typing(),
         live_typing_in_editors: hook::live_typing_in_editors(),
+        auto_bracket: hook::auto_bracket(),
         delete_thai_words: hook::deletes_thai_words(),
         guard_enter: hook::guards_enter(),
         chat_apps: hook::chat_apps(),
@@ -840,5 +847,23 @@ thai_layout = \"pattachote\"
         assert!(!encoded.contains("auto ="));
         let decoded: Config = toml::from_str(&encoded).unwrap();
         assert!(matches!(decoded.mode, Some(ConfigMode::Suggest)));
+    }
+
+    #[test]
+    fn auto_bracket_defaults_to_false() {
+        let cfg = Config::default();
+        assert!(!cfg.auto_bracket);
+        let encoded = toml::to_string(&cfg).unwrap();
+        assert!(!encoded.contains("auto_bracket"));
+    }
+
+    #[test]
+    fn auto_bracket_serializes_and_deserializes_when_enabled() {
+        let mut cfg = Config::default();
+        cfg.auto_bracket = true;
+        let encoded = toml::to_string(&cfg).unwrap();
+        assert!(encoded.contains("auto_bracket = true"));
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert!(decoded.auto_bracket);
     }
 }
