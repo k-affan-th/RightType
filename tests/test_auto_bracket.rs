@@ -144,20 +144,20 @@ fn test_physical_cross_layout_overtype() {
     assert_eq!(tracker.depth(), 1);
 
     // Unshifted VK_0 (0x30, Kedmanee 'จ') must NOT overtype to protect Thai words like "(จริง)"
-    assert!(!tracker.on_physical_overtype(VK_0, false));
+    assert_eq!(tracker.on_physical_overtype(VK_0, false), None);
     assert_eq!(tracker.depth(), 1);
 
     // Shifted VK_0 (0x30, Shift + VK_0 = '๗' on Kedmanee / ')' on QWERTY) overtypes and pops
-    assert!(tracker.on_physical_overtype(VK_0, true));
+    assert_eq!(tracker.on_physical_overtype(VK_0, true), Some(')'));
     assert_eq!(tracker.depth(), 0);
 
-    // Overtyping on empty tracker returns false
-    assert!(!tracker.on_physical_overtype(VK_0, true));
+    // Overtyping on empty tracker returns None
+    assert_eq!(tracker.on_physical_overtype(VK_0, true), None);
 
     // Open '[' expecting ']'
     assert_eq!(tracker.on_char('['), BracketAction::InjectPair { close: ']' });
     // Empty pair: unshifted VK_OEM_6 overtypes
-    assert!(tracker.on_physical_overtype(VK_OEM_6, false));
+    assert_eq!(tracker.on_physical_overtype(VK_OEM_6, false), Some(']'));
     assert_eq!(tracker.depth(), 0);
 
     // Open '[' with Thai text inside: '[ลอง]'
@@ -167,7 +167,7 @@ fn test_physical_cross_layout_overtype() {
     }
     assert!(!tracker.is_empty_pair());
     // With text inside, unshifted VK_OEM_6 must NOT overtype (protects Thai 'ล')
-    assert!(!tracker.on_physical_overtype(VK_OEM_6, false));
+    assert_eq!(tracker.on_physical_overtype(VK_OEM_6, false), None);
     assert_eq!(tracker.depth(), 1);
 }
 
@@ -264,4 +264,35 @@ fn test_reset() {
     assert_eq!(tracker.depth(), 0);
     assert!(!tracker.is_empty_pair());
     assert_eq!(tracker.on_backspace(), false);
+}
+
+#[test]
+fn test_inactivity_timeout() {
+    let mut tracker = BracketTracker::new();
+    assert_eq!(tracker.on_char('('), BracketAction::InjectPair { close: ')' });
+    assert_eq!(tracker.depth(), 1);
+    assert!(tracker.last_injected_at().is_some());
+
+    // Within timeout (e.g. 5 seconds after injection), overtype works normally
+    let five_sec_later = tracker.last_injected_at().unwrap() + std::time::Duration::from_secs(5);
+    tracker.check_timeout_at(five_sec_later);
+    assert_eq!(tracker.depth(), 1);
+
+    // After 15 seconds of inactivity, tracker automatically resets
+    let now = std::time::Instant::now();
+    tracker.set_last_injected_at(Some(now));
+    tracker.check_timeout_at(now + std::time::Duration::from_secs(16));
+    assert_eq!(tracker.depth(), 0);
+    assert!(tracker.last_injected_at().is_none());
+
+    // Verify on_char triggers timeout auto-reset when last_injected_at is expired
+    let _ = tracker.on_char('(');
+    assert_eq!(tracker.depth(), 1);
+    if let Some(past) = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(16)) {
+        tracker.set_last_injected_at(Some(past));
+        let action = tracker.on_char(')');
+        // Stale bracket was cleared by timeout, does not skip over
+        assert_eq!(action, BracketAction::None);
+        assert_eq!(tracker.depth(), 0);
+    }
 }

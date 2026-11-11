@@ -16,8 +16,8 @@
 
 - **Hook Latency Ceiling:** `cargo bench --bench policy_latency` must strictly maintain $\le 6.5\,\mu\text{s}$ per keystroke.
 - **Memory Allocations:** Exactly 0 heap allocations during keyboard hook processing (`WH_KEYBOARD_LL`).
-- **False Positive Guarantee:** `cargo run --bin false_positive_audit -- --check` must yield 0 false positives.
-- **Simulation Floors:** `cargo run --bin sim_audit -- --check` must pass all test floors across default and `--features winos`.
+- **False Positive Guarantee:** `cargo run --example false_positive_audit -- --check` must yield 0 false positives.
+- **Simulation Floors:** `cargo run --example sim_audit -- --check` must pass all test floors across default and `--features winos`.
 - **Backward Compatibility:** All new features must be configurable, with `auto_bracket` defaulting to `false` (Opt-In).
 - **Public Repo Protection:** Never create git tags or push releases to the public upstream repository.
 
@@ -310,12 +310,12 @@ Expected: Mean latency strictly $\le 6.5\,\mu\text{s}$.
 
 - [ ] **Step 2: Run zero-false-positive audit**
 
-Run: `cargo run --bin false_positive_audit -- --check`
+Run: `cargo run --example false_positive_audit -- --check`
 Expected: 0 false positives.
 
 - [ ] **Step 3: Run simulation audit across default and WinOS features**
 
-Run: `cargo run --bin sim_audit -- --check`
+Run: `cargo run --example sim_audit -- --check`
 Expected: All simulation score floors held 100%.
 
 - [ ] **Step 4: Run full workspace test suite**

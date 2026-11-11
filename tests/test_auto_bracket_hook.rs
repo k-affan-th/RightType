@@ -52,7 +52,7 @@ impl AutoBracketHookState {
             return HookSyntheticAction::None;
         }
 
-        if self.bracket_tracker.on_physical_overtype(vk, shift) {
+        if self.bracket_tracker.on_physical_overtype(vk, shift).is_some() {
             HookSyntheticAction::SkipOver
         } else {
             HookSyntheticAction::None

@@ -3778,16 +3778,22 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         })
     };
 
+    let reversal_layout = current_layout_id()
+        .map(righttype::reversal::Layout::from)
+        .unwrap_or(righttype::reversal::Layout::English);
+
     if auto_bracket_active && !repeat && !is_down(VK_CONTROL) && !is_down(VK_MENU) {
         // 1. Cross-layout physical key overtype (e.g. Thai Kedmanee Shift+VK_0 for closing paren)
-        let physical_overtype = STATE.with(|s| {
+        let physical_overtype_close = STATE.with(|s| {
             s.borrow_mut().bracket_tracker.on_physical_overtype(vk, shift)
         });
-        if physical_overtype {
+        if let Some(close_ch) = physical_overtype_close {
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 st.buf.clear();
                 st.mark = TokenMark::Plain;
+                st.reversal_buffer.push(close_ch, reversal_layout);
+                st.lexical_tracker.observe_char(close_ch);
             });
             inject::inject_skip_over();
             return true;
@@ -3813,24 +3819,24 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             let action = STATE.with(|s| s.borrow_mut().bracket_tracker.on_char(c));
             match action {
                 righttype::bracket::BracketAction::InjectPair { close } => {
-                    let layout = current_layout_id()
-                        .map(righttype::reversal::Layout::from)
-                        .unwrap_or(righttype::reversal::Layout::English);
                     STATE.with(|s| {
                         let mut st = s.borrow_mut();
                         st.buf.clear();
                         st.mark = TokenMark::Plain;
                         st.lexical_tracker.observe_char(c);
-                        st.reversal_buffer.push(c, layout);
+                        st.reversal_buffer.push(c, reversal_layout);
                     });
                     inject::inject_closing_pair(close);
                     return false; // Physical opening key passes through to app
                 }
                 righttype::bracket::BracketAction::SkipOver => {
+                    let close_ch = c;
                     STATE.with(|s| {
                         let mut st = s.borrow_mut();
                         st.buf.clear();
                         st.mark = TokenMark::Plain;
+                        st.reversal_buffer.push(close_ch, reversal_layout);
+                        st.lexical_tracker.observe_char(close_ch);
                     });
                     inject::inject_skip_over();
                     return true; // Swallow key
@@ -3841,10 +3847,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     } else if !auto_bracket_active && matches!(key, Key::Char(_) | Key::Backspace | Key::Boundary) {
         STATE.with(|s| s.borrow_mut().bracket_tracker.reset());
     }
-
-    let reversal_layout = current_layout_id()
-        .map(righttype::reversal::Layout::from)
-        .unwrap_or(righttype::reversal::Layout::English);
 
     // Drive the buffer; only a boundary can return a completed word.
     let completed = STATE.with(|s| {

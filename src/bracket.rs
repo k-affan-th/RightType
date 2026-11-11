@@ -28,12 +28,16 @@ pub enum BracketAction {
     SkipOver,
 }
 
+/// Inactivity timeout duration (15.0 seconds) after which open bracket frames auto-reset.
+pub const BRACKET_INACTIVITY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(15_000);
+
 /// Zero-allocation finite state machine tracking nested bracket pairs (up to depth 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BracketTracker {
     frames: [BracketFrame; 4],
     depth: usize,
     last_char: Option<char>,
+    last_injected_at: Option<std::time::Instant>,
 }
 
 impl BracketTracker {
@@ -48,16 +52,41 @@ impl BracketTracker {
             frames: [EMPTY_FRAME; 4],
             depth: 0,
             last_char: None,
+            last_injected_at: None,
+        }
+    }
+
+    /// Checks if the inactivity timeout (15.0s) has elapsed since the last pair injection.
+    /// If expired, automatically resets the tracker.
+    pub fn check_timeout(&mut self) {
+        if let Some(injected_at) = self.last_injected_at {
+            if injected_at.elapsed() >= BRACKET_INACTIVITY_TIMEOUT {
+                self.reset();
+            }
+        }
+    }
+
+    /// Checks timeout against a specific `now` instant (useful for testing without wall-clock sleep).
+    pub fn check_timeout_at(&mut self, now: std::time::Instant) {
+        if let Some(injected_at) = self.last_injected_at {
+            if now.saturating_duration_since(injected_at) >= BRACKET_INACTIVITY_TIMEOUT {
+                self.reset();
+            }
         }
     }
 
     /// Processes an incoming typed character `c`.
     pub fn on_char(&mut self, c: char) -> BracketAction {
+        self.check_timeout();
+
         // 1. Smart Overtype: if c matches expected closing delimiter of the top frame.
         if self.depth > 0 && self.frames[self.depth - 1].close == c {
             self.depth -= 1;
             for frame in &mut self.frames[..self.depth] {
                 frame.is_empty = false;
+            }
+            if self.depth == 0 {
+                self.last_injected_at = None;
             }
             self.last_char = Some(c);
             return BracketAction::SkipOver;
@@ -73,6 +102,7 @@ impl BracketTracker {
                 };
                 self.depth += 1;
                 self.last_char = Some(c);
+                self.last_injected_at = Some(std::time::Instant::now());
                 return BracketAction::InjectPair { close };
             }
         }
@@ -90,9 +120,13 @@ impl BracketTracker {
     /// Returns `true` if an empty pair was present and popped (triggering symmetric delete),
     /// or `false` if not empty or no pairs exist.
     pub fn on_backspace(&mut self) -> bool {
+        self.check_timeout();
         if self.is_empty_pair() {
             self.depth -= 1;
             self.last_char = None;
+            if self.depth == 0 {
+                self.last_injected_at = None;
+            }
             true
         } else {
             false
@@ -104,9 +138,10 @@ impl BracketTracker {
     /// Allows typing the closing delimiter on alternate layouts (such as Thai Kedmanee)
     /// using physical virtual keycodes, while strictly protecting Thai vocabulary
     /// (e.g. unshifted VK_0 'จ' in `(จริง)` or unshifted VK_OEM_6 'ล' in `[ลอง]`).
-    pub fn on_physical_overtype(&mut self, vk: u16, shift: bool) -> bool {
+    pub fn on_physical_overtype(&mut self, vk: u16, shift: bool) -> Option<char> {
+        self.check_timeout();
         if self.depth == 0 {
-            return false;
+            return None;
         }
         let top = &self.frames[self.depth - 1];
         let matched = match top.close {
@@ -120,13 +155,17 @@ impl BracketTracker {
         };
 
         if matched {
+            let close = top.close;
             self.depth -= 1;
             for frame in &mut self.frames[..self.depth] {
                 frame.is_empty = false;
             }
-            true
+            if self.depth == 0 {
+                self.last_injected_at = None;
+            }
+            Some(close)
         } else {
-            false
+            None
         }
     }
 
@@ -134,6 +173,7 @@ impl BracketTracker {
     pub fn reset(&mut self) {
         self.depth = 0;
         self.last_char = None;
+        self.last_injected_at = None;
         self.frames = [BracketFrame::default(); 4];
     }
 
@@ -153,6 +193,18 @@ impl BracketTracker {
     #[inline]
     pub fn frames(&self) -> &[BracketFrame] {
         &self.frames[..self.depth]
+    }
+
+    /// Returns the timestamp of the last pair injection, if any.
+    #[inline]
+    pub fn last_injected_at(&self) -> Option<std::time::Instant> {
+        self.last_injected_at
+    }
+
+    /// Overrides `last_injected_at` for testing timeout scenarios.
+    #[inline]
+    pub fn set_last_injected_at(&mut self, instant: Option<std::time::Instant>) {
+        self.last_injected_at = instant;
     }
 }
 
