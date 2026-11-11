@@ -67,6 +67,21 @@ impl Dictionary {
 
     /// Is `word` a known word (case-insensitive)? Learned words count.
     pub fn contains(&self, word: &str) -> bool {
+        let trimmed = word.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        // Zero-allocation fast path for ASCII tokens (stack-allocated lowercase buffer)
+        if trimmed.is_ascii() && trimmed.len() <= 256 {
+            let mut buf = [0u8; 256];
+            let len = trimmed.len();
+            for (i, &b) in trimmed.as_bytes().iter().enumerate() {
+                buf[i] = b.to_ascii_lowercase();
+            }
+            if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+                return self.words.contains(key) || self.overlay_contains(key);
+            }
+        }
         let key = normalize(word);
         self.words.contains(key.as_str()) || self.overlay_contains(&key)
     }

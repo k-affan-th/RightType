@@ -3762,11 +3762,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // A caret move by key, with a live reading still shown: judged now, while
     // the typed keys are still known (the buffer is reset just below).
     if key == Key::Reset {
-        STATE.with(|s| {
-            let mut st = s.borrow_mut();
-            st.bracket_tracker.reset();
-            st.reversal_buffer.clear();
-        });
         keyboard_caret_move();
     }
     if let Some(cause) = watch_rewrite(key) {
@@ -3877,6 +3872,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             }
             Key::Reset => {
                 st.lexical_tracker.reset();
+                st.bracket_tracker.reset();
                 st.reversal_buffer.clear();
             }
         }
