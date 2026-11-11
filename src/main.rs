@@ -79,7 +79,7 @@ mod report;
 #[cfg(feature = "winos")]
 mod rest;
 #[cfg(feature = "winos")]
-mod safety;
+pub use righttype::safety;
 #[cfg(feature = "winos")]
 mod session;
 #[cfg(feature = "winos")]
@@ -168,6 +168,7 @@ fn main() {
     hook::report_fatal_exceptions();
     // The clipboard "convert selection" worker runs off the hook thread.
     let _manual = manual::spawn();
+    safety::register_text_field_check(crate::focus::is_text_field);
     safety::watch_full_screen();
     // Build the tray, install the hook, and run the message loop until Quit.
     tray::run();

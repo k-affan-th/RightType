@@ -1840,7 +1840,11 @@ unsafe fn undo_last_correction() {
                 }
                 crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ToastCapsKept));
             }
-            UndoKind::AutoWord => crate::learn::learn_now(restored),
+            UndoKind::AutoWord => {
+                if !righttype::safety::is_high_entropy_secret(restored) {
+                    crate::learn::learn_now(restored);
+                }
+            }
             UndoKind::AutoMidToken => STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 st.buf.replace(restored);
@@ -3883,6 +3887,18 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 st.recent.clear();
             }
         }
+        if let Key::Char(_) = key {
+            let current = st.buf.current();
+            if !current.is_empty() && righttype::safety::is_high_entropy_secret(current) {
+                st.buf.discard_token();
+                st.reversal_buffer.clear();
+                st.recent.clear();
+                st.undo = None;
+                st.suggestion = None;
+                st.live_hint = None;
+                crate::overlay::dismiss();
+            }
+        }
         completed
     });
     let Some(mut word) = completed else {
@@ -3996,6 +4012,11 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         // Everything else passes through; the buffer already tracked it.
         return false;
     };
+    if righttype::safety::is_high_entropy_secret(&word) {
+        word.zeroize();
+        forget_recent_text();
+        return false;
+    }
     let mark = STATE.with(|s| std::mem::replace(&mut s.borrow_mut().mark, TokenMark::Plain));
     if mode_now == Mode::Auto
         && !matches!(mark, TokenMark::Decided { .. })
@@ -4059,7 +4080,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     if let TokenMark::Decided { learn } = mark {
         // Still part of the typed stream: the seed-phrase guard must see it.
         let seed_run = STATE.with(|s| s.borrow_mut().seed.observe_candidate(&word, None));
-        if learn && !seed_run {
+        if learn && !seed_run && !righttype::safety::is_high_entropy_secret(&word) {
             crate::learn::learn_now(&word);
         }
         remember_as_shown(&word, vk, false);
@@ -4195,7 +4216,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // Learning sees only ordinary US-QWERTY input for which the production
     // policy found no wrong-layout candidate. This keeps converted candidates
     // and unsupported layouts out of the persistence path.
-    if !seed_run && policy::allows_learning(active_layout, detection.is_some()) {
+    if !seed_run && policy::allows_learning(active_layout, detection.is_some()) && !righttype::safety::is_high_entropy_secret(&word) {
         crate::learn::observe(&word);
     }
 
@@ -5144,7 +5165,9 @@ unsafe fn flip_back_recent() {
     // Flipping back a word RightType converted by itself is the clearest
     // "that was a real word" there is.
     if let Some(word) = step.learn.as_deref() {
-        crate::learn::learn_now(word);
+        if !righttype::safety::is_high_entropy_secret(word) {
+            crate::learn::learn_now(word);
+        }
         note_rejection();
     }
     habit_correction(step.was_thai, step.now_thai);
@@ -5281,7 +5304,9 @@ pub unsafe fn flip_picked(picked: &[usize]) {
     );
     crate::stats::record_manual();
     if let Some(word) = step.learn.as_deref() {
-        crate::learn::learn_now(word);
+        if !righttype::safety::is_high_entropy_secret(word) {
+            crate::learn::learn_now(word);
+        }
         note_rejection();
     }
     activate_layout(layout_of(&step.newest));
@@ -6344,5 +6369,38 @@ mod tests {
             assert_eq!(super::classify(0xA0, 0), None); // VK_LSHIFT
             assert_eq!(super::classify(0xA1, 0), None); // VK_RSHIFT
         }
+    }
+    #[test]
+    fn entropy_shield_quarantines_hook_state() {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.buf.clear();
+            st.reversal_buffer.clear();
+            st.recent.clear();
+
+            let secret = "w9#Xk$7mP!2zLq@8vB";
+            for c in secret.chars() {
+                st.buf.observe(righttype::buffer::Key::Char(c));
+                let current = st.buf.current();
+                if !current.is_empty() && righttype::safety::is_high_entropy_secret(current) {
+                    st.buf.discard_token();
+                    st.reversal_buffer.clear();
+                    st.recent.clear();
+                    st.undo = None;
+                    st.suggestion = None;
+                    st.live_hint = None;
+                    break;
+                }
+            }
+
+            assert!(st.buf.is_poisoned());
+            assert_eq!(st.buf.current(), "");
+            assert_eq!(st.reversal_buffer.len(), 0);
+            assert_eq!(st.recent.len(), 0);
+            assert!(st.undo.is_none());
+
+            let boundary_res = st.buf.observe(righttype::buffer::Key::Boundary);
+            assert_eq!(boundary_res, None);
+        });
     }
 }

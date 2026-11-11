@@ -73,6 +73,7 @@ pub mod recent;
 pub mod render;
 pub mod repair;
 pub mod reversal;
+pub mod safety;
 pub mod secret;
 pub mod segment;
 pub mod shortcuts;
