@@ -3814,14 +3814,14 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             let action = STATE.with(|s| s.borrow_mut().bracket_tracker.on_char(c));
             match action {
                 righttype::bracket::BracketAction::InjectPair { close } => {
+                    let layout = current_layout_id()
+                        .map(righttype::reversal::Layout::from)
+                        .unwrap_or(righttype::reversal::Layout::English);
                     STATE.with(|s| {
                         let mut st = s.borrow_mut();
                         st.buf.clear();
                         st.mark = TokenMark::Plain;
                         st.lexical_tracker.observe_char(c);
-                        let layout = current_layout_id()
-                            .map(righttype::reversal::Layout::from)
-                            .unwrap_or(righttype::reversal::Layout::English);
                         st.reversal_buffer.push(c, layout);
                     });
                     inject::inject_closing_pair(close);
@@ -3843,6 +3843,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         STATE.with(|s| s.borrow_mut().bracket_tracker.reset());
     }
 
+    let reversal_layout = current_layout_id()
+        .map(righttype::reversal::Layout::from)
+        .unwrap_or(righttype::reversal::Layout::English);
+
     // Drive the buffer; only a boundary can return a completed word.
     let completed = STATE.with(|s| {
         let mut st = s.borrow_mut();
@@ -3851,10 +3855,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         match key {
             Key::Char(c) => {
                 st.lexical_tracker.observe_char(c);
-                let layout = current_layout_id()
-                    .map(righttype::reversal::Layout::from)
-                    .unwrap_or(righttype::reversal::Layout::English);
-                st.reversal_buffer.push(c, layout);
+                st.reversal_buffer.push(c, reversal_layout);
             }
             Key::Backspace => {
                 st.lexical_tracker.observe_backspace();
@@ -3865,15 +3866,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     st.lexical_tracker.observe_char('\n');
                     st.reversal_buffer.clear();
                 } else if vk == VK_SPACE.0 {
-                    let layout = current_layout_id()
-                        .map(righttype::reversal::Layout::from)
-                        .unwrap_or(righttype::reversal::Layout::English);
-                    st.reversal_buffer.push(' ', layout);
+                    st.reversal_buffer.push(' ', reversal_layout);
                 } else if vk == VK_TAB.0 {
-                    let layout = current_layout_id()
-                        .map(righttype::reversal::Layout::from)
-                        .unwrap_or(righttype::reversal::Layout::English);
-                    st.reversal_buffer.push('\t', layout);
+                    st.reversal_buffer.push('\t', reversal_layout);
                 }
             }
             Key::Reset => {
