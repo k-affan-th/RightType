@@ -30,6 +30,7 @@ pub const SUPPORT: char = '\u{EB51}'; // Heart
 pub const POWER: char = '\u{E7E8}'; // PowerButton
 pub const START_WITH_WINDOWS: char = '\u{E768}'; // Play
 pub const CURSOR_HINTS: char = '\u{E8B0}'; // Cursor
+pub const SOUND: char = '\u{E767}'; // Volume
 pub const SPELLING: char = '\u{E775}'; // Language
 pub const WEB_ADDRESSES: char = '\u{E774}'; // Globe
 pub const TAB_COMPLETE: char = '\u{E8A0}'; // Tab (an arrow to a bar)

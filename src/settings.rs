@@ -214,7 +214,8 @@ const SP_CARD2_H: i32 = 216;
 /// Toggle rows on the General page: y of each row inside the behaviour card.
 const ROW_H: i32 = 64;
 const CARD_B_Y: i32 = 282;
-const GENERAL_HEIGHT: i32 = CARD_B_Y + 7 * ROW_H + 88;
+const SENSORY_Y: i32 = CARD_B_Y + 7 * ROW_H + 64 + 56;
+const GENERAL_HEIGHT: i32 = SENSORY_Y + 2 * ROW_H + 8 + 24;
 /// The per-field language card on the Apps page.
 const PREDICT_Y: i32 = 548;
 /// The Keyboard page: its three cards (y of each card's top) and how tall
@@ -285,6 +286,8 @@ struct Ids {
     caret_hints: u16,
     spelling: u16,
     auto_bracket: u16,
+    liquid_ink: u16,
+    audio_click: u16,
     #[allow(dead_code)]
     instant_reversal: u16,
     learned: u16,
@@ -700,6 +703,30 @@ fn open_on(page: u8) {
         icons::EDIT,
         false,
         (X0 + CW - 136, learned_y, 116, 32),
+        p.surface,
+        g,
+    );
+    s.label(
+        tr(T::HeadSensoryFeedback),
+        TextStyle::Section(icons::CURSOR_HINTS),
+        (X0, SENSORY_Y - 26, CW, 20),
+        p.bg,
+        g,
+    );
+    let sensory_row = |i: i32| (X0 + 4, SENSORY_Y + 4 + i * ROW_H, CW - 8, ROW_H - 4);
+    let liquid_ink = s.toggle_icon(
+        tr(T::OptLiquidInk),
+        "",
+        icons::CURSOR_HINTS,
+        sensory_row(0),
+        p.surface,
+        g,
+    );
+    let audio_click = s.toggle_icon(
+        tr(T::OptAudioClick),
+        "",
+        icons::SOUND,
+        sensory_row(1),
         p.surface,
         g,
     );
@@ -1840,6 +1867,8 @@ fn open_on(page: u8) {
         caret_hints,
         spelling,
         auto_bracket,
+        liquid_ink,
+        audio_click,
         instant_reversal,
         learned,
         edit_learned,
@@ -2031,6 +2060,8 @@ fn sync(win: &SettingsWindow) {
     s.set_checked(ids.caret_hints, crate::caret::is_enabled());
     s.set_checked(ids.spelling, hook::fixes_spelling());
     s.set_checked(ids.auto_bracket, hook::auto_bracket());
+    s.set_checked(ids.liquid_ink, righttype::feedback::liquid_ink());
+    s.set_checked(ids.audio_click, righttype::feedback::audio_click());
     s.set_checked(
         ids.sync_settings,
         config::SYNC_SETTINGS.load(Ordering::Relaxed),
@@ -2196,6 +2227,9 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         let mut cfg = config::snapshot();
         cfg.auto_bracket = state;
         config::save(&cfg);
+    } else if id == ids.liquid_ink || id == ids.audio_click {
+        hook::set_wave1_feedback(s.checked(ids.liquid_ink), s.checked(ids.audio_click));
+        config::persist();
     } else if id == ids.clear_learned {
         learn::clear();
         fill_learned(win, None);
@@ -3341,6 +3375,8 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             card(g, rect(X0, 98 - dy, CW, 132));
             track(g, rect(X0 + 16, 110 - dy, CW - 32, 48));
             card(g, rect(X0, CARD_B_Y - dy, CW, 7 * ROW_H + 64));
+            card(g, rect(X0, SENSORY_Y - dy, CW, 2 * ROW_H + 8));
+            divider(hdc, X0 + 16, SENSORY_Y + ROW_H + 2 - dy, CW - 32);
             for i in 1..=7 {
                 divider(hdc, X0 + 16, CARD_B_Y + i * ROW_H + 2 - dy, CW - 32);
             }

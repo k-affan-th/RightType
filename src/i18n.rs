@@ -277,6 +277,9 @@ texts! {
     // Settings window.
     SettingsTitle => "RightType — Settings", "RightType — ตั้งค่า";
     NavGeneral => "General", "ทั่วไป";
+    HeadSensoryFeedback => "Sensory feedback", "การตอบสนองด้วยภาพและเสียง";
+    OptLiquidInk => "Fluid Liquid-Ink glyph morphing", "ภาพเคลื่อนไหว Liquid-Ink ปรับตัวอักษรไหลลื่น";
+    OptAudioClick => "Tactile psychoacoustic micro-click", "เสียงตอบสนองสัมผัส Micro-Click ความหน่วงต่ำ";
     NavHotkeys => "Hotkeys", "ปุ่มลัด";
     NavKeyboard => "Keyboard", "แป้นพิมพ์";
     HeadWhileTyping => "While you type", "ระหว่างพิมพ์";
