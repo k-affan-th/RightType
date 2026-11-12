@@ -53,6 +53,7 @@ pub mod diag;
 pub mod dict;
 pub mod domain;
 pub mod english;
+pub mod feedback;
 pub mod ffi;
 pub mod find;
 pub mod ghost;

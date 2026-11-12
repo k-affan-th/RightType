@@ -415,6 +415,9 @@ unsafe fn caps_switch() -> bool {
     };
     activate_layout(to);
     let switched = policy::supported_layout_id(layout_id(effective_layout())) == Some(to);
+    if switched {
+        righttype::feedback::dispatch(righttype::feedback::FeedbackKind::LanguageSwitch, "", "", caps_in_password_field());
+    }
     if switched && crate::caret::is_enabled() && !caps_in_password_field() {
         crate::overlay::badge_at_caret(match to {
             policy::InputLayout::ThaiKedmanee => "ไทย",
@@ -1614,6 +1617,44 @@ static AUTO_BRACKET: AtomicBool = AtomicBool::new(false);
 
 pub fn auto_bracket() -> bool {
     AUTO_BRACKET.load(Ordering::Relaxed)
+}
+
+/// Wave 1: enable Liquid-Ink / audio click; starts the worker on first use.
+pub fn set_wave1_feedback(ink: bool, audio: bool) {
+    righttype::feedback::set_liquid_ink(ink);
+    righttype::feedback::set_audio_click(audio);
+    if (ink || audio) && FEEDBACK_STARTED.set(()).is_ok() {
+        if let Some(rx) = righttype::feedback::init_queue(32) {
+            righttype::audio::init();
+            let _ = std::thread::Builder::new()
+                .name("righttype-feedback".into())
+                .spawn(move || {
+                    let ink = righttype::liquid_ink::LiquidInkController::new();
+                    while let Ok(ev) = rx.recv() {
+                        righttype::feedback::handle(
+                            &ev,
+                            || {
+                                let r = crate::caret::caret_rect()?;
+                                Some((r.left, r.top, (r.bottom - r.top) as f32))
+                            },
+                            |o, n, m| {
+                                if let Some(c) = &ink {
+                                    c.trigger_morph(o, n, m);
+                                }
+                            },
+                        );
+                    }
+                });
+        }
+    }
+}
+
+static FEEDBACK_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+#[inline]
+fn feedback_correction(old: &str, new: &str) {
+    let pw = unsafe { safety::is_password_field() };
+    righttype::feedback::dispatch(righttype::feedback::FeedbackKind::Correction, old, new, pw);
 }
 
 pub fn set_auto_bracket(on: bool) {
@@ -5483,6 +5524,7 @@ unsafe fn anchor_owned_run(run: &str, boundary_vk: u16) -> Option<String> {
         inject::toggle_capslock();
     }
     crate::stats::record_auto();
+    feedback_correction(&run, &owned.rendered);
     ledger_rewrite(
         Path::LiveKept,
         Direction::EnglishToThai,
@@ -5702,6 +5744,7 @@ unsafe fn correct_live_english() -> bool {
         return false;
     }
     crate::stats::record_auto();
+    feedback_correction(&raw, &corrected);
     e2e_trace("live English committed".to_string());
     activate_layout(policy::InputLayout::UsQwerty);
     true
@@ -5802,6 +5845,7 @@ where
         UndoKind::AutoWord,
     );
     crate::stats::record_auto();
+    feedback_correction(word, &corrected);
     ledger_rewrite(
         Path::Boundary,
         if has_thai(&corrected) {

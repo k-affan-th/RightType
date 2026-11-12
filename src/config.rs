@@ -872,3 +872,18 @@ thai_layout = \"pattachote\"
         assert!(decoded.auto_bracket);
     }
 }
+
+    #[test]
+    fn wave1_flags_default_false_and_round_trip() {
+        let cfg = Config::default();
+        assert!(!cfg.enable_liquid_ink && !cfg.enable_audio_click);
+        let mut on = Config::default();
+        on.enable_liquid_ink = true;
+        on.enable_audio_click = true;
+        let encoded = toml::to_string(&on).unwrap();
+        assert!(encoded.contains("enable_liquid_ink = true"));
+        assert!(encoded.contains("enable_audio_click = true"));
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert!(decoded.enable_liquid_ink && decoded.enable_audio_click);
+    }
+}
