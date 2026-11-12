@@ -11,6 +11,7 @@ use crate::layout::{en_to_th, th_to_en, ThaiVariant};
 use crate::secret::{self, SecretKind};
 use crate::segment;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use zeroize::Zeroizing;
 
 /// Shortest in-flight token the live path will consider at all. Two-character
@@ -831,7 +832,7 @@ pub fn contextual_reading(
             }
         }
     }
-    for (left, right) in [
+    const PHRASES: [(&str, &str); 16] = [
         ("focus", "group"),
         ("purposive", "sampling"),
         ("social", "capital"),
@@ -848,11 +849,29 @@ pub fn contextual_reading(
         ("ratio", "decidendi"),
         ("in", "vitro"),
         ("in", "vivo"),
-    ] {
-        let Some(prefix) = phrase_flank(previous, left, true, th) else {
+    ];
+    static KEDMANEE_US_KEYS: OnceLock<[(String, String); PHRASES.len()]> = OnceLock::new();
+    let thai_keys = (crate::layout::english_variant() == crate::layout::EnglishVariant::Us
+        && crate::layout::thai_variant() == ThaiVariant::Kedmanee)
+        .then(|| {
+            KEDMANEE_US_KEYS.get_or_init(|| {
+                let en = crate::layout::us_table();
+                let th = crate::layout::thai_table(ThaiVariant::Kedmanee);
+                PHRASES.map(|(left, right)| {
+                    (
+                        crate::layout::convert(left, en, th),
+                        crate::layout::convert(right, en, th),
+                    )
+                })
+            })
+        });
+    for (index, (left, right)) in PHRASES.into_iter().enumerate() {
+        let left_keys = thai_keys.map(|keys| keys[index].0.as_str());
+        let right_keys = thai_keys.map(|keys| keys[index].1.as_str());
+        let Some(prefix) = phrase_flank(previous, left, left_keys, true, th) else {
             continue;
         };
-        let Some(suffix) = phrase_flank(current, right, false, th) else {
+        let Some(suffix) = phrase_flank(current, right, right_keys, false, th) else {
             continue;
         };
         let before = Zeroizing::new(format!("{previous} {current}"));
@@ -948,11 +967,11 @@ fn joined_contextual_span(previous: &str, current: &str, th: &Dictionary) -> Opt
         }
     }
     // 2. Joined temperature/unit across space: e.g. `วัดที่20 Cแล้วเปรียบเทียบค่า`
-    if !is_well_formed_thai_chunk(previous, th) {
-        if let Some(rest_curr) = current
-            .strip_prefix('C')
-            .or_else(|| current.strip_prefix('ฉ'))
-        {
+    if let Some(rest_curr) = current
+        .strip_prefix('C')
+        .or_else(|| current.strip_prefix('ฉ'))
+    {
+        if !is_well_formed_thai_chunk(previous, th) {
             let tail_th = if is_well_formed_thai_chunk(rest_curr, th) {
                 Some(rest_curr.to_owned())
             } else {
@@ -989,7 +1008,13 @@ fn joined_contextual_span(previous: &str, current: &str, th: &Dictionary) -> Opt
     None
 }
 
-fn phrase_flank(token: &str, term: &str, at_end: bool, th: &Dictionary) -> Option<String> {
+fn phrase_flank(
+    token: &str,
+    term: &str,
+    thai_keys: Option<&str>,
+    at_end: bool,
+    th: &Dictionary,
+) -> Option<String> {
     let strip = |word: &str| {
         if at_end {
             token.strip_suffix(word)
@@ -1001,8 +1026,11 @@ fn phrase_flank(token: &str, term: &str, at_end: bool, th: &Dictionary) -> Optio
         if token.is_ascii() {
             return None;
         }
-        let mapped = Zeroizing::new(en_to_th(term));
-        strip(mapped.as_str()).filter(|_| !segment::is_fully_known(token, th))
+        let flank = match thai_keys {
+            Some(keys) => strip(keys),
+            None => strip(&Zeroizing::new(en_to_th(term))),
+        };
+        flank.filter(|_| !segment::is_fully_known(token, th))
     })?;
     if flank.is_empty() || is_well_formed_thai_chunk(flank, th) {
         return Some(flank.to_owned());

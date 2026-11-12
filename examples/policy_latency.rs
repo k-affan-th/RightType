@@ -8,6 +8,7 @@ use righttype::policy::{self, InputLayout};
 
 const BATCHES: usize = 50;
 const OPS_PER_BATCH: usize = 1_000;
+const AVERAGE_BUDGET: Duration = Duration::from_nanos(6_500);
 const BUDGET: Duration = Duration::from_millis(1);
 
 fn main() {
@@ -69,6 +70,10 @@ fn measure(policy: &str, mut check: impl FnMut(usize)) {
     let average = total / operations;
     println!(
         "production {policy} policy: {operations} ops, average {average:?}, worst batch average {worst_average:?}"
+    );
+    assert!(
+        total <= AVERAGE_BUDGET * operations,
+        "{policy} policy exceeded the {AVERAGE_BUDGET:?} average release budget"
     );
     assert!(
         worst_average < BUDGET,

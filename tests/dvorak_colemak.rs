@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use righttype::dict;
 use righttype::find::Query;
 use righttype::layout::{self, set_english_variant, EnglishVariant};
-use righttype::policy::{detect_token, InputLayout};
+use righttype::policy::{contextual_reading, detect_token, InputLayout};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -60,4 +60,22 @@ fn dvorak_is_detected_both_ways() {
 #[test]
 fn colemak_is_detected_both_ways() {
     check(EnglishVariant::Colemak);
+}
+
+#[test]
+fn contextual_phrases_follow_the_active_layout_after_switching() {
+    with_english(EnglishVariant::Us, || {
+        for variant in [
+            EnglishVariant::Us,
+            EnglishVariant::Dvorak,
+            EnglishVariant::Colemak,
+        ] {
+            set_english_variant(variant);
+            let previous = layout::en_to_th("focus");
+            let current = layout::en_to_th("group");
+            let edit = contextual_reading([Some(&previous), None], &current, dict::thai())
+                .unwrap_or_else(|| panic!("{variant:?}: {previous} {current} did not resolve"));
+            assert_eq!(edit.after.as_str(), "focus group");
+        }
+    });
 }
