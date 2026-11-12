@@ -416,7 +416,7 @@ unsafe fn caps_switch() -> bool {
     activate_layout(to);
     let switched = policy::supported_layout_id(layout_id(effective_layout())) == Some(to);
     if switched {
-        righttype::feedback::dispatch(righttype::feedback::FeedbackKind::LanguageSwitch, "", "", caps_in_password_field());
+        feedback_switch(|| caps_in_password_field());
     }
     if switched && crate::caret::is_enabled() && !caps_in_password_field() {
         crate::overlay::badge_at_caret(match to {
@@ -1653,8 +1653,21 @@ static FEEDBACK_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
 #[inline]
 fn feedback_correction(old: &str, new: &str) {
+    // Off by default: no syscalls unless a Wave 1 flag is on.
+    if !(righttype::feedback::audio_click() || righttype::feedback::liquid_ink()) {
+        return;
+    }
     let pw = unsafe { safety::is_password_field() };
     righttype::feedback::dispatch(righttype::feedback::FeedbackKind::Correction, old, new, pw);
+}
+
+/// A layout flip the hook made on its own (focus-driven or CapsLock tap).
+#[inline]
+fn feedback_switch(pw: impl FnOnce() -> bool) {
+    if !(righttype::feedback::audio_click() || righttype::feedback::liquid_ink()) {
+        return;
+    }
+    righttype::feedback::dispatch(righttype::feedback::FeedbackKind::LanguageSwitch, "", "", pw());
 }
 
 pub fn set_auto_bracket(on: bool) {
@@ -4710,6 +4723,7 @@ unsafe fn apply_contextual_boundary(word: &str, vk: u16) -> bool {
                 });
             }
             crate::stats::record_auto();
+            feedback_correction(before, &edit.after);
             take_down_preview();
             activate_layout(layout_of(&edit.after));
             true
@@ -4763,7 +4777,11 @@ pub unsafe fn switch_layout(layout: policy::InputLayout) {
     if STATE.with(|s| s.try_borrow_mut().is_err()) || INJECTING.load(Ordering::Relaxed) {
         return;
     }
+    let changed = policy::supported_layout_id(layout_id(effective_layout())) != Some(layout);
     activate_layout(layout);
+    if changed {
+        feedback_switch(|| unsafe { safety::is_password_field() });
+    }
 }
 
 /// Keys that move the caret or change text other than by typing after it.
@@ -5524,7 +5542,7 @@ unsafe fn anchor_owned_run(run: &str, boundary_vk: u16) -> Option<String> {
         inject::toggle_capslock();
     }
     crate::stats::record_auto();
-    feedback_correction(&run, &owned.rendered);
+    feedback_correction(run, &owned.rendered);
     ledger_rewrite(
         Path::LiveKept,
         Direction::EnglishToThai,
@@ -5687,6 +5705,7 @@ where
                 set_undo(target.chars().count(), &shown, UndoKind::AutoMidToken);
                 shown.zeroize();
                 crate::stats::record_auto();
+                feedback_correction(&run, &target);
                 ledger_rewrite(
                     Path::LiveKept,
                     Direction::EnglishToThai,

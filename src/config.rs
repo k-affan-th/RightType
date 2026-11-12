@@ -92,6 +92,12 @@ pub struct Config {
     /// Disabled by default (Opt-In). Suppressed automatically in code editors.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_bracket: bool,
+    /// Wave 1: Liquid-Ink caret morph on corrections. Opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable_liquid_ink: bool,
+    /// Wave 1: audio micro-click on corrections/switches. Opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable_audio_click: bool,
     /// Write English prefixes with their hyphen (`re-login`).
     pub fix_hyphens: bool,
     /// Auto shows Thai while the word is being typed. Off: each word is judged
@@ -263,6 +269,8 @@ impl Default for Config {
             guard_fake_keyboards: true,
             snippets: Vec::new(),
             auto_bracket: false,
+            enable_liquid_ink: false,
+            enable_audio_click: false,
             sync_settings: false,
         }
     }
@@ -328,6 +336,7 @@ pub fn apply(cfg: &Config) {
     hook::set_live_typing(cfg.live_typing);
     hook::set_live_typing_in_editors(cfg.live_typing_in_editors);
     hook::set_auto_bracket(cfg.auto_bracket);
+    hook::set_wave1_feedback(cfg.enable_liquid_ink, cfg.enable_audio_click);
     hook::set_deletes_thai_words(cfg.delete_thai_words);
     hook::set_guards_enter(cfg.guard_enter);
     hook::set_chat_apps(cfg.chat_apps.clone());
@@ -627,6 +636,8 @@ pub fn snapshot() -> Config {
         live_typing: hook::live_typing(),
         live_typing_in_editors: hook::live_typing_in_editors(),
         auto_bracket: hook::auto_bracket(),
+        enable_liquid_ink: righttype::feedback::liquid_ink(),
+        enable_audio_click: righttype::feedback::audio_click(),
         delete_thai_words: hook::deletes_thai_words(),
         guard_enter: hook::guards_enter(),
         chat_apps: hook::chat_apps(),
@@ -871,15 +882,16 @@ thai_layout = \"pattachote\"
         let decoded: Config = toml::from_str(&encoded).unwrap();
         assert!(decoded.auto_bracket);
     }
-}
 
     #[test]
     fn wave1_flags_default_false_and_round_trip() {
         let cfg = Config::default();
         assert!(!cfg.enable_liquid_ink && !cfg.enable_audio_click);
-        let mut on = Config::default();
-        on.enable_liquid_ink = true;
-        on.enable_audio_click = true;
+        let on = Config {
+            enable_liquid_ink: true,
+            enable_audio_click: true,
+            ..Config::default()
+        };
         let encoded = toml::to_string(&on).unwrap();
         assert!(encoded.contains("enable_liquid_ink = true"));
         assert!(encoded.contains("enable_audio_click = true"));

@@ -112,15 +112,28 @@ pub fn init_queue(capacity: usize) -> Option<Receiver<Event>> {
     Some(rx)
 }
 
-/// Hook-side entry point: non-blocking, no allocation, never panics.
-#[inline]
-pub fn dispatch(kind: FeedbackKind, old: &str, new: &str, in_password_field: bool) {
-    let audio = AUDIO_ON.load(Ordering::Relaxed);
-    let ink = INK_ON.load(Ordering::Relaxed);
+/// Outcome of one dispatch attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dispatched {
+    Skipped,
+    Queued,
+    Dropped,
+}
+
+/// Injectable core of [`dispatch`]: non-blocking, no allocation, never panics.
+pub fn dispatch_with(
+    tx: Option<&SyncSender<Event>>,
+    audio: bool,
+    ink: bool,
+    kind: FeedbackKind,
+    old: &str,
+    new: &str,
+    in_password_field: bool,
+) -> Dispatched {
     if !audio && !ink {
-        return;
+        return Dispatched::Skipped;
     }
-    let Some(tx) = TX.get() else { return };
+    let Some(tx) = tx else { return Dispatched::Skipped };
     let quarantined = is_quarantined(new, in_password_field) || is_quarantined(old, false);
     let ev = Event {
         kind,
@@ -128,7 +141,25 @@ pub fn dispatch(kind: FeedbackKind, old: &str, new: &str, in_password_field: boo
         old: if quarantined { InlineText::new("") } else { InlineText::new(old) },
         new: if quarantined { InlineText::new("") } else { InlineText::new(new) },
     };
-    if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = tx.try_send(ev) {
+    match tx.try_send(ev) {
+        Ok(()) => Dispatched::Queued,
+        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => Dispatched::Dropped,
+    }
+}
+
+/// Hook-side entry point (process-global flags and queue).
+#[inline]
+pub fn dispatch(kind: FeedbackKind, old: &str, new: &str, in_password_field: bool) {
+    let r = dispatch_with(
+        TX.get(),
+        AUDIO_ON.load(Ordering::Relaxed),
+        INK_ON.load(Ordering::Relaxed),
+        kind,
+        old,
+        new,
+        in_password_field,
+    );
+    if r == Dispatched::Dropped {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -139,10 +170,22 @@ pub fn handle(
     caret: impl FnOnce() -> Option<(i32, i32, f32)>,
     morph: impl FnOnce(&str, &str, MorphMetrics),
 ) {
-    if let Some(s) = choose_sound(ev.kind, ev.quarantined, audio_click()) {
-        crate::audio::play(s);
+    handle_with(ev, audio_click(), liquid_ink(), crate::audio::play, caret, morph)
+}
+
+/// Injectable core of [`handle`].
+pub fn handle_with(
+    ev: &Event,
+    audio: bool,
+    ink: bool,
+    play: impl FnOnce(FeedbackSound),
+    caret: impl FnOnce() -> Option<(i32, i32, f32)>,
+    morph: impl FnOnce(&str, &str, MorphMetrics),
+) {
+    if let Some(s) = choose_sound(ev.kind, ev.quarantined, audio) {
+        play(s);
     }
-    if ev.kind == FeedbackKind::Correction && liquid_ink() && !ev.quarantined {
+    if ev.kind == FeedbackKind::Correction && ink && !ev.quarantined {
         if let Some((x, y, h)) = caret() {
             if should_morph(true, false, Some((x, y))) {
                 morph(ev.old.as_str(), ev.new.as_str(), MorphMetrics::new(x, y, h));
