@@ -315,19 +315,18 @@ const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_millis(150);
 /// Before the keyboard hook handles a key: let the focus worker finish with
 /// the focus events that came before it, for at most `max`. The answers (a
 /// new field, a password field) must apply to the keys typed after the
-/// click; done in the background they arrived a few keys late and the first
-/// word of a field came out wrong (CI). Normally a few milliseconds; a hung
-/// app costs `max` per key, and its keys go nowhere meanwhile anyway.
+/// click; without the wait the first word of a field went uncorrected (CI).
+/// Normally a few milliseconds. A question open longer than `SETTLE_LIMIT`
+/// is an app slow to answer (CI: 3.7 s for a Notepad just started), and
+/// waiting for it on every key made keys queue up until Windows skipped the
+/// hook for some: then there is no wait, and the caller passes the key
+/// through (see [`has_current_answer`]).
 pub fn settle(max: std::time::Duration) {
     let max = crate::hook::budget_left(max);
     let asked = ASKED.load(Ordering::Acquire);
     if ANSWERED.load(Ordering::Acquire) >= asked {
         return;
     }
-    // A question open longer than this is an app slow to answer (CI: 3.7 s
-    // for a Notepad just started). Waiting for it on every key then made
-    // keys queue up until Windows skipped the hook for some (`l;ylfu` seen
-    // as `l;yu`): wait only while the question is fresh.
     let open_for = ASKED_AT
         .lock()
         .ok()
@@ -340,6 +339,13 @@ pub fn settle(max: std::time::Duration) {
     while ANSWERED.load(Ordering::Acquire) < asked && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+/// A newer focus event invalidates the worker's previous answer immediately.
+/// A late answer for an older event cannot make that context current again.
+pub fn has_current_answer() -> bool {
+    let asked = ASKED.load(Ordering::Acquire);
+    ANSWERED.load(Ordering::Acquire) == asked && ASKED.load(Ordering::Acquire) == asked
 }
 
 /// The focus questions (which element, is it a password field, does it
@@ -379,9 +385,6 @@ pub fn moved_at() -> Option<std::time::Instant> {
 
 /// Ask the focus worker to look again (never waits; a pending ask covers it).
 fn wake_worker() {
-    if let Ok(mut at) = LAST_EVENT_AT.lock() {
-        *at = Some(std::time::Instant::now());
-    }
     // The oldest question still open is the one `settle` measures from.
     if ANSWERED.load(Ordering::Acquire) >= ASKED.load(Ordering::Acquire) {
         if let Ok(mut at) = ASKED_AT.lock() {
@@ -389,6 +392,9 @@ fn wake_worker() {
         }
     }
     ASKED.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut at) = LAST_EVENT_AT.lock() {
+        *at = Some(std::time::Instant::now());
+    }
     if let Some(tx) = WORKER.get() {
         let _ = tx.try_send(());
     }
@@ -826,6 +832,11 @@ pub struct TextBox {
 }
 
 impl TextBox {
+    #[cfg(feature = "hook-timing")]
+    pub(crate) fn identity(&self) -> isize {
+        self.hwnd.0 as isize
+    }
+
     /// The focused window of the foreground app, when it is such a box.
     pub fn focused() -> Result<TextBox, &'static str> {
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -1027,6 +1038,17 @@ impl TextBox {
         context: Option<&str>,
         require_confirmation: bool,
     ) -> Result<(), ReplaceError> {
+        self.replace_before_caret_if(delete, text, context, require_confirmation, || true)
+    }
+
+    pub(crate) fn replace_before_caret_if(
+        &self,
+        delete: usize,
+        text: &str,
+        context: Option<&str>,
+        require_confirmation: bool,
+        current: impl Fn() -> bool,
+    ) -> Result<(), ReplaceError> {
         const EM_SETSEL: u32 = 0x00B1;
         const EM_REPLACESEL: u32 = 0x00C2;
         // This runs inside the keyboard hook: every wait here counts toward
@@ -1048,6 +1070,9 @@ impl TextBox {
             return Err(ReplaceError::Untouched("caret position out of reach"));
         }
         let from = start - delete;
+        if !current() {
+            return Err(ReplaceError::Untouched("editing context changed before selection"));
+        }
         #[cfg(debug_assertions)]
         self.trace_around(start, delete);
         self.ask_within(EM_SETSEL, from, start as isize, STEP_MS)
@@ -1063,6 +1088,10 @@ impl TextBox {
                 return Err(ReplaceError::Unknown("caret restoration not acknowledged"));
             }
             return Err(ReplaceError::Untouched("selection did not take"));
+        }
+        if !current() {
+            let _ = self.ask_within(EM_SETSEL, start, start as isize, STEP_MS);
+            return Err(ReplaceError::Unknown("editing context changed before replacement"));
         }
         let mut units: zeroize::Zeroizing<Vec<u16>> =
             zeroize::Zeroizing::new(text.encode_utf16().chain(std::iter::once(0)).collect());

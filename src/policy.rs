@@ -241,6 +241,10 @@ pub fn detect_token(
             if !has_thai || has_latin {
                 return None;
             }
+            let keys = Zeroizing::new(th_to_en(token));
+            if let Some(joined) = joined_prose_reading(token, &keys, token, layout, en, th) {
+                return Some(joined);
+            }
             // Thai text on screen is Thai, whatever its keys spell.
             let is_thai = th.contains(token)
                 || segment::is_fully_known(token, th)
@@ -1283,6 +1287,90 @@ fn contextual_reading_handles_curated_academic_phrases() {
     assert_eq!(*edit.unwrap().after, "sample size");
 }
 
+const JOINED_PROSE_TERMS: [&str; 3] = ["bug", "PR", "Wi-Fi"];
+
+fn joined_prose_reading(
+    token: &str,
+    keys: &str,
+    thai: &str,
+    layout: InputLayout,
+    en: &Dictionary,
+    th: &Dictionary,
+) -> Option<Detection> {
+    if !(5..=64).contains(&keys.len()) || !keys.is_ascii() {
+        return None;
+    }
+    let mut matches = JOINED_PROSE_TERMS
+        .into_iter()
+        .flat_map(|term| keys.match_indices(term))
+        .filter(|(start, _)| *start >= 3);
+    let (start, term) = matches.next()?;
+    if matches.next().is_some()
+        || is_hard_secret(keys)
+        || crate::safety::is_high_entropy_secret(keys)
+        || english::is_word(keys, en)
+        || english::is_email(keys)
+        || english::is_web_address(keys)
+    {
+        return None;
+    }
+
+    let end = start + term.len();
+    let byte_at = |index| thai.char_indices().nth(index).map_or(thai.len(), |(byte, _)| byte);
+    let prefix = &thai[..byte_at(start)];
+    let known_flank = |span: &str, from: usize, to: usize| {
+        is_well_formed_thai_chunk(span, th)
+            && (layout == InputLayout::ThaiKedmanee
+                || !(keys[from..to].len() > 3 && en.contains(&keys[from..to])
+                    || english::is_common(&keys[from..to].to_ascii_lowercase())))
+    };
+    if !known_flank(prefix, 0, start) {
+        return None;
+    }
+    let core_end = keys.trim_end_matches(['!', '?']).len();
+    let (suffix, marks) = [keys.len(), core_end]
+        .into_iter()
+        .filter(|&last| last >= end)
+        .find_map(|last| {
+            let suffix = &thai[byte_at(end)..byte_at(last)];
+            (suffix.is_empty() || known_flank(suffix, end, last))
+                .then_some((suffix, &keys[last..]))
+        })?;
+    if is_well_formed_thai_chunk(thai, th) {
+        return None;
+    }
+    let corrected = format!("{prefix}{term}{suffix}{marks}");
+    (corrected != token).then_some(Detection {
+        corrected,
+        confidence: Confidence::High,
+        evidence: Evidence::ExactDictionary,
+    })
+}
+
+/// Preserve raw keys for boundary recovery if a complete Thai prefix is
+/// followed by a partial or complete joined prose anchor.
+pub(crate) fn has_pending_joined_prose(token: &str, th: &Dictionary) -> bool {
+    if token.is_ascii() || token.chars().count() < 4 {
+        return false;
+    }
+    let keys = Zeroizing::new(th_to_en(token));
+    if !keys.is_ascii() || keys.len() != token.chars().count() {
+        return false;
+    }
+    token
+        .char_indices()
+        .enumerate()
+        .skip(3)
+        .any(|(start, (byte, _))| {
+            let tail = &keys[start..];
+            JOINED_PROSE_TERMS
+                .into_iter()
+                .chain(["KFC"])
+                .any(|term| term.starts_with(tail) || tail.starts_with(term))
+                && is_well_formed_thai_chunk(&token[..byte], th)
+        })
+}
+
 /// Match exact technical spans separated by complete Thai chunks. Work in
 /// physical-key order so the same rule applies on either starting layout.
 /// Multiple complete readings are ambiguous and are left to the usual policy.
@@ -1312,6 +1400,9 @@ pub fn joined_technical_reading(
         InputLayout::ThaiKedmanee => token.to_owned(),
         InputLayout::UsQwerty => en_to_th(&keys),
     };
+    if let Some(joined) = joined_prose_reading(token, &keys, &thai, layout, en, th) {
+        return Some(joined);
+    }
     if is_well_formed_thai_chunk(&thai, th) {
         return None;
     }
@@ -1646,6 +1737,54 @@ pub fn thai_spelling(word: &str, th: &Dictionary) -> Option<String> {
     (fixed != word && th.contains(&fixed)).then_some(fixed)
 }
 
+/// Same-layout fallback after the boundary detectors ruled out a layout fix.
+pub fn adjacent_key_spelling(
+    word: &str,
+    layout: InputLayout,
+    en: &Dictionary,
+    th: &Dictionary,
+) -> Option<String> {
+    if crate::code::is_cli_syntax_token(word) || crate::code::is_markdown_syntax_token(word) {
+        return None;
+    }
+    let mut healed = Zeroizing::new(match layout {
+        InputLayout::UsQwerty => {
+            if english::is_word(word, en) || english::is_derived(word, en) {
+                return None;
+            }
+            crate::keycap_physics::heal(word, crate::layout::english_table(), en)
+                .filter(|candidate| english::is_common(candidate))
+        }
+        InputLayout::ThaiKedmanee => {
+            if is_well_formed_thai_chunk(word, th) || crate::abbrev::reads_as_abbreviation(word, th) {
+                return None;
+            }
+            crate::keycap_physics::heal(
+                word,
+                crate::layout::thai_table(crate::layout::thai_variant()),
+                th,
+            )
+        }
+    }?);
+    // The switch score uses a conservative binary model. Any complete
+    // opposite-layout reading vetoes spelling, even when a caller's other
+    // boundary rules would have declined to switch.
+    let has_switch_reading = match layout {
+        InputLayout::UsQwerty => {
+            let opposite = Zeroizing::new(en_to_th(word));
+            th.contains(&opposite) || is_well_formed_thai_chunk(&opposite, th)
+        }
+        InputLayout::ThaiKedmanee => {
+            let opposite = Zeroizing::new(th_to_en(word));
+            english::is_word(&opposite, en) || english::is_technical(&opposite, en)
+        }
+    };
+    if has_switch_reading {
+        return None;
+    }
+    Some(std::mem::take(&mut *healed))
+}
+
 /// A word typed with CapsLock left on by accident, as the typist meant it
 /// (`intended` is the word as if CapsLock were off), or `None`.
 ///
@@ -1936,13 +2075,8 @@ pub fn live_reading(run: &str, holding_thai: bool, en: &Dictionary, th: &Diction
 
 /// Recovers mismatched closing delimiters caused by cross-layout typing (e.g. "OAuth. -> "OAuth", (Meetingจ -> (Meeting), (Meeting๗ -> (Meeting))
 pub fn recover_asymmetric_delimiters(token: &str) -> Option<String> {
-    if token.chars().count() < 3 {
-        return None;
-    }
-
-    let mut chars: Vec<char> = token.chars().collect();
-    let first = chars[0];
-    let last = *chars.last()?;
+    let mut chars = token.char_indices();
+    let (_, first) = chars.next()?;
 
     let (_expected_open, expected_close, thai_slip_matches): (char, char, &[char]) = match first {
         '"' => ('"', '"', &['.', 'ง']),
@@ -1954,10 +2088,11 @@ pub fn recover_asymmetric_delimiters(token: &str) -> Option<String> {
         _ => return None,
     };
 
-    if thai_slip_matches.contains(&last) {
-        chars.pop();
-        chars.push(expected_close);
-        let recovered: String = chars.into_iter().collect();
+    let (end, last) = chars.next_back()?;
+    if thai_slip_matches.contains(&last) && chars.next().is_some() {
+        let mut recovered = String::with_capacity(end + expected_close.len_utf8());
+        recovered.push_str(&token[..end]);
+        recovered.push(expected_close);
         return Some(recovered);
     }
 

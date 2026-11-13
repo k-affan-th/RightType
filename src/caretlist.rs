@@ -73,6 +73,11 @@ pub fn is_open() -> bool {
     OPEN.load(Ordering::Acquire) != 0
 }
 
+/// Keys are collected while the list opens as well as while it is visible.
+pub(crate) fn takes_keys() -> bool {
+    is_open() || OPENING.load(Ordering::Acquire)
+}
+
 struct List {
     _window: nwg::Window,
     surface: Rc<Surface>,

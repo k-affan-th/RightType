@@ -65,6 +65,8 @@ use crate::{inject, manual, safety};
 /// the hook can recognise and skip our own input with zero timing dependency. The
 /// flag travels *with* the event, unlike a shared "injecting" boolean. ("RTYP")
 pub const INJECT_TAG: usize = 0x5254_5950;
+#[cfg(feature = "hook-timing")]
+pub(crate) const DEFERRED_REPLAY_TAG: usize = 0x5254_4452;
 
 /// Set while we inject, as a secondary guard. The tag above is authoritative.
 pub static INJECTING: AtomicBool = AtomicBool::new(false);
@@ -524,6 +526,289 @@ fn caps_replay_timer_fails_for_test() -> bool {
         && std::env::var_os("RIGHTTYPE_E2E_REPLAY_TIMER_FAILS").is_some()
 }
 
+// Opt-in fixture prototype. The timer dispatches on the message-loop thread
+// after the low-level callback returns. A production dispatcher also needs a
+// replay path that maintains editing state under overload.
+#[cfg(feature = "hook-timing")]
+mod deferred_native {
+    use super::*;
+    use righttype::deferred_edit::{Context, DeferredEdit, Enqueue, Outcome};
+    use zeroize::Zeroizing;
+
+    #[derive(Clone, Copy)]
+    enum Replay {
+        Boundary,
+        Edge(u16, bool, bool),
+    }
+
+    unsafe fn replay(work: Work, outcome: Outcome) {
+        let context = work.context;
+        let field = work.field;
+        let events = work.keys.complete(context, outcome);
+        let edges: Vec<_> = events
+            .into_iter()
+            .flat_map(|event| {
+                match event {
+                    Replay::Boundary => [
+                        Some((VK_SPACE.0, false, false)),
+                        Some((VK_SPACE.0, true, false)),
+                    ],
+                    Replay::Edge(vk, up, extended) => [Some((vk, up, extended)), None],
+                }
+                .into_iter()
+                .flatten()
+            })
+            .collect();
+        if edges.is_empty() {
+            return;
+        }
+        REPLAYING.with(|slot| {
+            let previous = slot.replace(Some(ReplayBatch {
+                context,
+                field,
+                edges: edges.iter().copied().collect(),
+            }));
+            debug_assert!(previous.is_none(), "replay cannot start another replay");
+        });
+        let sent = inject::replay_deferred_events(edges);
+        REPLAYING.with(|slot| slot.take());
+        if !sent {
+            righttype::diag::note("deferred key replay incomplete", &[]);
+            caret_may_have_moved();
+        }
+    }
+
+    struct Work {
+        timer: usize,
+        started: bool,
+        boundary_released: bool,
+        context: Context,
+        field: isize,
+        original: Zeroizing<String>,
+        corrected: Zeroizing<String>,
+        keys: DeferredEdit<Replay, 128>,
+    }
+
+    struct ReplayBatch {
+        context: Context,
+        field: isize,
+        edges: std::collections::VecDeque<(u16, bool, bool)>,
+    }
+
+    pub(super) enum Admission {
+        External,
+        Replay,
+        Stale,
+    }
+
+    thread_local! {
+        static PENDING: RefCell<Option<Work>> = const { RefCell::new(None) };
+        static REPLAYING: RefCell<Option<ReplayBatch>> = const { RefCell::new(None) };
+    }
+
+    pub(super) unsafe fn admit_replayed(kb: &KBDLLHOOKSTRUCT, msg: u32) -> Admission {
+        if kb.dwExtraInfo != DEFERRED_REPLAY_TAG || (kb.flags.0 & LLKHF_INJECTED.0) == 0 {
+            return Admission::External;
+        }
+        let up = msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN;
+        let edge = (kb.vkCode as u16, up, kb.flags.0 & 1 != 0);
+        let destination = REPLAYING.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let batch = slot.as_mut()?;
+            if batch.edges.front() != Some(&edge) {
+                return None;
+            }
+            batch.edges.pop_front();
+            Some((batch.context, batch.field))
+        });
+        let Some((expected, field)) = destination else {
+            return Admission::External;
+        };
+        if destination_is_current(expected, field) {
+            Admission::Replay
+        } else {
+            Admission::Stale
+        }
+    }
+
+    unsafe fn context() -> Context {
+        Context {
+            window: GetForegroundWindow().0 as isize,
+            generation: crate::focus::generation(),
+        }
+    }
+
+    unsafe fn destination_is_current(expected: Context, field: isize) -> bool {
+        context() == expected
+            && crate::focus::has_current_answer()
+            && crate::focus::TextBox::focused().is_ok_and(|target| target.identity() == field)
+    }
+
+    pub(super) unsafe fn schedule(original: &str, corrected: &str) -> bool {
+        if !debug_e2e_accepts_injected() || std::env::var_os("RIGHTTYPE_E2E_DEFER_NATIVE").is_none() {
+            return false;
+        }
+        if REPLAYING.with(|slot| slot.borrow().is_some()) {
+            return false;
+        }
+        if is_current_chat_app()
+            || tags_language_here()
+            || caps_on()
+            || is_down(VK_SHIFT)
+            || is_down(VK_CONTROL)
+            || is_down(VK_MENU)
+        {
+            return false;
+        }
+        let Ok(field) = crate::focus::TextBox::focused() else {
+            return false;
+        };
+        let context = context();
+        let work = Work {
+            timer: 0,
+            started: false,
+            boundary_released: false,
+            context,
+            field: field.identity(),
+            original: Zeroizing::new(original.to_owned()),
+            corrected: Zeroizing::new(corrected.to_owned()),
+            keys: DeferredEdit::new(context, Replay::Boundary),
+        };
+        if PENDING.with(|slot| slot.borrow().is_some()) {
+            return false;
+        }
+        PENDING.with(|slot| *slot.borrow_mut() = Some(work));
+        let timer = if std::env::var_os("RIGHTTYPE_E2E_DEFER_NATIVE_TIMER_FAIL").is_some() {
+            0
+        } else {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(None, 0, 1, Some(finish))
+        };
+        if timer == 0 {
+            PENDING.with(|slot| slot.borrow_mut().take());
+        } else {
+            PENDING.with(|slot| slot.borrow_mut().as_mut().unwrap().timer = timer);
+        }
+        timer != 0
+    }
+
+    pub(super) unsafe fn hold(vk: u16, up: bool, extended: bool) -> bool {
+        if REPLAYING.with(|slot| slot.borrow().is_some()) {
+            return false;
+        }
+        let mut fallback = None;
+        let held = PENDING.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(work) = slot.as_mut() else {
+                return false;
+            };
+            let now = context();
+            if !crate::focus::has_current_answer()
+                || !crate::focus::TextBox::focused().is_ok_and(|field| field.identity() == work.field)
+            {
+                slot.take();
+                return false;
+            }
+            if vk == VK_SPACE.0 && up && !work.boundary_released {
+                work.boundary_released = true;
+                return true;
+            }
+            let edge = Replay::Edge(vk, up, extended);
+            let queued = if work.started {
+                work.keys.enqueue_in_flight(now, edge)
+            } else {
+                work.keys.enqueue(now, edge)
+            };
+            match queued {
+                Enqueue::Held => {
+                    if !work.started && work.keys.remaining() == 0 {
+                        fallback = slot.take();
+                    }
+                    true
+                }
+                Enqueue::FocusChanged => {
+                    slot.take();
+                    false
+                }
+                Enqueue::Full => {
+                    if !work.started {
+                        fallback = slot.take();
+                    }
+                    false
+                }
+            }
+        });
+        if let Some(work) = fallback {
+            replay(work, Outcome::Untouched);
+        }
+        held
+    }
+
+    unsafe extern "system" fn finish(_: HWND, _: u32, timer: usize, _: u32) {
+        let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(None, timer);
+        // Keep an empty batch in the slot during cross-process calls. Nested
+        // keyboard events join that batch until the edit has finished.
+        let Some(work) = PENDING.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let work = slot.as_mut()?;
+            if work.timer != timer || work.started {
+                return None;
+            }
+            work.started = true;
+            Some((
+                work.context,
+                work.field,
+                std::mem::take(&mut work.original),
+                std::mem::take(&mut work.corrected),
+            ))
+        }) else {
+            return;
+        };
+        let (original_context, identity, original, corrected) = work;
+        let valid = || destination_is_current(original_context, identity);
+        let mut outcome = Outcome::Uncertain;
+        if valid() {
+            if !is_enabled() || mode_here() != Some(Mode::Auto) {
+                outcome = Outcome::Untouched;
+            } else if let Ok(field) = crate::focus::TextBox::focused() {
+                let replacement = Zeroizing::new(format!("{} ", corrected.as_str()));
+                outcome = match field.replace_before_caret_if(
+                    original.chars().count(),
+                    &replacement,
+                    Some(&original),
+                    true,
+                    || valid() && is_enabled() && mode_here() == Some(Mode::Auto),
+                ) {
+                    Ok(()) => {
+                        if valid() {
+                            let restore = Zeroizing::new(format!("{} ", original.as_str()));
+                            set_undo(replacement.chars().count(), &restore, UndoKind::AutoWord);
+                            crate::stats::record_auto();
+                            feedback_correction(&original, &corrected);
+                            remember_completed(&corrected, VK_SPACE.0, true);
+                            activate_layout(layout_of(&corrected));
+                        }
+                        Outcome::Applied
+                    }
+                    Err(crate::focus::ReplaceError::Untouched(_)) => Outcome::Untouched,
+                    Err(crate::focus::ReplaceError::Unknown(_)) => Outcome::Uncertain,
+                };
+            }
+        }
+        if let Some(work) = PENDING.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|work| work.timer == timer) {
+                slot.take()
+            } else {
+                None
+            }
+        }) {
+            if valid() {
+                replay(work, outcome);
+            }
+        }
+    }
+}
+
 /// Type rolled-over keys again, each with Shift as it was when it was
 /// pressed: Shift let go meanwhile is pressed with it, Shift pressed
 /// meanwhile (the next letter's) is let go around it.
@@ -612,6 +897,7 @@ pub fn is_enabled() -> bool {
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
     if !on {
+        cancel_layout_sync();
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.buf.clear();
@@ -624,6 +910,11 @@ pub fn set_enabled(on: bool) {
             st.lexical_tracker.reset();
         });
     }
+}
+
+fn cancel_layout_sync() {
+    STATE.with(|state| state.borrow_mut().pending_hkl = None);
+    ENGINE.with(|engine| engine.borrow_mut().quenching.cancel());
 }
 
 pub fn mode() -> Mode {
@@ -2066,6 +2357,8 @@ pub fn held_modifiers() -> Vec<u16> {
 /// The calling thread must run a message loop for the duration of the hook, and
 /// must call [`uninstall`] before exiting.
 pub unsafe fn install() -> windows::core::Result<()> {
+    #[cfg(feature = "hook-timing")]
+    timing::start_writer();
     let hmod = GetModuleHandleW(None)?;
     let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_proc), HINSTANCE(hmod.0), 0)?;
     *HOOK.lock().unwrap() = Some(HookHandle(hook));
@@ -2241,11 +2534,13 @@ unsafe fn keyboard_caret_move() {
 /// `tools/hook_timing.py` summarises it; see docs/HOOK_TIMING.md.
 #[cfg(feature = "hook-timing")]
 mod timing {
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::OnceLock;
 
     const KEYS_KEPT: usize = 1 << 16;
     const SPACES_KEPT: usize = 1 << 12;
-    /// Write the files after this many keys (the write is not timed).
+    /// Publish files after at least this many additional samples.
     const WRITE_EVERY: usize = 250;
 
     #[allow(clippy::declare_interior_mutable_const)]
@@ -2255,19 +2550,40 @@ mod timing {
     static KEYS_N: AtomicUsize = AtomicUsize::new(0);
     static SPACES_N: AtomicUsize = AtomicUsize::new(0);
 
+    pub fn start_writer() {
+        static WRITER: OnceLock<()> = OnceLock::new();
+        let Some(path) = std::env::var_os("RIGHTTYPE_PERF_FILE") else {
+            return;
+        };
+        WRITER.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("hook-timing".into())
+                .spawn(move || {
+                    let mut written = 0;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        let count = KEYS_N.load(Ordering::Acquire);
+                        if count - written >= WRITE_EVERY {
+                            write_files(PathBuf::from(&path), count);
+                            written = count;
+                        }
+                    }
+                });
+        });
+    }
+
     /// One call of the hook took `nanos`; `space` marks a typed Space, where
     /// the word being finished is judged.
     pub fn record(nanos: u128, space: bool) {
         let ns = nanos.min(u32::MAX as u128) as u32;
-        let i = KEYS_N.fetch_add(1, Ordering::Relaxed);
-        KEYS[i % KEYS_KEPT].store(ns, Ordering::Relaxed);
+        let i = KEYS_N.load(Ordering::Relaxed);
         if space {
-            let j = SPACES_N.fetch_add(1, Ordering::Relaxed);
+            let j = SPACES_N.load(Ordering::Relaxed);
             SPACES[j % SPACES_KEPT].store(ns, Ordering::Relaxed);
+            SPACES_N.store(j + 1, Ordering::Release);
         }
-        if (i + 1) % WRITE_EVERY == 0 {
-            write_files();
-        }
+        KEYS[i % KEYS_KEPT].store(ns, Ordering::Relaxed);
+        KEYS_N.store(i + 1, Ordering::Release);
     }
 
     fn lines(samples: &[AtomicU32], count: usize) -> String {
@@ -2279,14 +2595,11 @@ mod timing {
         out
     }
 
-    fn write_files() {
-        let Some(path) = std::env::var_os("RIGHTTYPE_PERF_FILE") else {
-            return;
-        };
-        let _ = std::fs::write(&path, lines(&KEYS, KEYS_N.load(Ordering::Relaxed)));
-        let mut spaces = path;
+    fn write_files(path: PathBuf, count: usize) {
+        let _ = std::fs::write(&path, lines(&KEYS, count));
+        let mut spaces = path.into_os_string();
         spaces.push(".space");
-        let _ = std::fs::write(spaces, lines(&SPACES, SPACES_N.load(Ordering::Relaxed)));
+        let _ = std::fs::write(spaces, lines(&SPACES, SPACES_N.load(Ordering::Acquire)));
     }
 }
 
@@ -2380,18 +2693,33 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
         }
         // Skip anything we generated: our tag is authoritative and timing-free.
         let externally_injected = (kb.flags.0 & LLKHF_INJECTED.0) != 0;
+        #[cfg(feature = "hook-timing")]
+        let replayed = match deferred_native::admit_replayed(kb, msg) {
+            deferred_native::Admission::External => false,
+            deferred_native::Admission::Replay => true,
+            deferred_native::Admission::Stale => return LRESULT(1),
+        };
+        #[cfg(not(feature = "hook-timing"))]
+        let replayed = false;
         // Keys other programs send are not typing: a password manager's
         // auto-type must never reach the word buffer. Two kinds are still
         // wanted (see `injected_wanted`).
         let injected_ignored = externally_injected
             && kb.dwExtraInfo != INJECT_TAG
+            && !replayed
             && !debug_e2e_accepts_injected()
             && !injected_wanted(kb);
         if wparam.0 as u32 == WM_KEYDOWN && kb.dwExtraInfo != INJECT_TAG {
             note_key_source(injected_ignored, !externally_injected, kb.time);
         }
-        let ours =
-            kb.dwExtraInfo == INJECT_TAG || injected_ignored || INJECTING.load(Ordering::Relaxed);
+        #[cfg(feature = "hook-timing")]
+        let unrecognized_replay = kb.dwExtraInfo == DEFERRED_REPLAY_TAG && !replayed;
+        #[cfg(not(feature = "hook-timing"))]
+        let unrecognized_replay = false;
+        let ours = kb.dwExtraInfo == INJECT_TAG
+            || injected_ignored
+            || unrecognized_replay
+            || (!replayed && INJECTING.load(Ordering::Relaxed));
         if ours {
             let msg = wparam.0 as u32;
             let up = msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN;
@@ -2425,7 +2753,7 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
             // passed on or is being decided already (CI: `เรียนo`, the `o`
             // that finished `giupo` typed after the fix).
             let event = (kb.vkCode, kb.time, wparam.0 as u32);
-            if nested && SEEN.with(|s| s.borrow().contains(&event)) {
+            if nested && !replayed && SEEN.with(|s| s.borrow().contains(&event)) {
                 e2e_trace(format!(
                     "key vk={:#x} handed to the hook again: dropped",
                     kb.vkCode
@@ -3100,6 +3428,10 @@ unsafe fn is_layout_switch_trigger(vk: u16) -> bool {
 unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     let vk = kb.vkCode as u16;
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+    #[cfg(feature = "hook-timing")]
+    if deferred_native::hold(vk, !down, kb.flags.0 & 1 != 0) {
+        return true;
+    }
     // Windows repeats a held key as more key-downs; only a release ends it.
     let repeat = if down {
         HELD_KEY.swap(vk, Ordering::Relaxed) == vk
@@ -3186,14 +3518,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     if capture_key(vk) {
         return true;
     }
-    // Autonomous key quenching: buffer physical keystrokes arriving while an OS layout
-    // switch is actively in-flight (20-40 ms), avoiding dropped or garbled keys at high WPM.
-    if !repeat && ENGINE.with(|e| e.borrow().quenching.is_quenching()) {
-        if let Some(ch) = translate(vk, kb.scanCode as u16) {
-            ENGINE.with(|e| e.borrow_mut().quenching.push_in_flight(ch));
-            return true;
-        }
-    }
     if !repeat {
         shortcut_keys_pressed(vk);
     }
@@ -3202,12 +3526,15 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     }
     // A key-based flip sends a tagged Shift-up before it deletes text.
     // Another Backspace tap must still see Shift until the user's own key-up.
-    let shift = is_down(VK_SHIFT) || (vk == VK_BACK.0 && FLIP_SHIFT.with(|held| held.get() != 0));
-    let action = hotkeys().action_for(vk, is_down(VK_CONTROL), shift, is_down(VK_MENU));
+    let shift_down = is_down(VK_SHIFT);
+    let ctrl_down = is_down(VK_CONTROL);
+    let alt_down = is_down(VK_MENU);
+    let shift = shift_down || (vk == VK_BACK.0 && FLIP_SHIFT.with(|held| held.get() != 0));
+    let action = hotkeys().action_for(vk, ctrl_down, shift, alt_down);
     if let Some(a) = action {
         HOTKEYS_SEEN.fetch_or(1 << a as u32, Ordering::Relaxed);
     }
-    if !is_modifier(vk) && is_down(VK_SHIFT) && (is_down(VK_CONTROL) || is_down(VK_MENU)) {
+    if !is_modifier(vk) && shift_down && (ctrl_down || alt_down) {
         let hkl = STATE.with(|s| s.borrow().last_hkl);
         SHORTCUT.with(|c| c.set(Some((Instant::now(), hkl))));
     }
@@ -3216,8 +3543,8 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // (arrows, Enter, 1–9, typing to search, Esc), so it works without a
     // mouse. Its own hotkey still closes it.
     if action != Some(Action::Palette)
-        && !is_down(VK_CONTROL)
-        && !is_down(VK_MENU)
+        && !ctrl_down
+        && !alt_down
         && crate::palette::is_open()
     {
         let ch = translate(vk, kb.scanCode as u16);
@@ -3225,7 +3552,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             return true;
         }
     }
-    if !is_down(VK_CONTROL) && !is_down(VK_MENU) {
+    if (crate::sheet::takes_keys() || crate::caretlist::takes_keys())
+        && !ctrl_down
+        && !alt_down
+    {
         let ch = translate(vk, kb.scanCode as u16);
         if crate::sheet::key(vk, ch) || crate::caretlist::key(vk, ch) {
             return true;
@@ -3380,6 +3710,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // back ON, and even from inside a password field or blacklisted app.
     if action == Some(Action::Panic) {
         let now_on = !ENABLED.fetch_xor(true, Ordering::Relaxed);
+        if !now_on {
+            cancel_layout_sync();
+        }
         crate::overlay::show(righttype::i18n::tr(if now_on {
             righttype::i18n::T::ToastOn
         } else {
@@ -3391,6 +3724,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
 
     // Master switch: when disabled, pass everything through untouched.
     if !ENABLED.load(Ordering::Relaxed) {
+        if ENGINE.with(|engine| engine.borrow().quenching.is_quenching()) {
+            cancel_layout_sync();
+        }
         e2e_trace("key passed through: disabled".to_string());
         return false;
     }
@@ -3434,9 +3770,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // has a run for. Withdrawing is right under either reading of the chord.
     if is_layout_switch_trigger(vk) {
         withdraw_owned_run();
+        cancel_layout_sync();
         STATE.with(|s| {
             let mut st = s.borrow_mut();
-            st.pending_hkl = None;
             st.buf.clear();
             st.mark = TokenMark::Plain;
             st.recent.clear();
@@ -3444,11 +3780,26 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         });
     }
 
-    // If focus or layout changed since the last key, the buffered word is stale
-    // (the focus worker's answer about this key's field first).
+    // The focus worker's answer about this key's field first: a short wait,
+    // so the first word typed after a click is still corrected. If the
+    // answer is still not in, pass keys through and discard the whole token,
+    // so a later answer cannot make us rewrite just its suffix.
     crate::focus::settle(Duration::from_millis(60));
-    sync_context();
-    note_keyboard(effective_layout());
+    thread_local! {
+        static FOCUS_PASSTHROUGH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let boundary = vk == VK_SPACE.0 || vk == VK_TAB.0 || vk == VK_RETURN.0;
+    if !crate::focus::has_current_answer() {
+        cancel_layout_sync();
+        caret_may_have_moved();
+        FOCUS_PASSTHROUGH.with(|pending| pending.set(!boundary));
+        return false;
+    }
+    let (queued, layout) = sync_context();
+    if FOCUS_PASSTHROUGH.with(|pending| pending.replace(false)) {
+        STATE.with(|state| state.borrow_mut().buf.discard_token());
+    }
+    note_keyboard(layout);
 
     // CapsLock as the language key (a tap switches, a hold is CapsLock, a key
     // pressed meanwhile comes out in the new language). Ahead of the
@@ -3491,6 +3842,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         || safety::is_password_field()
         || crate::focus::is_password_field()
     {
+        cancel_layout_sync();
         e2e_trace(format!(
             "key passed through: sensitive_app={} native_password={} uia_protected={}",
             STATE.with(|s| s.borrow().sensitive_app),
@@ -3522,6 +3874,26 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         ghost_forget();
         return false;
     };
+    if mode_now == Mode::Auto && !queued.is_empty() {
+        let queued_text = zeroize::Zeroizing::new(queued.iter().collect::<String>());
+        inject::inject_reversal(0, &queued_text);
+    }
+    // Poll the actual HKL before intercepting another key. Otherwise the
+    // quenching fast path can swallow the very key that would confirm a switch.
+    if !repeat
+        && action.is_none()
+        && mode_now == Mode::Auto
+        && !is_down(VK_CONTROL)
+        && !is_down(VK_MENU)
+        && ENGINE.with(|engine| engine.borrow().quenching.is_quenching())
+    {
+        let hwnd = GetForegroundWindow();
+        let actual = GetKeyboardLayout(GetWindowThreadProcessId(hwnd, None));
+        if let Some(ch) = translate_in_layout(vk, kb.scanCode as u16, actual) {
+            ENGINE.with(|engine| engine.borrow_mut().quenching.push_in_flight(ch));
+            return true;
+        }
+    }
 
     // The grave key types its character (`, ~, or _ % on the Thai keyboard)
     // instead of switching the language, when the typist asked for that:
@@ -3769,7 +4141,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         return true;
     }
 
-    let Some(key) = classify(vk, kb.scanCode as u16) else {
+    let Some(key) = classify(vk, kb.scanCode as u16, layout) else {
         e2e_trace(format!("key vk={vk:#x} not classified"));
         // Something we cannot follow (a dead key, a function key): the text
         // before the caret may not be what we recorded. A modifier pressed on
@@ -3832,7 +4204,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         })
     };
 
-    let reversal_layout = current_layout_id()
+    let reversal_layout = policy::flip_layout_id(layout_id(layout))
         .map(righttype::reversal::Layout::from)
         .unwrap_or(righttype::reversal::Layout::English);
 
@@ -3954,10 +4326,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         completed
     });
     let Some(mut word) = completed else {
+        let input_layout = policy::supported_layout_id(layout_id(layout));
         if matches!(key, Key::Char(_))
             && mode_now == Mode::Auto
-            && policy::supported_layout_id(layout_id(effective_layout()))
-                == Some(policy::InputLayout::ThaiKedmanee)
+            && input_layout == Some(policy::InputLayout::ThaiKedmanee)
             && !caps_on()
             && correct_live_english()
         {
@@ -3977,9 +4349,13 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         // Backspace through keeps the screen and the buffer in step, and the
         // next key (or the boundary) reads the word again.
         if let Key::Char(_) = key {
-            let run = STATE.with(|s| s.borrow().buf.current().to_string());
-            if !run.is_empty() {
-                let action = ENGINE.with(|e| e.borrow_mut().evaluate_token(&run, false));
+            let action = STATE.with(|state| {
+                let state = state.borrow();
+                let run = state.buf.current();
+                (!run.is_empty())
+                    .then(|| ENGINE.with(|engine| engine.borrow_mut().evaluate_token(run, false)))
+            });
+            if let Some(action) = action {
                 if let righttype::decoder::DecodeAction::ImmediateHardCorrection { replace_len, insert, target_layout_is_thai } = action {
                     inject::apply(replace_len, &insert, None);
                     STATE.with(|s| {
@@ -4437,6 +4813,32 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
 
+    if detection.is_none()
+        && !seed_run
+        && !converted
+        && mode_now == Mode::Auto
+        && fixes_spelling()
+        && !caps_on()
+        && !crate::focus::completes_inline()
+        && !SPELLING_KEPT.with(|kept| kept.borrow().contains(&word))
+        && ENGINE.with(|engine| {
+            engine.borrow().domain.current_domain()
+                & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)
+                == 0
+        })
+    {
+        if let Some(fixed) = active_layout.and_then(|layout| {
+            policy::adjacent_key_spelling(&word, layout, dict::english(), dict::thai())
+        }) {
+            spelling = Some((word.clone(), fixed.clone()));
+            detection = Some(righttype::detect::Detection {
+                corrected: fixed,
+                confidence: righttype::detect::Confidence::High,
+                evidence: righttype::detect::Evidence::ExactDictionary,
+            });
+        }
+    }
+
     // Auto mode commits only at this boundary; Manual mode retains the token for
     // Shift+Backspace.
     let mode_for_word = if caps_accident && mode_now != Mode::Auto {
@@ -4475,6 +4877,17 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     LAST_WHY.store(why as u8, Ordering::Relaxed);
     let swallow = match (mode_for_word, detection) {
         (Mode::Auto, Some(d)) => {
+            #[cfg(feature = "hook-timing")]
+            if mode_now == Mode::Auto
+                && vk == VK_SPACE.0
+                && spelling.is_none()
+                && !caps_accident
+                && mark != TokenMark::DeferredEnglish
+                && deferred_native::schedule(&word, &d.corrected)
+            {
+                word.zeroize();
+                return true;
+            }
             let mut corrected = d.corrected.clone();
             let deferred = mark == TokenMark::DeferredEnglish;
             let done = maybe_correct(&word, Some(vk), d, deferred);
@@ -5886,7 +6299,7 @@ where
 }
 
 /// Translate a raw key into a [`Key`] for the buffer, or `None` to ignore it.
-unsafe fn classify(vk: u16, scan: u16) -> Option<Key> {
+unsafe fn classify(vk: u16, scan: u16, layout: HKL) -> Option<Key> {
     if is_modifier(vk) {
         return None;
     }
@@ -5924,7 +6337,7 @@ unsafe fn classify(vk: u16, scan: u16) -> Option<Key> {
     ) {
         return Some(Key::Reset);
     }
-    translate(vk, scan).map(Key::Char)
+    translate_in_layout(vk, scan, layout).map(Key::Char)
 }
 
 /// The character the keystroke means, using the foreground layout and the
@@ -5933,12 +6346,15 @@ unsafe fn classify(vk: u16, scan: u16) -> Option<Key> {
 /// put back "as typed" is shown with CapsLock again
 /// ([`policy::shown_with_caps`]).
 unsafe fn translate(vk: u16, scan: u16) -> Option<char> {
+    translate_in_layout(vk, scan, effective_layout())
+}
+
+unsafe fn translate_in_layout(vk: u16, scan: u16, hkl: HKL) -> Option<char> {
     let mut state = [0u8; 256];
     if is_down(VK_SHIFT) {
         state[VK_SHIFT.0 as usize] = 0x80;
     }
 
-    let hkl = effective_layout();
     let mut out = [0u16; 8];
     let n = ToUnicodeEx(vk as u32, scan as u32, &state, &mut out, 0, hkl);
     if n == 1 {
@@ -5951,7 +6367,7 @@ unsafe fn translate(vk: u16, scan: u16) -> Option<char> {
 
 /// Drop the buffered word if the focused window or keyboard layout changed since
 /// the previous key — the buffer only describes one editing context at a time.
-unsafe fn sync_context() {
+unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
     let hwnd = GetForegroundWindow();
     let tid = GetWindowThreadProcessId(hwnd, None);
     let hwnd_i = hwnd.0 as isize;
@@ -5965,23 +6381,29 @@ unsafe fn sync_context() {
     // manual user layout switch that would wipe the current token buffer.
     let actual = GetKeyboardLayout(tid).0 as isize;
     let focus_generation = crate::focus::generation();
+    let mut queued = zeroize::Zeroizing::new(Vec::new());
     let hkl_i = STATE.with(|s| {
         let mut st = s.borrow_mut();
         match st.pending_hkl {
             Some(p) if !p.belongs_to(hwnd_i, focus_generation) => {
                 st.pending_hkl = None;
+                ENGINE.with(|engine| engine.borrow_mut().quenching.cancel());
                 actual
             }
-            Some(p) if p.hkl != actual && p.since.elapsed() < PENDING_LAYOUT_GRACE => p.hkl,
             Some(p) => {
+                if p.hkl == actual {
+                    *queued = ENGINE.with(|e| e.borrow_mut().quenching.acknowledge_os_layout());
+                } else {
+                    let expired = ENGINE.with(|e| e.borrow_mut().quenching.check_timeout());
+                    if let Some(raw) = expired {
+                        *queued = raw;
+                    } else if p.since.elapsed() < PENDING_LAYOUT_GRACE {
+                        return p.hkl;
+                    }
+                }
                 st.pending_hkl = None;
                 if p.hkl != actual && st.last_hkl == p.hkl {
                     st.last_hkl = actual;
-                }
-                let in_flight = ENGINE.with(|e| e.borrow_mut().quenching.acknowledge_os_layout());
-                if !in_flight.is_empty() {
-                    let text: String = in_flight.into_iter().collect();
-                    inject::apply(0, &text, None);
                 }
                 actual
             }
@@ -6101,6 +6523,7 @@ unsafe fn sync_context() {
             st.app_exe = exe;
         });
     }
+    (queued, HKL(hkl_i as _))
 }
 
 /// The layout the focused app is typing in *now*: our own switch request while
@@ -6420,15 +6843,15 @@ mod tests {
     #[test]
     fn classify_modifiers_return_none_and_do_not_reset() {
         unsafe {
-            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0, 0), None);
-            assert_eq!(super::classify(0xA2, 0), None); // VK_LCONTROL
-            assert_eq!(super::classify(0xA3, 0), None); // VK_RCONTROL
-            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0, 0), None);
-            assert_eq!(super::classify(0xA4, 0), None); // VK_LMENU
-            assert_eq!(super::classify(0xA5, 0), None); // VK_RMENU
-            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0, 0), None);
-            assert_eq!(super::classify(0xA0, 0), None); // VK_LSHIFT
-            assert_eq!(super::classify(0xA1, 0), None); // VK_RSHIFT
+            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None);
+            assert_eq!(super::classify(0xA2, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None); // VK_LCONTROL
+            assert_eq!(super::classify(0xA3, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None); // VK_RCONTROL
+            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None);
+            assert_eq!(super::classify(0xA4, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None); // VK_LMENU
+            assert_eq!(super::classify(0xA5, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None); // VK_RMENU
+            assert_eq!(super::classify(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None);
+            assert_eq!(super::classify(0xA0, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None); // VK_LSHIFT
+            assert_eq!(super::classify(0xA1, 0, windows::Win32::UI::Input::KeyboardAndMouse::HKL::default()), None); // VK_RSHIFT
         }
     }
     #[test]

@@ -78,9 +78,12 @@ impl DualHypothesisDecoder {
         // Before checking impossible Thai clusters, heal intra-Thai typos (mark inversions,
         // Sara Am variations, chatter mark deduplication, or Kedmanee shift slips).
         // Only tokens that do not start with a floating mark (which are English slips) are candidates.
-        if !starts_with_floating_mark(token) {
+        if !token.is_ascii() && !starts_with_floating_mark(token) {
             let healed = thai_text::heal_orthotactics(token);
             if healed != token {
+                if !at_boundary && crate::policy::has_pending_joined_prose(token, dict::thai()) {
+                    return DecodeAction::KeepAsIs;
+                }
                 let replace_len = token.chars().count();
                 if at_boundary {
                     return DecodeAction::ConvertBoundary {
@@ -100,7 +103,10 @@ impl DualHypothesisDecoder {
 
         // 3. Hard Orthotactic Invariant:
         // Impossible Thai clusters immediately trigger ImmediateHardCorrection even when at_boundary == false.
-        if is_impossible_thai_cluster(token) {
+        if !token.is_ascii() && is_impossible_thai_cluster(token) {
+            if !at_boundary && crate::policy::has_pending_joined_prose(token, dict::thai()) {
+                return DecodeAction::KeepAsIs;
+            }
             let insert = th_to_en(token);
             let replace_len = token.chars().count();
             if at_boundary {
@@ -254,17 +260,14 @@ fn is_repetition_or_abbrev(c: char) -> bool {
 
 /// Detects impossible Thai clusters violating phonotactics and orthotactic rules.
 pub fn is_impossible_thai_cluster(s: &str) -> bool {
-    let thai_chars: Vec<char> = s
+    let mut thai_chars = s
         .chars()
-        .filter(|&c| ('\u{0E00}'..='\u{0E7F}').contains(&c))
-        .collect();
-
-    if thai_chars.is_empty() {
+        .filter(|&c| ('\u{0E00}'..='\u{0E7F}').contains(&c));
+    let Some(first) = thai_chars.next() else {
         return false;
-    }
+    };
 
     // Rule 1: Floating marks / vowels at the start of the token
-    let first = thai_chars[0];
     if is_tone(first)
         || is_upper_vowel(first)
         || is_lower_vowel(first)
@@ -276,9 +279,7 @@ pub fn is_impossible_thai_cluster(s: &str) -> bool {
     }
 
     // Rule 2: Examine adjacent Thai character sequences
-    for window in thai_chars.windows(2) {
-        let c1 = window[0];
-        let c2 = window[1];
+    for (c1, c2) in std::iter::once(first).chain(thai_chars.clone()).zip(thai_chars) {
 
         // Duplicate following vowels: ะะ, าา, ำำ, ๅๅ, ๆๆ, ์์
         if (c1 == '\u{0E30}' && c2 == '\u{0E30}')

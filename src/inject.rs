@@ -505,6 +505,24 @@ pub unsafe fn replay_key(vk: u16) -> bool {
     send(&[down, up])
 }
 
+#[cfg(feature = "hook-timing")]
+pub(crate) unsafe fn replay_deferred_events(
+    events: impl IntoIterator<Item = (u16, bool, bool)>,
+) -> bool {
+    let inputs: Vec<_> = events
+        .into_iter()
+        .map(|(vk, up, extended)| {
+            let mut input = key(vk, up);
+            input.Anonymous.ki.dwExtraInfo = crate::hook::DEFERRED_REPLAY_TAG;
+            if extended {
+                input.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            input
+        })
+        .collect();
+    inputs.is_empty() || SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len()
+}
+
 /// Inject closing delimiter character followed by VK_LEFT to place the caret
 /// between the opened and closed delimiter pair. Zero heap allocations.
 ///

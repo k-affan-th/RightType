@@ -89,6 +89,8 @@ pub struct Engine<'d> {
     /// Render Thai while the word is still being typed. Off = judge each word
     /// only at its boundary (a word-end mode).
     pub live: bool,
+    /// Opt in to adjacent-key healing at word boundaries.
+    pub spelling_healing: bool,
     pending: Edit,
     /// The kind of field being typed in, as the ledger names it.
     pub field: Field,
@@ -131,6 +133,7 @@ impl<'d> Engine<'d> {
             ledger: crate::ledger::Ledger::new(),
             caps: false,
             live: true,
+            spelling_healing: false,
             pending: Edit::default(),
             field: Field::Edit,
         }
@@ -430,7 +433,8 @@ impl<'d> Engine<'d> {
             policy::detect_token(&word, self.layout, self.en, self.th)
         };
         let corrected = detection.as_ref().map(|d| d.corrected.as_str());
-        if self.seed.observe_candidate(&word, corrected) {
+        let seed_run = self.seed.observe_candidate(&word, corrected);
+        if seed_run {
             detection = None;
         }
         if let Some(d) = detection.as_mut() {
@@ -450,6 +454,21 @@ impl<'d> Engine<'d> {
                 self.edit(word.chars().count(), &format!("{meant}{boundary}"));
                 self.pending.consumed = true;
                 self.caps = false;
+                return;
+            }
+        }
+        if detection.is_none()
+            && self.spelling_healing
+            && !seed_run
+            && !converted
+            && !self.caps
+            && self.field == Field::Edit
+        {
+            if let Some(fixed) =
+                policy::adjacent_key_spelling(&word, self.layout, self.en, self.th)
+            {
+                self.edit(word.chars().count(), &format!("{fixed}{boundary}"));
+                self.pending.consumed = true;
                 return;
             }
         }

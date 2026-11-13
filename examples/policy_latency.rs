@@ -51,6 +51,24 @@ fn main() {
             th,
         ));
     });
+
+    let joined = [
+        ("cdhbug", InputLayout::UsQwerty),
+        ("เปิดญฑด่วน", InputLayout::ThaiKedmanee),
+    ];
+    measure("joined prose", |index| {
+        let (token, layout) = joined[index % joined.len()];
+        black_box(policy::detect_token(token, layout, en, th));
+    });
+
+    let slips = [
+        ("hrllo", InputLayout::UsQwerty),
+        ("กางเดง", InputLayout::ThaiKedmanee),
+    ];
+    measure("adjacent-key spelling", |index| {
+        let (token, layout) = slips[index % slips.len()];
+        black_box(policy::adjacent_key_spelling(token, layout, en, th));
+    });
 }
 
 fn measure(policy: &str, mut check: impl FnMut(usize)) {

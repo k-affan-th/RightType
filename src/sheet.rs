@@ -123,6 +123,10 @@ pub fn is_open() -> bool {
     CURRENT.with(|c| c.borrow().is_some())
 }
 
+pub(crate) fn takes_keys() -> bool {
+    OPEN.load(std::sync::atomic::Ordering::Acquire) != 0
+}
+
 /// The shortcuts in the app's classic menu bar: "&Save\tCtrl+S".
 fn menu_shortcuts(hwnd: HWND) -> Vec<Entry> {
     unsafe fn walk(menu: HMENU, depth: u32, out: &mut Vec<Entry>) {

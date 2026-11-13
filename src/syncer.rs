@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crate::decoder::{DecodeAction, DualHypothesisDecoder};
 use crate::domain::DomainManager;
 use crate::momentum::MomentumEngine;
+use zeroize::Zeroize;
 
 /// Default grace window for OS layout acknowledgment (150 ms).
 pub const DEFAULT_QUENCH_TIMEOUT: Duration = Duration::from_millis(150);
@@ -107,10 +108,17 @@ impl KeyQuenchingBuffer {
     /// Mark the beginning of an asynchronous layout transition.
     /// In-flight keystrokes arriving before acknowledgment will be quenched.
     pub fn begin_sync(&mut self, target_is_thai: bool) {
+        self.cancel();
         self.quenching = true;
         self.target_is_thai = target_is_thai;
         self.sync_started = Some(Instant::now());
-        self.buffer.clear();
+    }
+
+    /// A focus change invalidates buffered input for the old field.
+    pub fn cancel(&mut self) {
+        self.quenching = false;
+        self.sync_started = None;
+        self.buffer.zeroize();
     }
 
     /// Check if the buffer is actively quenching in-flight keys.

@@ -244,11 +244,11 @@ texts! {
     PaletteHistoryHint => "Recent words · Space ticks more than one · Enter flips them", "คำล่าสุด · Space เลือกหลายคำ · Enter แปลงคำที่เลือก";
     ToastSpellingFixed => "Spelling: {wrong} → {right} · Backspace or Shift+Backspace puts it back", "แก้คำสะกด: {wrong} → {right} · กด Backspace หรือ Shift+Backspace เพื่อคืนคำเดิม";
     ToastSpellingKept => "Put back as typed — “{word}” will not be changed again", "คืนคำที่พิมพ์ไว้แล้ว จะไม่แก้ “{word}” อีก";
-    PaletteSpelling => "Fix common Thai misspellings", "แก้คำไทยที่สะกดผิดบ่อย";
-    RowSpelling => "Fix common Thai misspellings", "แก้คำไทยที่สะกดผิดบ่อย";
-    SubSpellingShort => "Fixes about 60 common misspellings in Auto.", "แก้คำสะกดผิดที่พบบ่อยราว 60 คำ ในโหมดอัตโนมัติ";
+    PaletteSpelling => "Fix spelling and adjacent-key typos", "แก้คำสะกดและการกดปุ่มข้างเคียง";
+    RowSpelling => "Fix spelling and adjacent-key typos", "แก้คำสะกดและการกดปุ่มข้างเคียง";
+    SubSpellingShort => "Fixes common Thai misspellings and clear typing slips in Auto.", "แก้คำไทยที่มักสะกดผิดและคำที่กดปุ่มข้างเคียงผิดในโหมดอัตโนมัติ";
     InfoMore => "More information", "ข้อมูลเพิ่มเติม";
-    SubSpelling => "อนุญาติ → อนุญาต and about 60 more, in Auto. Each fix is shown; Backspace right after puts it back.", "เช่น อนุญาติ → อนุญาต และอีกราว 60 คำ (โหมดอัตโนมัติ) แจ้งทุกครั้งที่แก้ กด Backspace ทันทีเพื่อคืนคำเดิม";
+    SubSpelling => "In Auto, fixes common Thai misspellings and clear adjacent-key slips in Thai or English. Press Backspace right after a fix to restore what you typed.", "ในโหมดอัตโนมัติ จะแก้คำไทยที่มักสะกดผิดและคำไทยหรืออังกฤษที่กดปุ่มข้างเคียงผิด กด Backspace ทันทีเพื่อคืนคำที่พิมพ์";
     PaletteFieldOff => "Off in this field", "ปิดเฉพาะช่องนี้";
     PaletteFieldOn => "On again in this field", "เปิดในช่องนี้อีกครั้ง";
     ToastFieldOff => "Off in this field until RightType restarts — the rest of the app still works", "ปิดในช่องนี้แล้ว (จนกว่าจะปิด RightType) ช่องอื่นในแอปยังทำงานตามปกติ";

@@ -79,11 +79,16 @@ impl Dictionary {
                 buf[i] = b.to_ascii_lowercase();
             }
             if let Ok(key) = std::str::from_utf8(&buf[..len]) {
-                return self.words.contains(key) || self.overlay_contains(key);
+                return self.contains_normalized(key);
             }
         }
         let key = normalize(word);
-        self.words.contains(key.as_str()) || self.overlay_contains(&key)
+        self.contains_normalized(&key)
+    }
+
+    /// Lookup for callers that already have a trimmed, lowercase token.
+    pub(crate) fn contains_normalized(&self, key: &str) -> bool {
+        self.words.contains(key) || self.overlay_contains(key)
     }
 
     /// Teach this dictionary a word at runtime. Returns `true` if it was new.

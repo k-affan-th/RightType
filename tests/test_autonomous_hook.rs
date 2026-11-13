@@ -46,6 +46,21 @@ fn test_autonomous_hook_deferred_boundary_mid_word() {
 }
 
 #[test]
+fn changing_fields_discards_keys_waiting_for_a_layout_switch() {
+    let mut engine = AutonomousEngine::new();
+    engine.quenching.begin_sync(true);
+    engine.quenching.push_in_flight('d');
+    engine.quenching.cancel();
+
+    assert!(!engine.quenching.is_quenching());
+    assert!(engine.quenching.acknowledge_os_layout().is_empty());
+
+    engine.quenching.begin_sync(true);
+    engine.quenching.push_in_flight('k');
+    assert_eq!(engine.quenching.acknowledge_os_layout(), ['า']);
+}
+
+#[test]
 fn test_autonomous_hook_immediate_hard_correction_on_illegal_cluster() {
     let mut engine = AutonomousEngine::new();
 

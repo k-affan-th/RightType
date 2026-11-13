@@ -96,26 +96,7 @@ pub fn segment(text: &str, dict: &Dictionary) -> Vec<Segment> {
 /// that leaves an unknown suffix even though a shorter prefix would partition the
 /// complete text.
 pub fn is_fully_known(text: &str, dict: &Dictionary) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return false;
-    }
-
-    let mut reachable = vec![false; chars.len() + 1];
-    reachable[0] = true;
-    for start in 0..chars.len() {
-        if !reachable[start] {
-            continue;
-        }
-        let end = (start + MAX_WORD_CHARS).min(chars.len());
-        for next in (start + MIN_WORD_CHARS)..=end {
-            let candidate: String = chars[start..next].iter().collect();
-            if dict.contains(&candidate) {
-                reachable[next] = true;
-            }
-        }
-    }
-    reachable[chars.len()]
+    has_known_split(text, dict, false)
 }
 
 /// Could `text` still become a complete run of Thai words if more characters
@@ -133,37 +114,51 @@ pub fn is_fully_known(text: &str, dict: &Dictionary) -> bool {
 /// word. `สวัสดีก` is not a Thai phrase, but `ก` starts thousands of Thai
 /// words, so the Thai reading is still viable and must be held.
 pub fn is_viable_prefix(text: &str, dict: &Dictionary) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
+    has_known_split(text, dict, true)
+}
+
+fn has_known_split(text: &str, dict: &Dictionary, allow_extension: bool) -> bool {
+    let count = text.chars().count();
+    if count == 0 {
         return false;
     }
-
-    let mut reachable = vec![false; chars.len() + 1];
+    const STACK_SIZE: usize = crate::buffer::MAX_BUFFER_CHARS + 1;
+    let mut stack_offsets = [0; STACK_SIZE];
+    let mut stack_reachable = [false; STACK_SIZE];
+    let mut heap_offsets;
+    let mut heap_reachable;
+    let (offsets, reachable) = if count < STACK_SIZE {
+        (&mut stack_offsets[..=count], &mut stack_reachable[..=count])
+    } else {
+        heap_offsets = vec![0; count + 1];
+        heap_reachable = vec![false; count + 1];
+        (heap_offsets.as_mut_slice(), heap_reachable.as_mut_slice())
+    };
+    for (offset, (byte, _)) in offsets.iter_mut().zip(text.char_indices()) {
+        *offset = byte;
+    }
+    offsets[count] = text.len();
     reachable[0] = true;
-    for start in 0..chars.len() {
+    for start in 0..count {
         if !reachable[start] {
             continue;
         }
-        let end = (start + MAX_WORD_CHARS).min(chars.len());
+        let begin = offsets[start];
+        if allow_extension && count - start <= MAX_WORD_CHARS && dict.has_extension(&text[begin..])
+        {
+            return true;
+        }
+        let end = (start + MAX_WORD_CHARS).min(count);
         for next in (start + MIN_WORD_CHARS)..=end {
-            let candidate: String = chars[start..next].iter().collect();
-            if dict.contains(&candidate) {
+            if dict.contains(&text[begin..offsets[next]]) {
+                if next == count {
+                    return true;
+                }
                 reachable[next] = true;
             }
         }
     }
-    if reachable[chars.len()] {
-        return true;
-    }
-
-    // No complete split, but an unfinished one may still be on its way.
-    (0..chars.len()).any(|start| {
-        if !reachable[start] {
-            return false;
-        }
-        let tail: String = chars[start..].iter().collect();
-        tail.chars().count() <= MAX_WORD_CHARS && dict.has_extension(&tail)
-    })
+    false
 }
 
 #[cfg(test)]
