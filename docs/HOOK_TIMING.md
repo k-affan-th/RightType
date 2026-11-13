@@ -14,11 +14,38 @@ target\release\righttype.exe
 python tools\hook_timing.py C:\temp\hook.txt
 ```
 
+## The release gate
+
+Two limits, for two different things:
+
+- **The decision** (which reading of the keys is right) has a fixed limit: at
+  most 6.5 µs on average, measured by `cargo run --release --example
+  policy_latency`. This is RightType's own code and nothing else.
+- **The whole callback** has no fixed limit, because most of it is not
+  RightType: Windows passes the key to every other program's hook before the
+  callback returns (about 1.2 ms in the Wave 2 fixture), and a correction waits
+  for the text box. 2.6.6 measured 0.43 ms at the median. The rule is that a
+  new build is not slower than the build before it.
+
+For the whole callback, run each workload (`ordinary`, `boundary`,
+`correction`) at least three times per build with `e2e/wave2_hook.py`,
+alternating which build goes first, then:
+
+```powershell
+python tools/hook_timing.py --check --workload correction `
+    --baseline base1.ns base2.ns base3.ns --candidate new1.ns new2.ns new3.ns
+```
+
+It compares the median of the runs' means and the median of their p99s, and
+fails when the candidate is more than 15% slower on either. Three runs and 15%
+because one run says little: the same Wave 1 build averaged 0.83 ms in one
+session and 1.27 ms in another.
+
 - Only durations are kept (nanoseconds, in memory, the last 65,536 keys and
   the last 4,096 Spaces). Which key, and what was typed, is never recorded.
-- Nothing is written unless `RIGHTTYPE_PERF_FILE` names a file; then the file
-  is rewritten every 250 keys, and `<file>.space` holds the Spaces, where the
-  word just finished is judged.
+- Nothing is written unless `RIGHTTYPE_PERF_FILE` names a file. A background
+  writer publishes after at least 250 new callbacks. The `<file>.space` trace
+  holds Space key-down samples. The callback only records sample durations.
 - A release build ignores keys sent by other programs on purpose, so type by
   hand, or use a debug build with `RIGHTTYPE_E2E_ACCEPT_INJECTED=1` to drive it
   from a script.

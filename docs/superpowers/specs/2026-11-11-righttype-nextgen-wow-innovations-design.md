@@ -201,7 +201,7 @@ $$P(\text{slip}(k_{\text{target}} \mid k_{\text{pressed}})) = \frac{1}{2\pi \sig
 
 ## 8. Quality Gates & Non-Negotiable Invariants
 
-1. **Hook Latency**: The low-level keyboard hook callback must never exceed $6.5\,\mu\text{s}$ on average ($99\text{th}$ percentile $< 15\,\mu\text{s}$).
+1. **Hook Latency**: The policy decision inside the hook must average at most $6.5\,\mu\text{s}$ (`policy_latency`). The whole callback, which also includes Windows forwarding the key to other hooks and the text box answering, must not be slower than the previous build in a paired measurement (see `docs/HOOK_TIMING.md`). Corrected 2026-11-13: the $6.5\,\mu\text{s}$ figure was first written for the whole callback, which 2.6.8 itself does not meet (0.43 ms median).
 2. **Zero Dynamic Allocation in Hot Paths**: Audio triggering, visual notification dispatch, and bracket tracking must use pre-allocated buffers or stack arrays.
 3. **Strict Opt-In UI Guard**: Every sensory or visual innovation (Liquid-Ink, Psychoacoustic Click, Copilot) must have an explicit toggle in Fluent Settings (`src/settings.rs`) with bilingual labels (`src/i18n.rs`).
 4. **Safety & Zero-Trace**: All user-typed text processed for diffs or phonetic healing must pass through `src/safety.rs` Shannon entropy filter ($\ge 3.8$ bits/char) to quarantine passwords and keys.
