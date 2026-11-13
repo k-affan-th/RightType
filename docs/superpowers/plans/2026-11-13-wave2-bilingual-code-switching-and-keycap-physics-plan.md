@@ -68,7 +68,7 @@ Use `src/keycap_physics.rs` for pure geometry and ranking, with fixtures in `tes
 - [x] Verify replay, deletion bounds, UTF-8 safety and disabled/manual passthrough. The core suite passed 574 tests and the Windows-feature suite passed 639, including Wave 1 audio, overlay and feedback integration.
 - [x] Run the release audit commands below. Adversarial audit 38/38, false-positive gate passed, and simulator floors held. The 96-row cross-discipline gate passed, and the smaller holdout matched 24/24 in all four arms. The 24-row holdout is too small for the 5% upper error bound enforced by the cross-discipline `--check` mode.
 - [x] Compare policy against `2.7.0-a-wave1` with the same release inputs and alternating order. All eight rounds stayed at or below the 6.5 µs policy average ceiling, including the two Wave 2 cases.
-- [ ] Pass the full Windows callback gate as corrected in section 6: not slower than the Wave 1 build, three alternating runs per workload. The gate tool is done; the three-run capture on the final source is still to do.
+- [x] Pass the full Windows callback gate as corrected in section 6: not slower than the Wave 1 build, three alternating runs per workload. All three workloads passed on source `b76a14a`; the table is under Task 6.1.
 - [x] Run Windows smoke checks for visible recovery, same-layout healing, Undo, quick focus changes, protected modes and chat Enter. Smoke runs with both Wave 1 feedback flags enabled and timing runs with them disabled. Direct visual and audible feedback still requires manual observation if that is needed for release.
 - [ ] Review the final diff and record the benchmark table, correctness results and remaining limitations. After the gates pass, record the tested source SHA under a new private Wave 2 benchmark tag and build the next portable preview from that SHA.
 
@@ -114,8 +114,18 @@ Rerun on the source with the gate change and the restored focus wait: core suite
 
 - [x] **Step 1 — Implement the gate.** Run `python tools/hook_timing.py --check --workload <name> --baseline <runs...> --candidate <runs...>` once per workload. It compares the median of the runs' means and of their p99s, and fails above 15% slower or with fewer than three runs per side. The companion Space report is diagnostic.
 - [x] **Step 2 — Verify boundary values.** A candidate exactly 15% slower passes and 15.1% fails. Two runs per side fail. One slow run out of three does not fail the gate.
-- [ ] **Step 3 — Capture the paired runs.** Build the Wave 1 tag and the final Wave 2 source with `--features hook-timing`. Run `e2e/wave2_hook.py` with `ordinary`, `boundary` and `correction`, three times per build, alternating which build goes first. Nobody types during the runs. Record the executable revisions and sample counts, then run the gate.
-- [ ] **Step 4 — Save evidence.** Keep raw duration files under `target` and add the workload results to this plan. Expected output is a reproducible baseline even when the gate exits 1.
+- [x] **Step 3 — Capture the paired runs.** Build the Wave 1 tag and the final Wave 2 source with `--features hook-timing`. Run `e2e/wave2_hook.py` with `ordinary`, `boundary` and `correction`, three times per build, alternating which build goes first. Nobody types during the runs. Record the executable revisions and sample counts, then run the gate.
+- [x] **Step 4 — Save evidence.** Raw duration files, the run log and the gate output are under the ignored `target/wave2-automated/close-182728`.
+
+Paired capture of 2026-11-13, 18 runs in one session, Wave 1 first in rounds 1 and 3 and Wave 2 first in round 2. Baseline is the existing Wave 1 fixture build (`target/wave2-automated/wave1`). Candidate is source `b76a14a` built with `--release --features hook-timing`, plus the same four fixture-only lines the Wave 1 build carries (isolated instance, disposable settings, marked test keys). Whole callback through the next hook, median of three runs:
+
+| Workload | Wave 1 mean / p99 | Wave 2 mean / p99 | Change in mean / p99 | Gate |
+| --- | ---: | ---: | ---: | --- |
+| Ordinary typing | 1.491 / 4.477 ms | 1.485 / 4.570 ms | −0.5% / +2.1% | pass |
+| Frequent word boundaries | 1.548 / 4.944 ms | 1.552 / 5.033 ms | +0.3% / +1.8% | pass |
+| Repeated layout corrections | 3.113 / 17.347 ms | 3.072 / 16.200 ms | −1.3% / −6.6% | pass |
+
+Limits of this capture: the installed RightType stayed open, so its hook is part of both sides. The traces differ in sample count (Wave 1 always 1,000 or 500; Wave 2 1,019–1,024, 762–770 and 504), which was not looked into. The baseline is Wave 1, and Wave 1 against 2.6.8 has not been measured in this fixture.
 
 ### Task 6.2 — Preserve queued input through delayed replacement
 
