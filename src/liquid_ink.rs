@@ -1,23 +1,30 @@
-//! Fluid Liquid-Ink Glyph Morphing Pipeline.
+//! Liquid-Ink: show a correction as it happens, next to the text cursor.
 //!
-//! Provides a hardware-accelerated, transparent, click-through overlay window
-//! anchored to the system Caret to eliminate visual backspace flicker.
+//! When RightType puts a word right, a small chip appears just above the
+//! cursor: the word as typed fades out (drifting up 2 px) while the corrected
+//! word fades in (settling 2 px), over [`MORPH_DURATION_MS`]. The corrected
+//! word then stays for [`LINGER_MS`] and fades away.
 //!
-//! # Architecture
-//! - Uses a top-level layered window with extended Win32 flags:
-//!   `WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`.
-//! - DirectComposition & Direct2D dual-visual rendering pipeline:
-//!   - Source visual (mistyped text): fades out 1.0 -> 0.0 with 2px upward drift.
-//!   - Target visual (corrected text): slides in 0.0 -> 1.0 with 2px upward settle.
-//!   - Synchronized to display VBlank refresh via `DwmFlush`.
-//! - DirectWrite text layout computation interface with Thai combining mark support.
-//! - Clamps coordinate geometry safely within virtual screen bounds (`SM_XVIRTUALSCREEN`).
-//! - Automatically cancels in-flight morph animations upon sudden caret displacement (> 50px)
-//!   or active window blur.
+//! It is drawn beside the text, not over it: RightType cannot know the app's
+//! font, colours or background, so it cannot repaint the word in place.
+//!
+//! # How it is drawn
+//! - A click-through, never-focused, topmost layered window
+//!   (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`),
+//!   created when a morph starts and destroyed when it ends, so no window
+//!   sits idle without a message loop.
+//! - Each frame is composed in memory (GDI text, per-pixel alpha) by
+//!   [`compose_morph_frame`] and shown with `UpdateLayeredWindow`; frames are
+//!   paced by `DwmFlush`.
+//! - The thread that calls [`LiquidInkController::trigger_morph`] must also
+//!   call [`LiquidInkController::drive`] until it returns `false`.
+//! - Positions are clamped to the virtual screen; a cursor that jumps more
+//!   than [`CARET_JUMP_THRESHOLD_PX`] cancels the morph.
 
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Extended Win32 window styles required for the click-through DirectComposition overlay.
+/// Extended Win32 window styles of the click-through overlay.
 pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 pub const WS_EX_LAYERED: u32 = 0x0008_0000;
@@ -26,8 +33,10 @@ pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 
 /// Combined Win32 extended flags for the overlay window.
-pub const LIQUID_INK_WINDOW_EX_FLAGS: u32 = WS_EX_NOREDIRECTIONBITMAP
-    | WS_EX_LAYERED
+///
+/// Not `WS_EX_NOREDIRECTIONBITMAP`: `UpdateLayeredWindow` needs the window's
+/// redirection surface, and with that style nothing is shown.
+pub const LIQUID_INK_WINDOW_EX_FLAGS: u32 = WS_EX_LAYERED
     | WS_EX_TRANSPARENT
     | WS_EX_TOOLWINDOW
     | WS_EX_NOACTIVATE
@@ -38,6 +47,38 @@ pub const CARET_JUMP_THRESHOLD_PX: f32 = 50.0;
 
 /// Default morph animation duration in milliseconds.
 pub const MORPH_DURATION_MS: u64 = 65;
+
+/// How long the corrected word stays after the morph, in milliseconds.
+pub const LINGER_MS: u64 = 420;
+
+/// The last part of [`LINGER_MS`] over which the chip fades away.
+pub const FADE_OUT_MS: u64 = 120;
+
+/// One composed frame: `width * height` pixels, each `0xAARRGGBB` with the
+/// colour already multiplied by alpha (what `UpdateLayeredWindow` takes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MorphBitmap {
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Vec<u32>,
+}
+
+/// Compose the frame at `progress` (0.0 to 1.0) for `old_text` turning into
+/// `new_text`, sized from the cursor's `line_height`. `None` when there is
+/// nothing to draw or the platform cannot draw (not Windows, no GDI).
+pub fn compose_morph_frame(
+    progress: f32,
+    old_text: &str,
+    new_text: &str,
+    line_height: f32,
+) -> Option<MorphBitmap> {
+    platform::compose(
+        old_text,
+        new_text,
+        line_height,
+        morph_animation_frame(progress),
+    )
+}
 
 /// Spatial metrics for anchoring the morph overlay to the active text field Caret.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,9 +197,333 @@ pub fn render_morph_frame(
     metrics: MorphMetrics,
 ) -> MorphFrameValues {
     let frame = morph_animation_frame(progress);
-    platform::render_layers(old_text, new_text, metrics, frame);
+    platform::render_layers(0, old_text, new_text, metrics, frame);
     frame
 }
+
+/// How a correction is shown. The user picks one in Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InkStyle {
+    /// A band of light runs across the corrected word once. The default:
+    /// it hides nothing and needs to know nothing about the app.
+    Shine,
+    /// The corrected word fades in.
+    Fade,
+    /// The corrected word is revealed by a soft edge, left to right.
+    Wipe,
+    /// A thin line is drawn under the corrected word, then fades.
+    Underline,
+    /// A translucent marker shows behind the corrected word, then fades.
+    Highlight,
+    /// The corrected word forms grain by grain.
+    Grain,
+    /// A chip above the cursor: the typed word turns into the corrected one.
+    Chip,
+}
+
+impl InkStyle {
+    /// Every style, in the order Settings offers them.
+    pub const ALL: [InkStyle; 7] = [
+        InkStyle::Shine,
+        InkStyle::Fade,
+        InkStyle::Wipe,
+        InkStyle::Underline,
+        InkStyle::Highlight,
+        InkStyle::Grain,
+        InkStyle::Chip,
+    ];
+
+    /// The name kept in the settings file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            InkStyle::Shine => "shine",
+            InkStyle::Fade => "fade",
+            InkStyle::Wipe => "wipe",
+            InkStyle::Underline => "underline",
+            InkStyle::Highlight => "highlight",
+            InkStyle::Grain => "grain",
+            InkStyle::Chip => "chip",
+        }
+    }
+
+    /// The style a settings file names; anything else is the default.
+    pub fn parse(name: &str) -> InkStyle {
+        Self::ALL
+            .into_iter()
+            .find(|style| style.name() == name)
+            .unwrap_or(InkStyle::Shine)
+    }
+
+    /// The style after this one, round and round.
+    pub fn next(self) -> InkStyle {
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
+
+    /// Whether the style covers the word with the text box's own colour, and
+    /// so cannot be drawn where that colour cannot be read.
+    pub const fn hides_the_word(self) -> bool {
+        matches!(self, InkStyle::Fade | InkStyle::Wipe | InkStyle::Grain)
+    }
+
+    /// How long the style plays, in milliseconds (the chip has its own clock).
+    pub const fn duration_ms(self) -> u64 {
+        match self {
+            InkStyle::Shine => 620,
+            InkStyle::Fade => 420,
+            InkStyle::Wipe => 480,
+            InkStyle::Underline => 950,
+            InkStyle::Highlight => 850,
+            InkStyle::Grain => VEIL_COVER_MS + VEIL_HOLD_MS + VEIL_REVEAL_MS,
+            InkStyle::Chip => MORPH_DURATION_MS + LINGER_MS,
+        }
+    }
+}
+
+static STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The style corrections are shown in.
+pub fn style() -> InkStyle {
+    InkStyle::ALL[STYLE.load(Ordering::Relaxed) as usize % InkStyle::ALL.len()]
+}
+
+/// Choose the style corrections are shown in.
+pub fn set_style(style: InkStyle) {
+    let at = InkStyle::ALL.iter().position(|s| *s == style).unwrap_or(0);
+    STYLE.store(at as u8, Ordering::Relaxed);
+}
+
+/// The light the styles that add colour draw with, where the text box's
+/// colour is not known.
+pub const INK_ACCENT: (u8, u8, u8) = (79, 141, 253);
+
+/// The light for a text box of colour `background`: RightType's accent for
+/// a dark surface on a dark box, for a light surface on a light one, so it
+/// shows on either.
+pub fn accent_for(background: Option<(u8, u8, u8)>) -> (u8, u8, u8) {
+    match background {
+        None => INK_ACCENT,
+        Some((r, g, b)) => {
+            let luminance = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+            if luminance < 128 {
+                (0x60, 0xCD, 0xFF)
+            } else {
+                (0x00, 0x67, 0xC0)
+            }
+        }
+    }
+}
+
+/// 0.0 below `from`, 1.0 above `to`, smooth in between.
+fn smooth(from: f32, to: f32, v: f32) -> f32 {
+    let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Compose the frame of an in-place `style` over the corrected word,
+/// `elapsed_ms` after it started. `background` is the text box's colour
+/// (used by the styles that hide the word) and `accent` the light the other
+/// styles draw with. `None` once the style is over, for the chip (drawn by
+/// [`compose_morph_frame`]), and for a zero size.
+pub fn compose_effect_frame(
+    style: InkStyle,
+    width: i32,
+    height: i32,
+    background: (u8, u8, u8),
+    accent: (u8, u8, u8),
+    elapsed_ms: u64,
+) -> Option<MorphBitmap> {
+    if width < 1 || height < 1 || elapsed_ms >= style.duration_ms() {
+        return None;
+    }
+    if style == InkStyle::Chip {
+        return None;
+    }
+    if style == InkStyle::Grain {
+        let (cover, revealing) = veil_phase(elapsed_ms)?;
+        return compose_veil_frame(width, height, background, cover, revealing);
+    }
+    let t = elapsed_ms as f32 / style.duration_ms() as f32;
+    let (w, h) = (width as f32, height as f32);
+    let feather = veil_feather(height) as f32;
+    let line_top = h - 3.0;
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let along = fx / w;
+            let ends = (fx / feather).min((w - fx) / feather).clamp(0.0, 1.0);
+            let (colour, a) = match style {
+                InkStyle::Fade => (background, (1.0 - smooth(0.0, 1.0, t)) * ends),
+                InkStyle::Wipe => {
+                    // The soft edge starts left of the word and leaves on its right.
+                    let edge = -0.25 + 1.3 * smooth(0.0, 1.0, t);
+                    (background, smooth(edge, edge + 0.22, along) * ends)
+                }
+                InkStyle::Shine => {
+                    let centre = -0.25 + 1.5 * smooth(0.0, 0.85, t);
+                    let band = 1.0 - smooth(0.0, 0.2, (along - centre).abs());
+                    // Softer towards the top and bottom of the line.
+                    let body = smooth(0.0, 0.3, fy / h) * smooth(0.0, 0.3, (h - fy) / h);
+                    (accent, 0.5 * band * body * (1.0 - smooth(0.8, 1.0, t)) * ends)
+                }
+                InkStyle::Underline => {
+                    let drawn = smooth(0.0, 0.3, t);
+                    let on_line = fy >= line_top && fy < line_top + 2.0;
+                    let inside = fx >= feather && fx <= feather + (w - 2.0 * feather) * drawn;
+                    let a = if on_line && inside { 0.9 } else { 0.0 };
+                    (accent, a * (1.0 - smooth(0.7, 1.0, t)))
+                }
+                InkStyle::Highlight => (accent, 0.3 * (1.0 - smooth(0.35, 1.0, t)) * ends),
+                InkStyle::Grain | InkStyle::Chip => (background, 0.0),
+            };
+            let a = a.clamp(0.0, 1.0);
+            let part = |c: u8| (c as f32 * a).round() as u32;
+            pixels.push(
+                ((a * 255.0).round() as u32) << 24
+                    | part(colour.0) << 16
+                    | part(colour.1) << 8
+                    | part(colour.2),
+            );
+        }
+    }
+    Some(MorphBitmap {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// How long the veil takes to cover the corrected word, in milliseconds.
+pub const VEIL_COVER_MS: u64 = 60;
+
+/// How long the veil stays whole before it dissolves, in milliseconds.
+pub const VEIL_HOLD_MS: u64 = 30;
+
+/// How long the veil takes to dissolve off the corrected word, in milliseconds.
+pub const VEIL_REVEAL_MS: u64 = 320;
+
+/// How much of the veil is there at `elapsed_ms`, and whether it is
+/// dissolving away (`true`) or still gathering. `None` once it is over.
+pub fn veil_phase(elapsed_ms: u64) -> Option<(f32, bool)> {
+    if elapsed_ms < VEIL_COVER_MS {
+        Some((elapsed_ms as f32 / VEIL_COVER_MS as f32, false))
+    } else if elapsed_ms < VEIL_COVER_MS + VEIL_HOLD_MS {
+        Some((1.0, false))
+    } else if elapsed_ms < VEIL_COVER_MS + VEIL_HOLD_MS + VEIL_REVEAL_MS {
+        let t = (elapsed_ms - VEIL_COVER_MS - VEIL_HOLD_MS) as f32 / VEIL_REVEAL_MS as f32;
+        // Slow at both ends: the word forms at an even pace.
+        Some((1.0 - t * t * (3.0 - 2.0 * t), true))
+    } else {
+        None
+    }
+}
+
+/// How wide the veil's soft ends are, for a veil `height` pixels tall.
+fn veil_feather(height: i32) -> i32 {
+    (height as f32 * 0.3).clamp(3.0, 10.0).round() as i32
+}
+
+/// Smooth grain in 0.0..1.0 for the pixel at (`x`, `y`): the same every time.
+fn grain(x: i32, y: i32) -> f32 {
+    const CELL: i32 = 3;
+    let corner = |cx: i32, cy: i32| -> f32 {
+        let mut h = (cx as u32).wrapping_mul(0x9E37_79B1) ^ (cy as u32).wrapping_mul(0x85EB_CA77);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        (h & 0xFFFF) as f32 / 65535.0
+    };
+    let (cx, cy) = (x.div_euclid(CELL), y.div_euclid(CELL));
+    let (fx, fy) = (
+        x.rem_euclid(CELL) as f32 / CELL as f32,
+        y.rem_euclid(CELL) as f32 / CELL as f32,
+    );
+    let top = corner(cx, cy) * (1.0 - fx) + corner(cx + 1, cy) * fx;
+    let bottom = corner(cx, cy + 1) * (1.0 - fx) + corner(cx + 1, cy + 1) * fx;
+    top * (1.0 - fy) + bottom * fy
+}
+
+/// Compose the veil that lies over the corrected word in the app: a patch of
+/// the text box's own background colour, `cover` (0.0 to 1.0) of it there.
+/// It comes and goes grain by grain, left to right, so the word under it
+/// looks dissolved and then formed again; its ends are feathered so the
+/// words beside it are not cut.
+pub fn compose_veil_frame(
+    width: i32,
+    height: i32,
+    colour: (u8, u8, u8),
+    cover: f32,
+    revealing: bool,
+) -> Option<MorphBitmap> {
+    if width < 1 || height < 1 {
+        return None;
+    }
+    let cover = cover.clamp(0.0, 1.0);
+    let feather = veil_feather(height) as f32;
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let along = x as f32 / width.max(2) as f32;
+            // Gathering runs left to right; dissolving clears the left first.
+            let order = if revealing { 1.0 - along } else { along };
+            let threshold = 0.6 * grain(x, y) + 0.4 * order;
+            let there = ((cover * 1.25 - threshold) / 0.25).clamp(0.0, 1.0);
+            let edge = ((x as f32 + 0.5) / feather)
+                .min((width as f32 - x as f32 - 0.5) / feather)
+                .clamp(0.0, 1.0);
+            let a = there * edge;
+            let part = |c: u8| (c as f32 * a).round() as u32;
+            pixels.push(
+                ((a * 255.0).round() as u32) << 24
+                    | part(colour.0) << 16
+                    | part(colour.1) << 8
+                    | part(colour.2),
+            );
+        }
+    }
+    Some(MorphBitmap {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Where the veil goes for a corrected word that ends at the cursor: its
+/// left edge, top, width and height on screen. The width is estimated from
+/// the word (RightType does not know the app's font), a little generous.
+pub fn veil_rect(new_text: &str, metrics: MorphMetrics) -> (i32, i32, i32, i32) {
+    let height = metrics.line_height.round().max(8.0) as i32 + 2;
+    // A line is about 1.35 times its font's size.
+    let font_px = metrics.line_height * 0.74;
+    let word = platform::measure_text(new_text, font_px)
+        .unwrap_or_else(|| compute_text_layout_bounds(new_text, font_px).width.round() as i32);
+    // The feathered ends lie outside the word, so the whole word is veiled.
+    let feather = veil_feather(height);
+    let width = word + 2 * feather + 2;
+    (
+        metrics.caret_x - word - feather - 1,
+        metrics.caret_y - 1,
+        width,
+        height,
+    )
+}
+
+/// The veil being shown.
+#[derive(Clone, Copy)]
+struct Veil {
+    started: std::time::Instant,
+    rect: (i32, i32, i32, i32),
+    colour: (u8, u8, u8),
+    accent: (u8, u8, u8),
+    style: InkStyle,
+    /// Where the cursor was when the effect started (x, y).
+    anchor: (i32, i32),
+}
+
+/// For this long after an effect starts, it grows with a cursor that is
+/// still moving right: the last letters of a correction can land late.
+pub const FOLLOW_MS: u64 = 80;
 
 /// Represents virtual screen bounds across single or multi-monitor setups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +580,10 @@ struct MorphState {
     metrics: Option<MorphMetrics>,
     start_time: Option<std::time::Instant>,
     duration_ms: u64,
+    /// The morph is over and the corrected word is still shown until then.
+    linger_until: Option<std::time::Instant>,
+    /// The in-place veil, while one is shown.
+    veil: Option<Veil>,
 }
 
 /// Internal controller representation.
@@ -223,16 +592,29 @@ struct ControllerInner {
     dcomp_supported: bool,
     dwrite_supported: bool,
     d2d_supported: bool,
-    #[cfg(windows)]
-    hwnd: isize,
+    /// The overlay window while a morph is shown, else 0.
+    hwnd: AtomicIsize,
+}
+
+impl ControllerInner {
+    /// The overlay window, created if there is none.
+    fn ensure_window(&self) -> isize {
+        let mut hwnd = self.hwnd.load(Ordering::Acquire);
+        if hwnd == 0 {
+            hwnd = platform::create_overlay_window();
+            self.hwnd.store(hwnd, Ordering::Release);
+        }
+        hwnd
+    }
+
+    fn close_window(&self) {
+        platform::destroy_overlay_window(self.hwnd.swap(0, Ordering::AcqRel));
+    }
 }
 
 impl Drop for ControllerInner {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            platform::destroy_overlay_window(self.hwnd);
-        }
+        self.close_window();
     }
 }
 
@@ -243,16 +625,12 @@ pub struct LiquidInkController {
 }
 
 impl LiquidInkController {
-    /// Instantiates a new `LiquidInkController` with overlay window scaffolding.
-    ///
-    /// Fails gracefully if window creation or platform resources fail.
+    /// A controller with no window yet: the overlay is created by
+    /// [`Self::trigger_morph`], on the thread that calls it.
     pub fn new() -> Option<Self> {
         let dcomp_supported = platform::probe_direct_composition();
         let dwrite_supported = platform::probe_direct_write();
         let d2d_supported = platform::probe_direct2d();
-        #[cfg(windows)]
-        let hwnd = platform::create_overlay_window();
-
         let inner = ControllerInner {
             state: Mutex::new(MorphState {
                 status: MorphStatus::Idle,
@@ -261,12 +639,13 @@ impl LiquidInkController {
                 metrics: None,
                 start_time: None,
                 duration_ms: MORPH_DURATION_MS,
+                linger_until: None,
+                veil: None,
             }),
             dcomp_supported,
             dwrite_supported,
             d2d_supported,
-            #[cfg(windows)]
-            hwnd,
+            hwnd: AtomicIsize::new(0),
         };
 
         Some(Self {
@@ -287,12 +666,19 @@ impl LiquidInkController {
             state.metrics = Some(clamped);
             state.status = MorphStatus::Active;
             state.start_time = Some(std::time::Instant::now());
+            state.linger_until = None;
+            state.veil = None;
         }
 
-        #[cfg(windows)]
-        {
-            platform::show_window(self.inner.hwnd);
-        }
+        // The first frame at once: the chip is up before the next tick.
+        let hwnd = self.inner.ensure_window();
+        platform::render_layers(
+            hwnd,
+            old_text,
+            new_text,
+            clamped,
+            morph_animation_frame(0.0),
+        );
     }
 
     /// Cancels any in-flight morph animation and hides the overlay window.
@@ -302,12 +688,10 @@ impl LiquidInkController {
                 state.status = MorphStatus::Cancelled;
                 state.start_time = None;
             }
+            state.linger_until = None;
+            state.veil = None;
         }
-
-        #[cfg(windows)]
-        {
-            platform::hide_window(self.inner.hwnd);
-        }
+        self.inner.close_window();
     }
 
     /// Returns the current lifecycle status of the morph animation.
@@ -337,18 +721,19 @@ impl LiquidInkController {
         let frame = morph_animation_frame(progress);
 
         if frame.is_complete {
+            // The morph is over; the corrected word stays for LINGER_MS
+            // (ended by `drive`, `cancel` or the next morph).
             state.status = MorphStatus::Idle;
             state.start_time = None;
-            drop(state);
-            #[cfg(windows)]
-            {
-                platform::hide_window(self.inner.hwnd);
-            }
-        } else if let Some(metrics) = state.metrics {
+            state.linger_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(LINGER_MS));
+        }
+        if let Some(metrics) = state.metrics {
             let old = state.old_text.clone();
             let new = state.new_text.clone();
             drop(state);
-            platform::render_layers(&old, &new, metrics, frame);
+            let hwnd = self.inner.hwnd.load(Ordering::Acquire);
+            platform::render_layers(hwnd, &old, &new, metrics, frame);
         }
 
         frame
@@ -372,6 +757,244 @@ impl LiquidInkController {
         };
 
         self.tick_frame_at(elapsed_ms)
+    }
+
+    /// Lay a veil over the corrected word, in the app's own text: the word
+    /// ends at the cursor (`metrics`, read after the correction landed).
+    /// The veil takes the colour found beside the cursor; where that cannot
+    /// be read there is no veil and `false` is returned.
+    pub fn trigger_veil(&self, new_text: &str, metrics: MorphMetrics) -> bool {
+        let clamped = self.clamp_metrics(metrics);
+        let Some(colour) = platform::background_beside(clamped) else {
+            return false;
+        };
+        self.trigger_veil_with(new_text, clamped, colour);
+        true
+    }
+
+    /// Show the correction of `new_text`, which ends at the cursor
+    /// (`metrics`, read after the correction landed), in `style`, on the
+    /// word itself. A style that hides the word falls back to
+    /// [`InkStyle::Shine`] where the text box's colour cannot be read.
+    /// `false` for the chip, which [`Self::trigger_morph`] draws.
+    pub fn trigger_effect(&self, style: InkStyle, new_text: &str, metrics: MorphMetrics) -> bool {
+        if style == InkStyle::Chip {
+            return false;
+        }
+        self.trigger_effect_within(style, new_text, metrics, None)
+    }
+
+    /// [`Self::trigger_effect`], kept right of `left_limit` (the text box's
+    /// left edge on screen) when one is given: the word's width is an
+    /// estimate, and an effect must not spill outside the box.
+    pub fn trigger_effect_within(
+        &self,
+        style: InkStyle,
+        new_text: &str,
+        metrics: MorphMetrics,
+        left_limit: Option<i32>,
+    ) -> bool {
+        if style == InkStyle::Chip {
+            return false;
+        }
+        let clamped = self.clamp_metrics(metrics);
+        let (mut x, y, mut width, height) = veil_rect(new_text, clamped);
+        if let Some(limit) = left_limit {
+            if x < limit {
+                width -= limit - x;
+                x = limit;
+            }
+        }
+        if width < 4 {
+            return true;
+        }
+        self.start_effect(style, (x, y, width, height), clamped);
+        true
+    }
+
+    /// Play `style` over the screen rectangle `rect` (left, top, width,
+    /// height): how Settings shows what a style looks like. The chip is
+    /// shown above the rectangle's right end.
+    pub fn trigger_effect_in(&self, style: InkStyle, rect: (i32, i32, i32, i32)) {
+        let (x, y, width, height) = rect;
+        let metrics = self.clamp_metrics(MorphMetrics::new(x + width, y, height as f32));
+        if style == InkStyle::Chip {
+            self.trigger_morph("l;ylfu", "สวัสดี", metrics);
+        } else {
+            // The colour is read just inside the rectangle's right end.
+            let inside = MorphMetrics::new(x + width - 8, y, height as f32);
+            self.start_effect(style, rect, inside);
+        }
+    }
+
+    /// Start `style` over `rect`, with the colours found beside `beside`.
+    fn start_effect(&self, style: InkStyle, rect: (i32, i32, i32, i32), beside: MorphMetrics) {
+        let background = platform::background_beside(beside);
+        let style = if style.hides_the_word() && background.is_none() {
+            InkStyle::Shine
+        } else {
+            style
+        };
+        self.show_effect(Veil {
+            started: std::time::Instant::now(),
+            rect,
+            colour: background.unwrap_or((0, 0, 0)),
+            accent: accent_for(background),
+            style,
+            anchor: (beside.caret_x, beside.caret_y),
+        });
+    }
+
+    /// [`Self::trigger_veil`] with the background colour given.
+    pub fn trigger_veil_with(&self, new_text: &str, metrics: MorphMetrics, colour: (u8, u8, u8)) {
+        self.trigger_effect_with(InkStyle::Grain, new_text, metrics, colour);
+    }
+
+    /// [`Self::trigger_effect`] with the style and background colour given.
+    pub fn trigger_effect_with(
+        &self,
+        style: InkStyle,
+        new_text: &str,
+        metrics: MorphMetrics,
+        colour: (u8, u8, u8),
+    ) {
+        self.show_effect(Veil {
+            started: std::time::Instant::now(),
+            rect: veil_rect(new_text, metrics),
+            colour,
+            accent: accent_for(Some(colour)),
+            style,
+            anchor: (metrics.caret_x, metrics.caret_y),
+        });
+    }
+
+    fn show_effect(&self, veil: Veil) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            state.status = MorphStatus::Idle;
+            state.start_time = None;
+            state.linger_until = None;
+            state.veil = Some(veil);
+        }
+        let hwnd = self.inner.ensure_window();
+        self.show_veil(hwnd, veil, 0);
+    }
+
+    /// Draw the veil as it is `elapsed_ms` in. `false` once it is over.
+    fn show_veil(&self, hwnd: isize, veil: Veil, elapsed_ms: u64) -> bool {
+        let (x, y, width, height) = veil.rect;
+        match compose_effect_frame(
+            veil.style,
+            width,
+            height,
+            veil.colour,
+            veil.accent,
+            elapsed_ms,
+        ) {
+            Some(bitmap) => {
+                platform::present(hwnd, &bitmap, x, y);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The cursor is now at `metrics`: early in an in-place effect, a cursor
+    /// that moved right on the same line takes the effect's right end with
+    /// it. `true` when the effect grew.
+    pub fn follow_caret(&self, metrics: MorphMetrics) -> bool {
+        let elapsed = self
+            .inner
+            .state
+            .lock()
+            .ok()
+            .and_then(|s| s.veil.map(|v| v.started.elapsed().as_millis() as u64));
+        elapsed.is_some_and(|ms| self.follow_caret_at(metrics, ms))
+    }
+
+    /// [`Self::follow_caret`] with the effect's age given.
+    pub fn follow_caret_at(&self, metrics: MorphMetrics, elapsed_ms: u64) -> bool {
+        let Ok(mut state) = self.inner.state.lock() else {
+            return false;
+        };
+        let Some(veil) = state.veil.as_mut() else {
+            return false;
+        };
+        let moved = metrics.caret_x - veil.anchor.0;
+        if elapsed_ms > FOLLOW_MS
+            || (metrics.caret_y - veil.anchor.1).abs() > 2
+            || !(1..=400).contains(&moved)
+        {
+            return false;
+        }
+        veil.rect.2 += moved;
+        veil.anchor.0 = metrics.caret_x;
+        true
+    }
+
+    /// Whether the overlay still needs [`Self::drive`] calls.
+    pub fn needs_frames(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .map(|s| {
+                s.status == MorphStatus::Active || s.linger_until.is_some() || s.veil.is_some()
+            })
+            .unwrap_or(false)
+    }
+
+    /// Advance the overlay: the next frame of a morph, then the linger and
+    /// its fade, then closing the window. Call it from the thread that
+    /// called [`Self::trigger_morph`], in a loop, until it returns `false`.
+    pub fn drive(&self) -> bool {
+        let hwnd = self.inner.hwnd.load(Ordering::Acquire);
+        platform::pump_messages(hwnd);
+        let veil = self.inner.state.lock().ok().and_then(|s| s.veil);
+        if let Some(veil) = veil {
+            if self.show_veil(hwnd, veil, veil.started.elapsed().as_millis() as u64) {
+                return true;
+            }
+            if let Ok(mut state) = self.inner.state.lock() {
+                state.veil = None;
+            }
+            self.inner.close_window();
+            return false;
+        }
+        if self.status() == MorphStatus::Active {
+            self.tick_frame();
+            return true;
+        }
+        let left = match self.inner.state.lock() {
+            Ok(mut state) => match state.linger_until {
+                Some(until) => {
+                    let left = until.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        state.linger_until = None;
+                    }
+                    left
+                }
+                None => return false,
+            },
+            Err(_) => return false,
+        };
+        if left.is_zero() {
+            self.inner.close_window();
+            return false;
+        }
+        let left_ms = left.as_millis() as u64;
+        if left_ms < FADE_OUT_MS {
+            platform::set_window_alpha(hwnd, (left_ms * 255 / FADE_OUT_MS) as u8);
+        }
+        true
+    }
+
+    /// Whether the overlay window exists and is shown.
+    pub fn overlay_visible(&self) -> bool {
+        platform::window_visible(self.inner.hwnd.load(Ordering::Acquire))
+    }
+
+    /// The overlay window's size on screen, when it exists.
+    pub fn overlay_size(&self) -> Option<(i32, i32)> {
+        platform::window_size(self.inner.hwnd.load(Ordering::Acquire))
     }
 
     /// Computes layout bounds for the current old and new text if a morph is active or configured.
@@ -402,11 +1025,9 @@ impl LiquidInkController {
             if dist > CARET_JUMP_THRESHOLD_PX {
                 state.status = MorphStatus::Cancelled;
                 state.start_time = None;
+                state.linger_until = None;
                 drop(state);
-                #[cfg(windows)]
-                {
-                    platform::hide_window(self.inner.hwnd);
-                }
+                self.inner.close_window();
                 return false;
             }
         }
@@ -462,16 +1083,9 @@ impl LiquidInkController {
         LIQUID_INK_WINDOW_EX_FLAGS
     }
 
-    /// Returns the underlying native window handle (or 0 if running in headless/fallback mode).
+    /// The overlay's native window handle, or 0 while no morph is shown.
     pub fn window_handle(&self) -> isize {
-        #[cfg(windows)]
-        {
-            self.inner.hwnd
-        }
-        #[cfg(not(windows))]
-        {
-            0
-        }
+        self.inner.hwnd.load(Ordering::Acquire)
     }
 
     /// Returns the current cached morph metrics, if any.
@@ -538,6 +1152,124 @@ mod platform {
         fn DefWindowProcW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT;
         fn GetSystemMetrics(n_index: i32) -> i32;
         fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> i32;
+        fn IsWindowVisible(h_wnd: HWND) -> i32;
+        fn GetDC(h_wnd: HWND) -> *mut c_void;
+        fn ReleaseDC(h_wnd: HWND, hdc: *mut c_void) -> i32;
+        fn GetWindowRect(h_wnd: HWND, rect: *mut RECT) -> i32;
+        fn UpdateLayeredWindow(
+            h_wnd: HWND,
+            hdc_dst: *mut c_void,
+            ppt_dst: *const POINT,
+            psize: *const SIZE,
+            hdc_src: *mut c_void,
+            ppt_src: *const POINT,
+            cr_key: u32,
+            pblend: *const BLENDFUNCTION,
+            dw_flags: u32,
+        ) -> i32;
+        fn PeekMessageW(msg: *mut MSG, h_wnd: HWND, min: u32, max: u32, remove: u32) -> i32;
+        fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+        fn CreateDIBSection(
+            hdc: *mut c_void,
+            info: *const BITMAPINFOHEADER,
+            usage: u32,
+            bits: *mut *mut c_void,
+            section: *mut c_void,
+            offset: u32,
+        ) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn CreateFontW(
+            height: i32,
+            width: i32,
+            escapement: i32,
+            orientation: i32,
+            weight: i32,
+            italic: u32,
+            underline: u32,
+            strike_out: u32,
+            char_set: u32,
+            out_precision: u32,
+            clip_precision: u32,
+            quality: u32,
+            pitch_and_family: u32,
+            face: *const u16,
+        ) -> *mut c_void;
+        fn SetTextColor(hdc: *mut c_void, colour: u32) -> u32;
+        fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
+        fn TextOutW(hdc: *mut c_void, x: i32, y: i32, text: *const u16, len: i32) -> i32;
+        fn GetTextExtentPoint32W(
+            hdc: *mut c_void,
+            text: *const u16,
+            len: i32,
+            size: *mut SIZE,
+        ) -> i32;
+        fn GdiFlush() -> i32;
+        fn GetPixel(hdc: *mut c_void, x: i32, y: i32) -> u32;
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SIZE {
+        cx: i32,
+        cy: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MSG {
+        hwnd: HWND,
+        message: u32,
+        w_param: WPARAM,
+        l_param: LPARAM,
+        time: u32,
+        pt: POINT,
+    }
+
+    #[repr(C)]
+    struct BLENDFUNCTION {
+        blend_op: u8,
+        blend_flags: u8,
+        source_constant_alpha: u8,
+        alpha_format: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BITMAPINFOHEADER {
+        size: u32,
+        width: i32,
+        height: i32,
+        planes: u16,
+        bit_count: u16,
+        compression: u32,
+        size_image: u32,
+        x_pels_per_meter: i32,
+        y_pels_per_meter: i32,
+        clr_used: u32,
+        clr_important: u32,
     }
 
     #[link(name = "kernel32")]
@@ -549,8 +1281,10 @@ mod platform {
     }
 
     const WS_POPUP: u32 = 0x8000_0000;
-    const SW_HIDE: i32 = 0;
     const SW_SHOWNOACTIVATE: i32 = 4;
+    const ULW_ALPHA: u32 = 2;
+    const AC_SRC_ALPHA: u8 = 1;
+    const PM_REMOVE: u32 = 1;
 
     const SM_CXSCREEN: i32 = 0;
     const SM_CYSCREEN: i32 = 1;
@@ -710,22 +1444,6 @@ mod platform {
         }
     }
 
-    pub fn hide_window(hwnd: isize) {
-        if hwnd != 0 {
-            unsafe {
-                ShowWindow(hwnd as HWND, SW_HIDE);
-            }
-        }
-    }
-
-    pub fn show_window(hwnd: isize) {
-        if hwnd != 0 {
-            unsafe {
-                ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE);
-            }
-        }
-    }
-
     pub fn compute_text_layout_bounds(text: &str, font_size: f32) -> TextLayoutBounds {
         if text.is_empty() {
             return TextLayoutBounds::new(0.0, 0.0);
@@ -779,12 +1497,407 @@ mod platform {
         }
     }
 
+    /// Process this thread's pending window messages (the overlay's owner
+    /// must, or other programs' broadcasts wait on it).
+    pub fn pump_messages(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    /// Fade the whole window to `alpha` without redrawing it.
+    pub fn set_window_alpha(hwnd: isize, alpha: u8) {
+        if hwnd == 0 {
+            return;
+        }
+        let blend = BLENDFUNCTION {
+            blend_op: 0,
+            blend_flags: 0,
+            source_constant_alpha: alpha,
+            alpha_format: AC_SRC_ALPHA,
+        };
+        unsafe {
+            UpdateLayeredWindow(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+        }
+    }
+
+    pub fn window_visible(hwnd: isize) -> bool {
+        hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0
+    }
+
+    pub fn window_size(hwnd: isize) -> Option<(i32, i32)> {
+        if hwnd == 0 {
+            return None;
+        }
+        let mut rect = RECT::default();
+        (unsafe { GetWindowRect(hwnd as HWND, &mut rect) } != 0)
+            .then(|| (rect.right - rect.left, rect.bottom - rect.top))
+    }
+
+    /// A memory DC with a top-down 32-bit bitmap selected into it.
+    struct Canvas {
+        dc: *mut c_void,
+        bitmap: *mut c_void,
+        previous: *mut c_void,
+        bits: *mut u32,
+        width: i32,
+        height: i32,
+    }
+
+    impl Canvas {
+        fn new(width: i32, height: i32) -> Option<Self> {
+            unsafe {
+                let dc = CreateCompatibleDC(std::ptr::null_mut());
+                if dc.is_null() {
+                    return None;
+                }
+                let info = BITMAPINFOHEADER {
+                    size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    width,
+                    height: -height,
+                    planes: 1,
+                    bit_count: 32,
+                    ..Default::default()
+                };
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let bitmap =
+                    CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
+                if bitmap.is_null() || bits.is_null() {
+                    DeleteDC(dc);
+                    return None;
+                }
+                let previous = SelectObject(dc, bitmap);
+                Some(Self {
+                    dc,
+                    bitmap,
+                    previous,
+                    bits: bits.cast(),
+                    width,
+                    height,
+                })
+            }
+        }
+
+        fn pixels(&mut self) -> &mut [u32] {
+            unsafe {
+                GdiFlush();
+                std::slice::from_raw_parts_mut(self.bits, (self.width * self.height) as usize)
+            }
+        }
+    }
+
+    impl Drop for Canvas {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.dc, self.previous);
+                DeleteObject(self.bitmap);
+                DeleteDC(self.dc);
+            }
+        }
+    }
+
+    /// The chip's font: Leelawadee UI has both Thai and Latin.
+    const FACE: &[u16] = &[
+        b'L' as u16, b'e' as u16, b'e' as u16, b'l' as u16, b'a' as u16, b'w' as u16,
+        b'a' as u16, b'd' as u16, b'e' as u16, b'e' as u16, b' ' as u16, b'U' as u16,
+        b'I' as u16, 0,
+    ];
+    const ANTIALIASED_QUALITY: u32 = 4;
+    const DEFAULT_CHARSET: u32 = 1;
+    const TRANSPARENT: i32 = 1;
+    /// The chip (dark, nearly opaque), the word as typed, the corrected word.
+    const CHIP: (f32, f32, f32, f32) = (32.0, 32.0, 36.0, 0.93);
+    const OLD_INK: (f32, f32, f32) = (176.0, 176.0, 184.0);
+    const NEW_INK: (f32, f32, f32) = (255.0, 255.0, 255.0);
+    const MAX_WIDTH: i32 = 640;
+
+    /// How much of each pixel `text` covers (0-255) when drawn at (`x`, `y`).
+    fn coverage(canvas: &mut Canvas, font: *mut c_void, text: &[u16], x: i32, y: i32) -> Vec<u8> {
+        canvas.pixels().fill(0);
+        unsafe {
+            let previous = SelectObject(canvas.dc, font);
+            SetBkMode(canvas.dc, TRANSPARENT);
+            SetTextColor(canvas.dc, 0x00FF_FFFF);
+            TextOutW(canvas.dc, x, y, text.as_ptr(), text.len() as i32);
+            SelectObject(canvas.dc, previous);
+        }
+        canvas.pixels().iter().map(|p| (*p & 0xFF) as u8).collect()
+    }
+
+    pub fn compose(
+        old_text: &str,
+        new_text: &str,
+        line_height: f32,
+        frame: MorphFrameValues,
+    ) -> Option<MorphBitmap> {
+        if old_text.is_empty() && new_text.is_empty() {
+            return None;
+        }
+        let old: Vec<u16> = old_text.encode_utf16().collect();
+        let new: Vec<u16> = new_text.encode_utf16().collect();
+        let px = (line_height * 0.8).clamp(13.0, 36.0).round() as i32;
+        unsafe {
+            let font = CreateFontW(
+                -px,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                0,
+                0,
+                ANTIALIASED_QUALITY,
+                0,
+                FACE.as_ptr(),
+            );
+            if font.is_null() {
+                return None;
+            }
+            let composed = compose_with(font, &old, &new, px, frame);
+            DeleteObject(font);
+            composed
+        }
+    }
+
+    unsafe fn compose_with(
+        font: *mut c_void,
+        old: &[u16],
+        new: &[u16],
+        px: i32,
+        frame: MorphFrameValues,
+    ) -> Option<MorphBitmap> {
+        // Measure both words with the font.
+        let mut probe = Canvas::new(1, 1)?;
+        let previous = SelectObject(probe.dc, font);
+        let mut old_size = SIZE::default();
+        let mut new_size = SIZE::default();
+        GetTextExtentPoint32W(probe.dc, old.as_ptr(), old.len() as i32, &mut old_size);
+        GetTextExtentPoint32W(probe.dc, new.as_ptr(), new.len() as i32, &mut new_size);
+        SelectObject(probe.dc, previous);
+        let _ = probe.pixels();
+        drop(probe);
+
+        let pad_x = (px / 2).max(6);
+        let pad_y = (px / 4).max(3);
+        // 2 px of room above and below for the drift.
+        let text_h = old_size.cy.max(new_size.cy).max(px);
+        let width = (old_size.cx.max(new_size.cx) + 2 * pad_x).clamp(2 * pad_x + 1, MAX_WIDTH);
+        let height = text_h + 2 * pad_y + 4;
+        let top = pad_y + 2;
+
+        let mut canvas = Canvas::new(width, height)?;
+        let old_cov = coverage(
+            &mut canvas,
+            font,
+            old,
+            pad_x,
+            top + frame.old_y_offset.round() as i32,
+        );
+        let new_cov = coverage(
+            &mut canvas,
+            font,
+            new,
+            pad_x,
+            top + frame.new_y_offset.round() as i32,
+        );
+
+        let radius = (height as f32 / 3.0).min(10.0);
+        let mut pixels = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) as usize;
+                // The chip, with rounded corners.
+                let mask = corner_mask(x, y, width, height, radius);
+                let mut a = CHIP.3 * mask;
+                let (mut r, mut g, mut b) = (CHIP.0 * a, CHIP.1 * a, CHIP.2 * a);
+                for (cov, ink, alpha) in [
+                    (old_cov[i], OLD_INK, frame.old_alpha),
+                    (new_cov[i], NEW_INK, frame.new_alpha),
+                ] {
+                    let c = cov as f32 / 255.0 * alpha.clamp(0.0, 1.0) * mask;
+                    r = ink.0 * c + r * (1.0 - c);
+                    g = ink.1 * c + g * (1.0 - c);
+                    b = ink.2 * c + b * (1.0 - c);
+                    a = c + a * (1.0 - c);
+                }
+                let byte = |v: f32| v.round().clamp(0.0, 255.0) as u32;
+                pixels.push(byte(a * 255.0) << 24 | byte(r) << 16 | byte(g) << 8 | byte(b));
+            }
+        }
+        Some(MorphBitmap {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    /// 1.0 inside the rounded rectangle, 0.0 outside, in between on its edge.
+    fn corner_mask(x: i32, y: i32, width: i32, height: i32, radius: f32) -> f32 {
+        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+        let cx = fx.clamp(radius, width as f32 - radius);
+        let cy = fy.clamp(radius, height as f32 - radius);
+        let distance = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+        (radius + 0.5 - distance).clamp(0.0, 1.0)
+    }
+
+    /// Compose the frame and, when there is a window, show it just above the
+    /// cursor (below it when there is no room), its right edge at the cursor.
     pub fn render_layers(
-        _old_text: &str,
-        _new_text: &str,
-        _metrics: MorphMetrics,
-        _frame: MorphFrameValues,
+        hwnd: isize,
+        old_text: &str,
+        new_text: &str,
+        metrics: MorphMetrics,
+        frame: MorphFrameValues,
     ) {
+        let Some(bitmap) = compose(old_text, new_text, metrics.line_height, frame) else {
+            return;
+        };
+        if hwnd == 0 {
+            return;
+        }
+        let screen = get_virtual_screen_bounds();
+        let gap = 4;
+        let mut x = metrics.caret_x - bitmap.width;
+        let mut y = metrics.caret_y - bitmap.height - gap;
+        if y < screen.y {
+            y = metrics.caret_y + metrics.line_height.round() as i32 + gap;
+        }
+        x = x.clamp(
+            screen.x,
+            (screen.x + screen.width - bitmap.width).max(screen.x),
+        );
+        y = y.clamp(
+            screen.y,
+            (screen.y + screen.height - bitmap.height).max(screen.y),
+        );
+        present(hwnd, &bitmap, x, y);
+    }
+
+    /// The colour of the text box beside the cursor: what most of a few
+    /// points just right of it show. `None` when the screen cannot be read.
+    pub fn background_beside(metrics: MorphMetrics) -> Option<(u8, u8, u8)> {
+        let height = metrics.line_height.round().max(4.0) as i32;
+        let x = metrics.caret_x + 3;
+        let points = [
+            (x, metrics.caret_y + 1),
+            (x, metrics.caret_y + height - 2),
+            (x + 2, metrics.caret_y + 1),
+            (x + 2, metrics.caret_y + height - 2),
+            (x + 1, metrics.caret_y + height / 2),
+        ];
+        let mut seen: Vec<(u32, u8)> = Vec::new();
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            for (px, py) in points {
+                let colour = GetPixel(screen, px, py);
+                if colour == 0xFFFF_FFFF {
+                    continue;
+                }
+                match seen.iter_mut().find(|(c, _)| *c == colour) {
+                    Some((_, n)) => *n += 1,
+                    None => seen.push((colour, 1)),
+                }
+            }
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
+        let (colour, _) = seen.into_iter().max_by_key(|(_, n)| *n)?;
+        // COLORREF is 0x00BBGGRR.
+        Some((colour as u8, (colour >> 8) as u8, (colour >> 16) as u8))
+    }
+
+    /// How wide `text` is in the chip's font at `px` pixels: a stand-in for
+    /// the app's own font, which RightType cannot know.
+    pub fn measure_text(text: &str, px: f32) -> Option<i32> {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            let font = CreateFontW(
+                -(px.round() as i32).max(1),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                0,
+                0,
+                ANTIALIASED_QUALITY,
+                0,
+                FACE.as_ptr(),
+            );
+            if font.is_null() {
+                return None;
+            }
+            let measured = Canvas::new(1, 1).map(|probe| {
+                let previous = SelectObject(probe.dc, font);
+                let mut size = SIZE::default();
+                GetTextExtentPoint32W(probe.dc, text.as_ptr(), text.len() as i32, &mut size);
+                SelectObject(probe.dc, previous);
+                size.cx
+            });
+            DeleteObject(font);
+            measured
+        }
+    }
+
+    /// Show `bitmap` in the overlay window with its top-left at (`x`, `y`).
+    pub fn present(hwnd: isize, bitmap: &MorphBitmap, x: i32, y: i32) {
+        if hwnd == 0 {
+            return;
+        }
+        let Some(mut canvas) = Canvas::new(bitmap.width, bitmap.height) else {
+            return;
+        };
+        canvas.pixels().copy_from_slice(&bitmap.pixels);
+        let position = POINT { x, y };
+        let size = SIZE {
+            cx: bitmap.width,
+            cy: bitmap.height,
+        };
+        let origin = POINT::default();
+        let blend = BLENDFUNCTION {
+            blend_op: 0,
+            blend_flags: 0,
+            source_constant_alpha: 255,
+            alpha_format: AC_SRC_ALPHA,
+        };
+        unsafe {
+            UpdateLayeredWindow(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                &position,
+                &size,
+                canvas.dc,
+                &origin,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+            ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE);
+        }
         flush_dwm();
     }
 }
@@ -819,9 +1932,36 @@ mod platform {
 
     pub fn destroy_overlay_window(_hwnd: isize) {}
 
-    pub fn hide_window(_hwnd: isize) {}
+    pub fn background_beside(_metrics: MorphMetrics) -> Option<(u8, u8, u8)> {
+        None
+    }
 
-    pub fn show_window(_hwnd: isize) {}
+    pub fn present(_hwnd: isize, _bitmap: &MorphBitmap, _x: i32, _y: i32) {}
+
+    pub fn measure_text(_text: &str, _px: f32) -> Option<i32> {
+        None
+    }
+
+    pub fn pump_messages(_hwnd: isize) {}
+
+    pub fn set_window_alpha(_hwnd: isize, _alpha: u8) {}
+
+    pub fn window_visible(_hwnd: isize) -> bool {
+        false
+    }
+
+    pub fn window_size(_hwnd: isize) -> Option<(i32, i32)> {
+        None
+    }
+
+    pub fn compose(
+        _old_text: &str,
+        _new_text: &str,
+        _line_height: f32,
+        _frame: MorphFrameValues,
+    ) -> Option<MorphBitmap> {
+        None
+    }
 
     pub fn compute_text_layout_bounds(text: &str, font_size: f32) -> TextLayoutBounds {
         if text.is_empty() {
@@ -849,6 +1989,7 @@ mod platform {
     }
 
     pub fn render_layers(
+        _hwnd: isize,
         _old_text: &str,
         _new_text: &str,
         _metrics: MorphMetrics,

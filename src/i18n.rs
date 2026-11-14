@@ -278,7 +278,16 @@ texts! {
     SettingsTitle => "RightType — Settings", "RightType — ตั้งค่า";
     NavGeneral => "General", "ทั่วไป";
     HeadSensoryFeedback => "Sensory feedback", "การตอบสนองด้วยภาพและเสียง";
-    OptLiquidInk => "Fluid Liquid-Ink glyph morphing", "ภาพเคลื่อนไหว Liquid-Ink ปรับตัวอักษรไหลลื่น";
+    OptLiquidInk => "Show corrections with an effect (Liquid-Ink)", "แสดงเอฟเฟกต์เมื่อแก้คำ (Liquid-Ink)";
+    OptInkStyle => "Effect style", "รูปแบบเอฟเฟกต์";
+    SubInkStyle => "Press to try the next one", "กดเพื่อเปลี่ยนเป็นแบบถัดไป";
+    InkStyleShine => "Light across the word", "แสงวิ่งผ่านคำ";
+    InkStyleFade => "Fade in", "จางเข้า";
+    InkStyleWipe => "Wipe", "ปาดเผย";
+    InkStyleUnderline => "Underline", "เส้นใต้";
+    InkStyleHighlight => "Highlighter", "ปากกาเน้น";
+    InkStyleGrain => "Grain dissolve", "ละลายเม็ด";
+    InkStyleChip => "Chip above the cursor", "แผ่นเหนือเคอร์เซอร์";
     OptAudioClick => "Tactile psychoacoustic micro-click", "เสียงตอบสนองสัมผัส Micro-Click ความหน่วงต่ำ";
     NavHotkeys => "Hotkeys", "ปุ่มลัด";
     NavKeyboard => "Keyboard", "แป้นพิมพ์";

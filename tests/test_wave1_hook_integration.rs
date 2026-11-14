@@ -117,7 +117,10 @@ fn flags_off_queues_nothing() {
 
 #[test]
 fn inline_text_truncates_on_char_boundary() {
-    let t = InlineText::new(&"ก".repeat(30));
+    // 96 bytes of room: 32 Thai letters, and never half of one.
+    let t = InlineText::new(&"ก".repeat(40));
     assert!(t.as_str().chars().all(|c| c == 'ก'));
-    assert!(t.as_str().len() <= 24);
+    assert_eq!(t.as_str().chars().count(), 32);
+    // A long Thai word is kept whole (it used to be cut at 8 letters).
+    assert_eq!(InlineText::new("ประชาสัมพันธ์").as_str(), "ประชาสัมพันธ์");
 }

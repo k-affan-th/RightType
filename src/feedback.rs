@@ -50,7 +50,8 @@ pub fn should_morph(ink_enabled: bool, quarantined: bool, caret: Option<(i32, i3
     ink_enabled && !quarantined && matches!(caret, Some((x, y)) if !(x == 0 && y == 0))
 }
 
-const TEXT_CAP: usize = 24;
+/// Room for a long Thai word (three bytes a letter): the effect measures it.
+const TEXT_CAP: usize = 96;
 
 /// Fixed inline text, truncated at a char boundary: no heap allocation.
 #[derive(Clone, Copy)]

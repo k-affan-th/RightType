@@ -215,7 +215,7 @@ const SP_CARD2_H: i32 = 216;
 const ROW_H: i32 = 64;
 const CARD_B_Y: i32 = 282;
 const SENSORY_Y: i32 = CARD_B_Y + 7 * ROW_H + 64 + 56;
-const GENERAL_HEIGHT: i32 = SENSORY_Y + 2 * ROW_H + 8 + 24;
+const GENERAL_HEIGHT: i32 = SENSORY_Y + 3 * ROW_H + 8 + 24;
 /// The per-field language card on the Apps page.
 const PREDICT_Y: i32 = 548;
 /// The Keyboard page: its three cards (y of each card's top) and how tall
@@ -287,6 +287,7 @@ struct Ids {
     spelling: u16,
     auto_bracket: u16,
     liquid_ink: u16,
+    ink_style: u16,
     audio_click: u16,
     #[allow(dead_code)]
     instant_reversal: u16,
@@ -722,11 +723,34 @@ fn open_on(page: u8) {
         p.surface,
         g,
     );
+    // The effect's style: a button that steps through them.
+    let (sx, sy, _, _) = sensory_row(1);
+    s.label(
+        tr(T::OptInkStyle),
+        TextStyle::Body,
+        (sx + 52, sy + 8, 220, 22),
+        p.surface,
+        g,
+    );
+    s.label(
+        tr(T::SubInkStyle),
+        TextStyle::Dim,
+        (sx + 52, sy + 30, 240, 20),
+        p.surface,
+        g,
+    );
+    let ink_style = s.button(
+        tr(ink_style_label(righttype::liquid_ink::style())),
+        false,
+        (X0 + CW - 216, sy + 14, 196, 32),
+        p.surface,
+        g,
+    );
     let audio_click = s.toggle_icon(
         tr(T::OptAudioClick),
         "",
         icons::SOUND,
-        sensory_row(1),
+        sensory_row(2),
         p.surface,
         g,
     );
@@ -1868,6 +1892,7 @@ fn open_on(page: u8) {
         spelling,
         auto_bracket,
         liquid_ink,
+        ink_style,
         audio_click,
         instant_reversal,
         learned,
@@ -2227,6 +2252,12 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         let mut cfg = config::snapshot();
         cfg.auto_bracket = state;
         config::save(&cfg);
+    } else if id == ids.ink_style {
+        let next = righttype::liquid_ink::style().next();
+        righttype::liquid_ink::set_style(next);
+        s.set_text(ids.ink_style, tr(ink_style_label(next)));
+        config::persist();
+        preview_ink_style(s.hwnd_of(ids.ink_style), next);
     } else if id == ids.liquid_ink || id == ids.audio_click {
         hook::set_wave1_feedback(s.checked(ids.liquid_ink), s.checked(ids.audio_click));
         config::persist();
@@ -3375,8 +3406,9 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             card(g, rect(X0, 98 - dy, CW, 132));
             track(g, rect(X0 + 16, 110 - dy, CW - 32, 48));
             card(g, rect(X0, CARD_B_Y - dy, CW, 7 * ROW_H + 64));
-            card(g, rect(X0, SENSORY_Y - dy, CW, 2 * ROW_H + 8));
+            card(g, rect(X0, SENSORY_Y - dy, CW, 3 * ROW_H + 8));
             divider(hdc, X0 + 16, SENSORY_Y + ROW_H + 2 - dy, CW - 32);
+            divider(hdc, X0 + 16, SENSORY_Y + 2 * ROW_H + 2 - dy, CW - 32);
             for i in 1..=7 {
                 divider(hdc, X0 + 16, CARD_B_Y + i * ROW_H + 2 - dy, CW - 32);
             }
@@ -3548,6 +3580,42 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
         }
         _ => {}
     }
+}
+
+/// The name Settings shows for a Liquid-Ink style.
+fn ink_style_label(style: righttype::liquid_ink::InkStyle) -> T {
+    use righttype::liquid_ink::InkStyle;
+    match style {
+        InkStyle::Shine => T::InkStyleShine,
+        InkStyle::Fade => T::InkStyleFade,
+        InkStyle::Wipe => T::InkStyleWipe,
+        InkStyle::Underline => T::InkStyleUnderline,
+        InkStyle::Highlight => T::InkStyleHighlight,
+        InkStyle::Grain => T::InkStyleGrain,
+        InkStyle::Chip => T::InkStyleChip,
+    }
+}
+
+/// Play `style` over the style button itself, so the choice is seen at once.
+fn preview_ink_style(button: HWND, style: righttype::liquid_ink::InkStyle) {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut rc = windows::Win32::Foundation::RECT::default();
+    if button.0.is_null() || unsafe { GetWindowRect(button, &mut rc) }.is_err() {
+        return;
+    }
+    // Inside the button's border, on its own thread: frames wait for the
+    // screen, and the window that draws them belongs to the thread.
+    let rect = (rc.left + 6, rc.top + 4, rc.right - rc.left - 12, rc.bottom - rc.top - 8);
+    let _ = std::thread::Builder::new()
+        .name("righttype-ink-preview".into())
+        .spawn(move || {
+            // The button repaints its new label first.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if let Some(ink) = righttype::liquid_ink::LiquidInkController::new() {
+                ink.trigger_effect_in(style, rect);
+                while ink.drive() {}
+            }
+        });
 }
 
 #[cfg(test)]

@@ -1921,19 +1921,87 @@ pub fn set_wave1_feedback(ink: bool, audio: bool) {
                 .name("righttype-feedback".into())
                 .spawn(move || {
                     let ink = righttype::liquid_ink::LiquidInkController::new();
-                    while let Ok(ev) = rx.recv() {
-                        righttype::feedback::handle(
-                            &ev,
-                            || {
-                                let r = crate::caret::caret_rect()?;
-                                Some((r.left, r.top, (r.bottom - r.top) as f32))
-                            },
-                            |o, n, m| {
-                                if let Some(c) = &ink {
-                                    c.trigger_morph(o, n, m);
+                    use std::sync::mpsc::RecvTimeoutError;
+                    // A correction whose effect waits for the app to finish
+                    // writing it: (typed, corrected, since, cursor, steady).
+                    type Waiting = (
+                        zeroize::Zeroizing<String>,
+                        zeroize::Zeroizing<String>,
+                        Instant,
+                        Option<(i32, i32)>,
+                        Instant,
+                    );
+                    let mut waiting: Option<Waiting> = None;
+                    let cursor = || {
+                        let r = crate::caret::caret_rect()?;
+                        Some((r.left, r.top, (r.bottom - r.top) as f32))
+                    };
+                    loop {
+                        // While something is shown or awaited this thread
+                        // draws frames (each waits for the screen's refresh)
+                        // between events; otherwise it sleeps until the next.
+                        let busy =
+                            waiting.is_some() || ink.as_ref().is_some_and(|c| c.needs_frames());
+                        let ev = if busy {
+                            match rx.recv_timeout(Duration::from_millis(4)) {
+                                Ok(ev) => Some(ev),
+                                Err(RecvTimeoutError::Timeout) => None,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else {
+                            match rx.recv() {
+                                Ok(ev) => Some(ev),
+                                Err(_) => break,
+                            }
+                        };
+                        if let Some(ev) = ev {
+                            righttype::feedback::handle(&ev, cursor, |o, n, _| {
+                                waiting = Some((
+                                    zeroize::Zeroizing::new(o.to_string()),
+                                    zeroize::Zeroizing::new(n.to_string()),
+                                    Instant::now(),
+                                    None,
+                                    Instant::now(),
+                                ));
+                            });
+                        }
+                        // The effect starts once the cursor has stayed put
+                        // for 12 ms (the app has written the correction),
+                        // or after 90 ms at most. Not longer: the next key
+                        // of a fast typist is some 80 ms away, and would
+                        // move the cursor off the corrected word. Letters
+                        // that land later are taken in by `follow_caret`.
+                        if let Some((typed, corrected, since, last, steady)) = &mut waiting {
+                            let now = cursor();
+                            let at = now.map(|(x, y, _)| (x, y));
+                            if at != *last {
+                                *last = at;
+                                *steady = Instant::now();
+                            }
+                            if (since.elapsed() >= Duration::from_millis(20)
+                                && steady.elapsed() >= Duration::from_millis(12))
+                                || since.elapsed() >= Duration::from_millis(90)
+                            {
+                                if let (Some(c), Some((x, y, h))) = (&ink, now) {
+                                    let m = righttype::liquid_ink::MorphMetrics::new(x, y, h);
+                                    let style = righttype::liquid_ink::style();
+                                    // Not past the text box's left edge.
+                                    let left = crate::caret::caret_box().map(|b| b.left + 2);
+                                    if !c.trigger_effect_within(style, corrected, m, left) {
+                                        c.trigger_morph(typed, corrected, m);
+                                    }
                                 }
-                            },
-                        );
+                                waiting = None;
+                            }
+                        }
+                        if let Some(c) = &ink {
+                            if c.needs_frames() {
+                                if let Some((x, y, h)) = cursor() {
+                                    c.follow_caret(righttype::liquid_ink::MorphMetrics::new(x, y, h));
+                                }
+                            }
+                            c.drive();
+                        }
                     }
                 });
         }

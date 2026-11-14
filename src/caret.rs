@@ -74,6 +74,26 @@ pub fn caret_rect() -> Option<RECT> {
     }
 }
 
+/// The window the text cursor is in (the text box), in screen pixels: what
+/// an effect on the text must stay inside.
+pub fn caret_box() -> Option<RECT> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(foreground, None);
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(thread, &mut gui).is_err() || gui.hwndCaret.0.is_null() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        GetWindowRect(gui.hwndCaret, &mut rc).ok()?;
+        Some(rc)
+    }
+}
+
 /// The text cursor from the system caret or, failing that, UI Automation
 /// (asked off the UI thread, waited for at most [`UIA_WAIT`]: the keyboard
 /// hook runs on the UI thread, and a key it does not answer in time goes to

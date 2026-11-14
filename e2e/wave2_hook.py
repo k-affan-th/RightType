@@ -314,6 +314,9 @@ def run(exe, output, workload):
         'live_typing = false\ncaret_hints = false\nfix_spelling = true\n'
         f'enable_liquid_ink = {str(workload == "smoke").lower()}\n'
         f'enable_audio_click = {str(workload == "smoke").lower()}\n'
+        # RT_INK_STYLE picks the Liquid-Ink style for a run (default: the app's).
+        + (f'liquid_ink_style = "{os.environ["RT_INK_STYLE"]}"\n'
+           if os.environ.get("RT_INK_STYLE") else "")
         + ('guard_enter = true\nchat_apps = ["python.exe"]\n' if workload == "chat" else "")
         + ('\n[app_modes]\n"python.exe" = "code"\n' if workload == "code" else ""),
         encoding="utf-8",

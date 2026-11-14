@@ -95,6 +95,10 @@ pub struct Config {
     /// Wave 1: Liquid-Ink caret morph on corrections. Opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_liquid_ink: bool,
+    /// How Liquid-Ink shows a correction (`righttype::liquid_ink::InkStyle`
+    /// by name); empty is the default, a light running across the word.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub liquid_ink_style: String,
     /// Wave 1: audio micro-click on corrections/switches. Opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_audio_click: bool,
@@ -270,6 +274,7 @@ impl Default for Config {
             snippets: Vec::new(),
             auto_bracket: false,
             enable_liquid_ink: false,
+            liquid_ink_style: String::new(),
             enable_audio_click: false,
             sync_settings: false,
         }
@@ -337,6 +342,9 @@ pub fn apply(cfg: &Config) {
     hook::set_live_typing_in_editors(cfg.live_typing_in_editors);
     hook::set_auto_bracket(cfg.auto_bracket);
     hook::set_wave1_feedback(cfg.enable_liquid_ink, cfg.enable_audio_click);
+    righttype::liquid_ink::set_style(righttype::liquid_ink::InkStyle::parse(
+        &cfg.liquid_ink_style,
+    ));
     hook::set_deletes_thai_words(cfg.delete_thai_words);
     hook::set_guards_enter(cfg.guard_enter);
     hook::set_chat_apps(cfg.chat_apps.clone());
@@ -637,6 +645,10 @@ pub fn snapshot() -> Config {
         live_typing_in_editors: hook::live_typing_in_editors(),
         auto_bracket: hook::auto_bracket(),
         enable_liquid_ink: righttype::feedback::liquid_ink(),
+        liquid_ink_style: match righttype::liquid_ink::style() {
+            righttype::liquid_ink::InkStyle::Shine => String::new(),
+            other => other.name().to_string(),
+        },
         enable_audio_click: righttype::feedback::audio_click(),
         delete_thai_words: hook::deletes_thai_words(),
         guard_enter: hook::guards_enter(),

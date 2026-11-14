@@ -5,9 +5,11 @@ fn wave1_settings_have_english_and_thai_labels() {
     for (key, en, th) in [
         (
             T::OptLiquidInk,
-            "Fluid Liquid-Ink glyph morphing",
-            "ภาพเคลื่อนไหว Liquid-Ink ปรับตัวอักษรไหลลื่น",
+            "Show corrections with an effect (Liquid-Ink)",
+            "แสดงเอฟเฟกต์เมื่อแก้คำ (Liquid-Ink)",
         ),
+        (T::OptInkStyle, "Effect style", "รูปแบบเอฟเฟกต์"),
+        (T::InkStyleShine, "Light across the word", "แสงวิ่งผ่านคำ"),
         (
             T::OptAudioClick,
             "Tactile psychoacoustic micro-click",

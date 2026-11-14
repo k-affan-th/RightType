@@ -81,11 +81,11 @@ fn test_window_scaffold_extended_flags() {
 
     let flags = LIQUID_INK_WINDOW_EX_FLAGS;
 
-    // Verify all 5 required flags are present
-    assert_ne!(
+    // UpdateLayeredWindow shows nothing on a window with this style.
+    assert_eq!(
         flags & WS_EX_NOREDIRECTIONBITMAP,
         0,
-        "Must have WS_EX_NOREDIRECTIONBITMAP (0x00200000)"
+        "Must not have WS_EX_NOREDIRECTIONBITMAP (0x00200000)"
     );
     assert_ne!(
         flags & WS_EX_LAYERED,
@@ -462,4 +462,311 @@ fn test_morph_cancelled_tick_frame() {
     let f = controller.tick_frame_at(20);
     assert!(f.is_complete);
     assert_eq!(controller.status(), MorphStatus::Cancelled);
+}
+
+// ---------------------------------------------------------------------------
+// The overlay really draws (2026-11-14: it used to compute frames and show
+// nothing).
+// ---------------------------------------------------------------------------
+
+/// Pixels that are text: brighter than the chip's dark background.
+#[cfg(windows)]
+fn ink_pixels(bitmap: &righttype::liquid_ink::MorphBitmap) -> usize {
+    bitmap
+        .pixels
+        .iter()
+        .filter(|p| (*p >> 24) > 200 && (*p & 0xFF) > 120)
+        .count()
+}
+
+#[cfg(windows)]
+#[test]
+fn test_composed_frame_has_a_chip_and_text() {
+    use righttype::liquid_ink::compose_morph_frame;
+
+    let start = compose_morph_frame(0.0, "l;ylfu", "สวัสดี", 20.0).expect("a frame");
+    let end = compose_morph_frame(1.0, "l;ylfu", "สวัสดี", 20.0).expect("a frame");
+    assert!(start.width > 20 && start.height > 10, "bigger than a dot");
+    assert_eq!(start.pixels.len(), (start.width * start.height) as usize);
+    assert_eq!((start.width, start.height), (end.width, end.height));
+
+    // The chip is there: its middle is nearly opaque, its corner is not.
+    let middle = start.pixels[(start.height / 2 * start.width + 2) as usize];
+    assert!(middle >> 24 > 200, "the chip's body is opaque");
+    assert_eq!(start.pixels[0] >> 24, 0, "the corner is rounded off");
+
+    // Text is drawn at both ends, and it is not the same text.
+    assert!(ink_pixels(&start) > 20, "the typed word is drawn");
+    assert!(ink_pixels(&end) > 20, "the corrected word is drawn");
+    assert_ne!(start.pixels, end.pixels);
+
+    // Nothing to draw, nothing composed.
+    assert!(compose_morph_frame(0.5, "", "", 20.0).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn test_cross_fade_moves_ink_from_old_to_new() {
+    use righttype::liquid_ink::compose_morph_frame;
+
+    // Only the old word at the start, only the new one at the end.
+    let only_old = compose_morph_frame(0.0, "mistake", "", 20.0).unwrap();
+    let old_gone = compose_morph_frame(1.0, "mistake", "", 20.0).unwrap();
+    assert!(ink_pixels(&only_old) > 20);
+    assert_eq!(ink_pixels(&old_gone), 0, "the typed word has faded out");
+
+    let new_absent = compose_morph_frame(0.0, "", "correct", 20.0).unwrap();
+    let only_new = compose_morph_frame(1.0, "", "correct", 20.0).unwrap();
+    assert_eq!(ink_pixels(&new_absent), 0, "the corrected word starts unseen");
+    assert!(ink_pixels(&only_new) > 20);
+}
+
+#[cfg(windows)]
+#[test]
+fn test_overlay_window_is_shown_then_closed() {
+    use righttype::liquid_ink::{LINGER_MS, MORPH_DURATION_MS};
+
+    let controller = LiquidInkController::new().unwrap();
+    assert_eq!(controller.window_handle(), 0, "no window while idle");
+    assert!(!controller.needs_frames());
+
+    let started = std::time::Instant::now();
+    controller.trigger_morph("l;ylfu", "สวัสดี", MorphMetrics::new(400, 400, 20.0));
+    assert_ne!(controller.window_handle(), 0);
+    assert!(controller.overlay_visible(), "the chip is on screen");
+    let (w, h) = controller.overlay_size().unwrap();
+    assert!(w > 20 && h > 10, "the window has the chip's size, not 1x1: {w}x{h}");
+
+    // Driven like the feedback thread drives it, it finishes and goes away.
+    while controller.drive() {
+        assert!(
+            started.elapsed().as_millis() < 5_000,
+            "the overlay never closed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    let took = started.elapsed().as_millis() as u64;
+    assert!(took >= MORPH_DURATION_MS + LINGER_MS - 20, "closed after {took} ms");
+    assert_eq!(controller.status(), MorphStatus::Idle);
+    assert_eq!(controller.window_handle(), 0, "closed when done");
+    assert!(!controller.overlay_visible());
+}
+
+#[cfg(windows)]
+#[test]
+fn test_cancel_closes_the_overlay() {
+    let controller = LiquidInkController::new().unwrap();
+    controller.trigger_morph("a", "b", MorphMetrics::new(300, 300, 18.0));
+    assert!(controller.overlay_visible());
+    controller.cancel();
+    assert_eq!(controller.window_handle(), 0);
+    assert!(!controller.needs_frames());
+}
+
+// ---------------------------------------------------------------------------
+// The in-place veil: the corrected word dissolves and forms where it is.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_veil_frame_covers_and_clears() {
+    use righttype::liquid_ink::compose_veil_frame;
+
+    let alpha = |p: u32| p >> 24;
+    let none = compose_veil_frame(120, 30, (250, 240, 220), 0.0, false).unwrap();
+    assert!(none.pixels.iter().all(|p| alpha(*p) == 0), "nothing at 0");
+
+    let whole = compose_veil_frame(120, 30, (250, 240, 220), 1.0, false).unwrap();
+    assert_eq!(whole.pixels.len(), 120 * 30);
+    // The middle is the background colour, fully there.
+    assert_eq!(whole.pixels[15 * 120 + 60], 0xFF00_0000 | 250 << 16 | 240 << 8 | 220);
+    // The ends are feathered, so the words beside it are not cut.
+    assert!(alpha(whole.pixels[15 * 120]) < 255);
+    assert!(alpha(whole.pixels[15 * 120 + 119]) < 255);
+
+    // Half-way through dissolving, the left has cleared more than the right.
+    let half = compose_veil_frame(120, 30, (0, 0, 0), 0.5, true).unwrap();
+    let covered = |from: usize, to: usize| -> u32 {
+        (0..30)
+            .flat_map(|y| (from..to).map(move |x| y * 120 + x))
+            .map(|i| alpha(half.pixels[i]))
+            .sum()
+    };
+    assert!(covered(10, 50) < covered(70, 110));
+
+    assert!(compose_veil_frame(0, 30, (0, 0, 0), 1.0, false).is_none());
+}
+
+#[test]
+fn test_veil_phase_timeline() {
+    use righttype::liquid_ink::{veil_phase, VEIL_COVER_MS, VEIL_HOLD_MS, VEIL_REVEAL_MS};
+
+    assert_eq!(veil_phase(0), Some((0.0, false)));
+    assert_eq!(veil_phase(VEIL_COVER_MS), Some((1.0, false)));
+    let (cover, revealing) = veil_phase(VEIL_COVER_MS + VEIL_HOLD_MS + VEIL_REVEAL_MS / 2).unwrap();
+    assert!(revealing && (cover - 0.5).abs() < 0.05);
+    assert_eq!(veil_phase(VEIL_COVER_MS + VEIL_HOLD_MS + VEIL_REVEAL_MS), None);
+}
+
+#[test]
+fn test_veil_rect_ends_at_the_cursor() {
+    use righttype::liquid_ink::veil_rect;
+
+    let m = MorphMetrics::new(500, 300, 24.0);
+    let (x, y, w, h) = veil_rect("สวัสดี", m);
+    assert!(x < 500 && x + w > 500, "the word's end is under the veil");
+    assert!(y <= 300 && y + h >= 324, "the whole line height is covered");
+    let (x_long, _, w_long, _) = veil_rect("สวัสดีครับทุกคน", m);
+    assert!(w_long > w && x_long < x, "a longer word, a wider veil");
+}
+
+#[cfg(windows)]
+#[test]
+fn test_veil_window_is_shown_then_closed() {
+    use righttype::liquid_ink::{veil_rect, VEIL_COVER_MS, VEIL_HOLD_MS, VEIL_REVEAL_MS};
+
+    let controller = LiquidInkController::new().unwrap();
+    let m = MorphMetrics::new(600, 400, 24.0);
+    let started = std::time::Instant::now();
+    controller.trigger_veil_with("สวัสดี", m, (255, 255, 255));
+    assert!(controller.overlay_visible());
+    let (_, _, w, h) = veil_rect("สวัสดี", m);
+    assert_eq!(controller.overlay_size(), Some((w, h)));
+
+    while controller.drive() {
+        assert!(started.elapsed().as_millis() < 5_000, "the veil never closed");
+    }
+    let took = started.elapsed().as_millis() as u64;
+    assert!(took + 20 >= VEIL_COVER_MS + VEIL_HOLD_MS + VEIL_REVEAL_MS, "closed after {took} ms");
+    assert_eq!(controller.window_handle(), 0);
+    assert!(!controller.needs_frames());
+}
+
+// ---------------------------------------------------------------------------
+// Styles: the user picks how a correction is shown.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_ink_styles_have_names_and_an_order() {
+    use righttype::liquid_ink::InkStyle;
+
+    for style in InkStyle::ALL {
+        assert_eq!(InkStyle::parse(style.name()), style);
+    }
+    // An empty or unknown name is the default.
+    assert_eq!(InkStyle::parse(""), InkStyle::Shine);
+    assert_eq!(InkStyle::parse("sparkles"), InkStyle::Shine);
+    // Stepping visits every style and comes back.
+    let mut seen = vec![InkStyle::Shine];
+    let mut at = InkStyle::Shine.next();
+    while at != InkStyle::Shine {
+        assert!(!seen.contains(&at));
+        seen.push(at);
+        at = at.next();
+    }
+    assert_eq!(seen.len(), InkStyle::ALL.len());
+}
+
+#[test]
+fn test_every_in_place_style_draws_then_ends() {
+    use righttype::liquid_ink::{compose_effect_frame, InkStyle, INK_ACCENT};
+
+    let bg = (250, 240, 220);
+    for style in InkStyle::ALL {
+        let mid = compose_effect_frame(style, 120, 30, bg, INK_ACCENT, style.duration_ms() / 4);
+        let end = compose_effect_frame(style, 120, 30, bg, INK_ACCENT, style.duration_ms());
+        assert!(end.is_none(), "{style:?} is over at its duration");
+        if style == InkStyle::Chip {
+            assert!(mid.is_none(), "the chip is not an in-place style");
+            continue;
+        }
+        let mid = mid.unwrap_or_else(|| panic!("{style:?} draws nothing"));
+        assert_eq!(mid.pixels.len(), 120 * 30);
+        let strongest = mid.pixels.iter().copied().max_by_key(|p| p >> 24).unwrap();
+        let alpha = strongest >> 24;
+        assert!(alpha > 40, "{style:?} is visible a quarter of the way in");
+        // What it draws with: the text box's colour, or the accent light.
+        let un = |c: u32| (c * 255 + alpha / 2) / alpha;
+        let rgb = (un(strongest >> 16 & 0xFF), un(strongest >> 8 & 0xFF), un(strongest & 0xFF));
+        let want = if style.hides_the_word() { bg } else { INK_ACCENT };
+        for (got, want) in [(rgb.0, want.0), (rgb.1, want.1), (rgb.2, want.2)] {
+            assert!((got as i32 - want as i32).abs() <= 6, "{style:?} colour {rgb:?}");
+        }
+    }
+}
+
+#[test]
+fn test_shine_runs_left_to_right_and_hides_nothing() {
+    use righttype::liquid_ink::{compose_effect_frame, InkStyle, INK_ACCENT};
+
+    let centre_of_light = |ms: u64| -> f32 {
+        let f =
+            compose_effect_frame(InkStyle::Shine, 200, 30, (0, 0, 0), INK_ACCENT, ms).unwrap();
+        let (mut sum, mut weight) = (0.0f32, 0.0f32);
+        for x in 0..200usize {
+            let a = (f.pixels[15 * 200 + x] >> 24) as f32;
+            sum += a * x as f32;
+            weight += a;
+        }
+        sum / weight.max(1.0)
+    };
+    assert!(centre_of_light(60) < centre_of_light(160));
+    assert!(centre_of_light(160) < centre_of_light(300));
+    // Never opaque: the word stays readable under it.
+    let f = compose_effect_frame(InkStyle::Shine, 200, 30, (0, 0, 0), INK_ACCENT, 150).unwrap();
+    assert!(f.pixels.iter().all(|p| p >> 24 <= 140));
+}
+
+#[cfg(windows)]
+#[test]
+fn test_effect_window_runs_for_its_style() {
+    use righttype::liquid_ink::InkStyle;
+
+    let controller = LiquidInkController::new().unwrap();
+    let m = MorphMetrics::new(600, 400, 24.0);
+    assert!(!controller.trigger_effect(InkStyle::Chip, "สวัสดี", m), "the chip is not in place");
+    assert_eq!(controller.window_handle(), 0);
+
+    let started = std::time::Instant::now();
+    assert!(controller.trigger_effect(InkStyle::Underline, "สวัสดี", m));
+    assert!(controller.overlay_visible());
+    while controller.drive() {
+        assert!(started.elapsed().as_millis() < 5_000, "the effect never closed");
+    }
+    assert!(started.elapsed().as_millis() as u64 + 20 >= InkStyle::Underline.duration_ms());
+    assert_eq!(controller.window_handle(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn test_effect_grows_with_a_cursor_still_moving_right() {
+    use righttype::liquid_ink::InkStyle;
+
+    let controller = LiquidInkController::new().unwrap();
+    let m = MorphMetrics::new(600, 400, 24.0);
+    controller.trigger_effect_with(InkStyle::Highlight, "สวัสดี", m, (255, 255, 255));
+    let (w, _) = controller.overlay_size().unwrap();
+
+    // The last letters land: the cursor is 18 px further right.
+    assert!(controller.follow_caret_at(MorphMetrics::new(618, 400, 24.0), 10));
+    controller.drive();
+    assert_eq!(controller.overlay_size().unwrap().0, w + 18);
+    // Another line, a move left, or a move much later is not the same
+    // word arriving.
+    assert!(!controller.follow_caret_at(MorphMetrics::new(640, 430, 24.0), 10));
+    assert!(!controller.follow_caret_at(MorphMetrics::new(500, 400, 24.0), 10));
+    assert!(!controller.follow_caret_at(MorphMetrics::new(630, 400, 24.0), 500));
+    controller.cancel();
+}
+
+#[cfg(windows)]
+#[test]
+fn test_effect_stays_right_of_the_text_box_edge() {
+    use righttype::liquid_ink::{veil_rect, InkStyle};
+
+    let controller = LiquidInkController::new().unwrap();
+    let m = MorphMetrics::new(300, 400, 24.0);
+    let (x, _, w, _) = veil_rect("สวัสดีครับ", m);
+    assert!(controller.trigger_effect_within(InkStyle::Underline, "สวัสดีครับ", m, Some(x + 30)));
+    assert_eq!(controller.overlay_size().unwrap().0, w - 30);
+    controller.cancel();
 }
