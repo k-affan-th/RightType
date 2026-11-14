@@ -36,8 +36,14 @@ fn offer_origin_stays_inside_the_work_area() {
     assert_eq!(x, 1800, "pushed in from the right edge");
     let (x, _) = offer_origin(-50, 300, (120, 30), work());
     assert_eq!(x, 0, "pushed in from the left edge");
-    let (_, y) = offer_origin_on_line(400, 1030, 1050, (120, 30), work());
-    assert!(y + 30 <= 1040 && y >= 0, "no room either way: {y}");
+    let tight = Area {
+        left: 0,
+        top: 100,
+        right: 1920,
+        bottom: 130,
+    };
+    let (_, y) = offer_origin_on_line(400, 105, 125, (120, 30), tight);
+    assert_eq!(y, 100, "no room above or below: clamped into the work area");
 }
 
 #[test]

@@ -765,8 +765,9 @@ const CAP_LABEL: &str = "Tab";
 
 /// `text` without a trailing "· Tab" (the key cap says it).
 fn offer_label(text: &str) -> &str {
-    match text.trim_end().strip_suffix("Tab") {
-        Some(rest) => rest.trim_end().trim_end_matches('·').trim_end(),
+    let rest = text.trim_end().strip_suffix("Tab").map(str::trim_end);
+    match rest.and_then(|r| r.strip_suffix('·')) {
+        Some(label) => label.trim_end(),
         None => text,
     }
 }
@@ -946,11 +947,15 @@ unsafe fn render_offer(hdc: HDC, layout: &OfferLayout, bits: *mut u8) {
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
     );
     let _ = GdiFlush();
-    let mask: Vec<u8> = px
+    let mut mask: Vec<u8> = px
         .chunks_exact(4)
         .map(|p| ((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3) as u8)
         .collect();
-    px.copy_from_slice(&offer_pill::compose(layout.geometry, layout.palette, &mask));
+    let mut composed = offer_pill::compose(layout.geometry, layout.palette, &mask);
+    px.copy_from_slice(&composed);
+    // The glyph coverage is the typed text as a picture: wipe it.
+    mask.zeroize();
+    composed.zeroize();
 }
 
 /// Draw the whole pill, `w`×`h`, opaque, into `hdc`.
@@ -1390,7 +1395,11 @@ mod tests {
     fn an_offer_drops_the_tab_words_its_key_cap_says() {
         assert_eq!(offer_label("!=  →  ≠   ·   Tab"), "!=  →  ≠");
         assert_eq!(offer_label("x² + 1"), "x² + 1");
-        assert_eq!(offer_label("Tab"), "");
+        assert_eq!(offer_label("Tab"), "Tab");
+        assert_eq!(offer_label("DataTab"), "DataTab");
+        assert_eq!(offer_label("StartTab"), "StartTab");
+        assert_eq!(offer_label("Alt+Tab"), "Alt+Tab");
+        assert_eq!(offer_label("คำ  ·  Tab"), "คำ");
     }
 
     /// The pill can be painted after its text was wiped (`hide` clears it
