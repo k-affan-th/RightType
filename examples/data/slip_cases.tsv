@@ -21,75 +21,47 @@
 # wrong layout); the English word must stay English, so it is a 100% category
 # too. It guards a look-back at the word before a recognised Thai word.
 short-thai-first	stf-001	en	กด ปุ่มสีแดงเพื่อเริ่มใหม่	
-short-thai-first	stf-002	en	กา ถูกเฉพาะข้อที่ใช่	
 short-thai-first	stf-003	en	ก็ ได้ ถ้าคุณสะดวก	
 short-thai-first	stf-004	en	กำ มือไว้แน่น ๆ	
 short-thai-first	stf-005	en	ดี มากเลย ขอบคุณนะ	
 short-thai-first	stf-006	en	ที ละขั้นก็พอ	
 short-thai-first	stf-007	en	ทำ การบ้านเสร็จหรือยัง	
-short-thai-first	stf-008	en	ทา ยากันยุงก่อนนอน	
 short-thai-first	stf-009	en	นา ของตาอยู่ต่างจังหวัด	
-short-thai-first	stf-010	en	นะ พรุ่งนี้อย่าลืมโทรมา	
 short-thai-first	stf-011	en	ปี นี้ฝนตกหนักมาก	
 short-thai-first	stf-012	en	ยี้ อย่าทำแบบนั้นนะ	
 short-thai-first	stf-013	en	พอ แล้ว ไม่ไหวแล้ว	
-short-thai-first	stf-014	en	พา น้องไปโรงเรียนหน่อย	
 short-thai-first	stf-015	en	พัน บาทพอไหม	
-short-thai-first	stf-016	en	ฟัน ผุต้องไปหาหมอ	
 short-thai-first	stf-017	en	ยา หมดแล้วต้องซื้อเพิ่ม	
 short-thai-first	stf-018	en	ยัน ไว้ก่อนอย่าให้ล้ม	
-short-thai-first	stf-019	en	รอ แป๊บนะ เดี๋ยวตามไป	
-short-thai-first	stf-020	en	รอด มาได้อย่างหวุดหวิด	
 short-thai-first	stf-021	en	สด ใหม่ทุกเช้า	
 short-thai-first	stf-022	en	สี อะไรสวยกว่ากัน	
-short-thai-first	stf-023	en	หก ล้มเมื่อเช้านี้	
 short-thai-first	stf-024	en	หน นี้ขอลองใหม่ได้ไหม	
-short-thai-first	stf-025	en	หนา เกินไปหน่อย	
 short-thai-first	stf-026	en	หนี ไปให้ไกล ๆ	
-short-thai-first	stf-027	en	หา อะไรกินหน่อย	
-short-thai-first	stf-028	en	หอ ของฉันอยู่ใกล้มหาวิทยาลัย	
-short-thai-first	stf-029	en	หอย ทอดร้านนี้อร่อย	
 short-thai-first	stf-030	en	อก หักมาหลายรอบแล้ว	
-short-thai-first	stf-031	en	อะ เอาไปเลย	
 short-thai-first	stf-032	en	เท น้ำออกให้หมด	
-short-thai-first	stf-033	en	เนย ไม่พอสำหรับทำเค้ก	
 short-thai-first	stf-034	en	แก ไปไหนมา	
 short-thai-first	stf-035	en	แฟน ของฉันชอบกินส้มตำ	
-short-thai-first	stf-036	en	แยก ขยะก่อนทิ้งนะ	
-short-thai-first	stf-037	en	แรก พบกันที่เชียงใหม่	
-short-thai-first	stf-038	en	แสน ดีที่ได้เจอกัน	
 short-thai-first	stf-039	en	แอ ร์ในห้องเย็นมาก	
 short-thai-first	stf-040	en	โดย ปกติฉันตื่นหกโมง	
 short-thai-first	stf-041	en	ใจ เย็น ๆ ก่อนนะ	
 short-thai-first	stf-042	en	ไฟ ดับทั้งซอยเลย	
-short-thai-first	stf-043	en	ไห ปลาร้าอยู่หลังบ้าน	
-short-thai-first	stf-044	en	ทด เลขไว้ก่อนนะ	
 short-thai-first	stf-045	en	นก ตัวนั้นร้องเพราะมาก	
-short-thai-first	stf-046	en	ปก หนังสือเล่มนี้สวย	
 short-thai-first	stf-047	en	ผี ในบ้านหลังนั้นน่ากลัว	
 short-thai-first	stf-048	en	พก ร่มไปด้วยนะ	
 short-thai-first	stf-049	en	ยก ของหนักระวังหลัง	
-short-thai-first	stf-050	en	ยอ กันไปมาแต่ไม่จริงใจ	
 short-thai-first	stf-051	en	รก ห้องมากเลย	
 short-thai-first	stf-052	en	รด น้ำต้นไม้ทุกเช้า	
 short-thai-first	stf-053	en	รส ชาติเปรี้ยวนิด ๆ	
 short-thai-first	stf-054	en	สน ต้นนั้นสูงมาก	
-short-thai-first	stf-055	en	สิ มาเร็ว	
-short-thai-first	stf-056	en	หยด น้ำฝนลงบนหลังคา	
-short-thai-first	stf-057	en	หยก สีเขียวชิ้นนี้ราคาเท่าไร	
-short-thai-first	stf-058	en	หด ตัวหลังซักผ้า	
 short-thai-first	stf-059	en	อำ เล่นอยู่หรือเปล่า	
 short-thai-first	stf-060	en	คม มีดต้องลับทุกวัน	
-short-thai-first	stf-061	en	ทอ ผ้าเป็นอาชีพของยาย	
 short-thai-first	stf-062	en	ทน ร้อนไม่ไหวแล้ว	
 short-thai-first	stf-063	en	ถม ดินสร้างบ้านหลังใหม่	
 short-thai-first	stf-064	en	รา ขึ้นเต็มขนมปัง	
 short-thai-first	stf-065	en	ริน น้ำชาให้ด้วย	
 short-thai-first	stf-066	en	พระ ท่านสวดมนต์ทุกเช้า	
 short-thai-first	stf-067	en	ศรี สะเกษอยู่ทางอีสาน	
-short-thai-first	stf-068	en	แดน ไกลที่ฝันถึง	
 short-thai-first	stf-069	en	แพ ไม้ไผ่ลอยอยู่ริมน้ำ	
-short-thai-first	stf-070	en	ไท ในลาวพูดภาษาใกล้กับภาษาไทย	
 short-thai-mid	stm-001	th	ใช้ Excel ทำ รายงานส่งหัวหน้า	
 short-thai-mid	stm-002	th	เปิด Chrome แล้ว กด ปุ่ม Enter	
 short-thai-mid	stm-003	th	ส่ง email แล้ว รอ คำตอบก่อนนะ	
@@ -282,18 +254,12 @@ english-then-thai	ett-046	en	ai ช่วยเขียนรายงานไ
 english-then-thai	ett-047	en	ip ของเครื่องนี้เปลี่ยนไปแล้ว	
 english-then-thai	ett-048	en	mc ประจำงานคืนนี้เก่งมาก	
 english-then-thai	ett-049	en	org ใหม่ของบริษัทเริ่มใช้เดือนหน้า	
-english-then-thai	ett-050	en	โอเค ok ตามนั้นเลยครับ	
-english-then-thai	ett-051	en	โอเค ok ขอบคุณมากครับ	
 english-then-thai	ett-052	en	วันนี้ work from home ครับ	
 english-then-thai	ett-053	en	ขอ check in ก่อนนะครับ	
 english-then-thai	ett-054	en	เดี๋ยว live ให้ดูตอนเย็น	
 english-then-thai	ett-055	en	ช่วย list รายการให้หน่อยครับ	
-english-then-thai	ett-056	en	ผม ok ตามนั้นเลยครับ	
 english-then-thai	ett-057	en	พรุ่งนี้ demo ลูกค้าตอนบ่าย	
-english-then-thai	ett-058	en	ขอบคุณครับ ok เจอกันพรุ่งนี้	
 english-then-thai	ett-059	en	เดี๋ยวส่ง file ให้ตอนเย็นนะ	
-english-then-thai	ett-060	en	ทีม it ช่วยแก้ให้แล้วครับ	
-english-then-thai	ett-061	en	ตกลง ok รับทราบครับ	
 english-then-thai	ett-062	en	ok sure ครับ เจอกันพรุ่งนี้	
 english-then-thai	ett-063	en	ok so ตอนนี้ต้องทำอะไรต่อ	
 english-then-thai	ett-064	en	sure ok ครับ ไปกันเลย	
@@ -302,3 +268,91 @@ english-then-thai	ett-066	en	good morning ครับ วันนี้ว่�
 english-then-thai	ett-067	en	see you พรุ่งนี้เช้านะครับ	
 english-then-thai	ett-068	en	thank you ครับ ได้รับของแล้ว	
 english-then-thai	ett-069	en	to do ที่ต้องทำวันนี้มีสามข้อ	
+# abbrev-then-thai: a real English abbreviation or name (assets/en_short_keep.txt)
+# followed by Thai typed on the wrong layout. The abbreviation must stay English,
+# so this is a 100% category, like english-then-thai: it guards the look-back.
+abbrev-then-thai	att-001	en	gdp ของไทยโตขึ้นร้อยละสาม	
+abbrev-then-thai	att-002	en	spf ห้าสิบพอไหมสำหรับหน้าร้อน	
+abbrev-then-thai	att-003	en	ivf ที่โรงพยาบาลนี้มีคิวยาวมาก	
+abbrev-then-thai	att-004	en	sd การ์ดเต็มแล้วต้องลบรูปเก่าออก	
+abbrev-then-thai	att-005	en	gov ประกาศผลสอบเมื่อเช้านี้แล้ว	
+abbrev-then-thai	att-006	en	govt ออกมาตรการช่วยเหลือประชาชนใหม่	
+abbrev-then-thai	att-007	en	cfo ของบริษัทแถลงผลประกอบการวันนี้	
+abbrev-then-thai	att-008	en	ceo ของเราจะมาเยี่ยมโรงงานพรุ่งนี้	
+abbrev-then-thai	att-009	en	cpd คะแนนสะสมครบแล้วหรือยังคะ	
+abbrev-then-thai	att-010	en	svp ฝ่ายขายขอนัดประชุมวันพฤหัส	
+abbrev-then-thai	att-011	en	gop พรรคนี้ชนะเลือกตั้งในหลายรัฐ	
+abbrev-then-thai	att-012	en	mv เพลงใหม่ออกมาสวยมากเลยนะ	
+abbrev-then-thai	att-013	en	fb เพจร้านเราต้องโพสต์ทุกวันเลย	
+abbrev-then-thai	att-014	en	fd ดอกเบี้ยปีนี้ได้ตั้งสองเปอร์เซ็นต์	
+abbrev-then-thai	att-015	en	gat ปีนี้สอบวันที่เท่าไรแน่ครับ	
+abbrev-then-thai	att-016	en	ojt ที่โรงงานเริ่มต้นเดือนหน้าครับ	
+abbrev-then-thai	att-017	en	gsp ของไทยกับสหรัฐอเมริกายังเจรจากันอยู่	
+abbrev-then-thai	att-018	en	gpo ผลิตยาชนิดนี้ขายทั่วประเทศ	
+abbrev-then-thai	att-019	en	mf กองทุนนี้ปันผลทุกปีหรือเปล่า	
+abbrev-then-thai	att-020	en	irt ใช้วิเคราะห์ข้อสอบรายข้อได้ดีมาก	
+abbrev-then-thai	att-021	en	ib ของโรงเรียนนี้เรียนยากพอสมควร	
+abbrev-then-thai	att-022	en	lb ต่อตารางนิ้วเป็นหน่วยของแรงดัน	
+abbrev-then-thai	att-023	en	cl ของน้ำยาล้างจานสองร้อยห้าสิบ	
+abbrev-then-thai	att-024	en	cf ตามที่อาจารย์เขียนไว้ในบทที่สอง	
+abbrev-then-thai	att-025	en	wm เริ่มประชุมตอนบ่ายโมงตรงนะคะ	
+abbrev-then-thai	att-026	en	sk ฮาร์ดดิสก์รุ่นนี้ราคาไม่แพงเกินไป	
+abbrev-then-thai	att-027	en	sv ไม่ควรเล่นเกมจนดึกเกินไปนะ	
+abbrev-then-thai	att-028	en	dk เป็นประเทศที่ผู้คนมีความสุขมากที่สุด	
+abbrev-then-thai	att-029	en	xd ตลกมากเลยพี่ขำจนน้ำตาไหล	
+abbrev-then-thai	att-030	en	ws เชื่อมต่อได้ตลอดไม่หลุดเลยครับ	
+abbrev-then-thai	att-031	en	sf เรื่องนี้สนุกมากแนวอวกาศไกลโพ้น	
+abbrev-then-thai	att-032	en	rf ตัวรับสัญญาณต้องวางไว้ใกล้หน้าต่าง	
+abbrev-then-thai	att-033	en	aud ค่าเงินเปลี่ยนไปทุกวันตามตลาด	
+abbrev-then-thai	att-034	en	cfd ซื้อขายด้วยเงินกู้เสี่ยงมากนะครับ	
+abbrev-then-thai	att-035	en	div ต้องกำหนดความกว้างให้พอดีกับหน้าจอ	
+abbrev-then-thai	att-036	en	xe เว็บนี้ดูอัตราแลกเปลี่ยนได้สะดวก	
+abbrev-then-thai	att-037	en	pv ของหน้าเว็บเพิ่มขึ้นเกือบเท่าตัว	
+abbrev-then-thai	att-038	en	dt เวลาตอบกลับต้องไม่เกินสามวินาที	
+abbrev-then-thai	att-039	en	vt ในห้องผ่าตัดต้องเฝ้าดูอาการตลอด	
+abbrev-then-thai	att-040	en	lv ของตัวละครนี้สูงสุดแล้วหรือยัง	
+abbrev-then-thai	att-041	en	gdf ของโครงการนี้ใช้ได้เฉพาะหน่วยงาน	
+abbrev-then-thai	att-042	en	clo ของผ้าห่มผืนนี้ร้อนกว่าผืนเก่า	
+abbrev-then-thai	att-043	en	mim ไปเที่ยวทะเลกับเพื่อนเมื่อวาน	
+abbrev-then-thai	att-044	en	soe ของไทยต้องส่งรายงานทุกไตรมาสนะ	
+abbrev-then-thai	att-045	en	cit ทำงานที่ธนาคารมาสิบปีแล้ว	
+
+# needs-offer cases are ambiguous by key: the first word is a real English word or
+# abbreviation that is also a Thai word on the Thai keys (ok/นา, it/ระ, sd/หก, spf/หยด...),
+# so no rule can be sure. They are to be answered by an offer, not an automatic fix.
+# Not a must-be-perfect category and not counted against the fixes; the expected text
+# is what the typist meant.
+needs-offer	stf-002	en	กา ถูกเฉพาะข้อที่ใช่	
+needs-offer	stf-008	en	ทา ยากันยุงก่อนนอน	
+needs-offer	stf-010	en	นะ พรุ่งนี้อย่าลืมโทรมา	
+needs-offer	stf-014	en	พา น้องไปโรงเรียนหน่อย	
+needs-offer	stf-016	en	ฟัน ผุต้องไปหาหมอ	
+needs-offer	stf-019	en	รอ แป๊บนะ เดี๋ยวตามไป	
+needs-offer	stf-020	en	รอด มาได้อย่างหวุดหวิด	
+needs-offer	stf-023	en	หก ล้มเมื่อเช้านี้	
+needs-offer	stf-025	en	หนา เกินไปหน่อย	
+needs-offer	stf-027	en	หา อะไรกินหน่อย	
+needs-offer	stf-028	en	หอ ของฉันอยู่ใกล้มหาวิทยาลัย	
+needs-offer	stf-029	en	หอย ทอดร้านนี้อร่อย	
+needs-offer	stf-031	en	อะ เอาไปเลย	
+needs-offer	stf-033	en	เนย ไม่พอสำหรับทำเค้ก	
+needs-offer	stf-036	en	แยก ขยะก่อนทิ้งนะ	
+needs-offer	stf-037	en	แรก พบกันที่เชียงใหม่	
+needs-offer	stf-038	en	แสน ดีที่ได้เจอกัน	
+needs-offer	stf-043	en	ไห ปลาร้าอยู่หลังบ้าน	
+needs-offer	stf-044	en	ทด เลขไว้ก่อนนะ	
+needs-offer	stf-046	en	ปก หนังสือเล่มนี้สวย	
+needs-offer	stf-050	en	ยอ กันไปมาแต่ไม่จริงใจ	
+needs-offer	stf-055	en	สิ มาเร็ว	
+needs-offer	stf-056	en	หยด น้ำฝนลงบนหลังคา	
+needs-offer	stf-057	en	หยก สีเขียวชิ้นนี้ราคาเท่าไร	
+needs-offer	stf-058	en	หด ตัวหลังซักผ้า	
+needs-offer	stf-061	en	ทอ ผ้าเป็นอาชีพของยาย	
+needs-offer	stf-068	en	แดน ไกลที่ฝันถึง	
+needs-offer	stf-070	en	ไท ในลาวพูดภาษาใกล้กับภาษาไทย	
+needs-offer	ett-050	en	โอเค ok ตามนั้นเลยครับ	
+needs-offer	ett-051	en	โอเค ok ขอบคุณมากครับ	
+needs-offer	ett-056	en	ผม ok ตามนั้นเลยครับ	
+needs-offer	ett-058	en	ขอบคุณครับ ok เจอกันพรุ่งนี้	
+needs-offer	ett-060	en	ทีม it ช่วยแก้ให้แล้วครับ	
+needs-offer	ett-061	en	ตกลง ok รับทราบครับ	

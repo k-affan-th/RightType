@@ -180,6 +180,9 @@ pub fn load() {
 fn teach(word: &str) -> bool {
     if eligible_explicit_shape(word) {
         dict::english().learn(word);
+        // Also for words the bundled list already has (`df`): the look-back
+        // reads a short English word as Thai unless the typist kept it.
+        righttype::english::keep_short_as_english(word);
         true
     } else if eligible_explicit_thai_shape(word) {
         dict::thai().learn(word);

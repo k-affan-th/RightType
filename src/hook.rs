@@ -1199,6 +1199,10 @@ enum UndoKind {
     /// was a real word", so the restored word is learned.
     AutoWord,
     Contextual,
+    /// RightType read the short word before the one just typed as Thai too
+    /// (`policy::lookback_reading`). Undoing it puts both back as typed and
+    /// teaches the dictionary that the earlier word is English (`LOOKBACK_PREV`).
+    LookBack,
     /// RightType anchored a run mid-word. Undoing it hands the token back to
     /// the typist; it is learned once they finish it.
     AutoMidToken,
@@ -2241,6 +2245,18 @@ unsafe fn undo_last_correction() {
         let mut kept_spelling = None;
         match rec.kind {
             UndoKind::Manual | UndoKind::Snippet | UndoKind::Contextual => {}
+            UndoKind::LookBack => {
+                // The typist meant the earlier word as English: keep it so.
+                // (Words of fewer than three letters are not learned
+                // automatically, but this is an explicit rejection.)
+                let previous = LOOKBACK_PREV.with(|p| p.borrow_mut().take());
+                if let Some(mut previous) = previous {
+                    if !righttype::safety::is_high_entropy_secret(&previous) {
+                        let _ = crate::learn::add_explicit(&previous);
+                    }
+                    previous.zeroize();
+                }
+            }
             UndoKind::Spelling => {
                 let wrong = SPELLING_FIXED.with(|f| std::mem::take(&mut *f.borrow_mut()));
                 SPELLING_KEPT.with(|k| k.borrow_mut().push(wrong.clone()));
@@ -4543,6 +4559,16 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             "word end: live Thai kept",
             &[("shown", Shape::of(&rendered).into())],
         );
+        if mode_now == Mode::Auto
+            && vk == VK_SPACE.0
+            && !matches!(mark, TokenMark::Decided { .. })
+            && has_thai(&rendered)
+            && apply_lookback_boundary(&word, &rendered, &rendered, vk)
+        {
+            rendered.zeroize();
+            word.zeroize();
+            return false;
+        }
         remember_completed(&rendered, vk, true);
         rendered.zeroize();
         word.zeroize();
@@ -4927,6 +4953,20 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 word.zeroize();
                 return true;
             }
+            // The short word before this one is Thai too (the keys `df` before
+            // a Thai word are กด): one edit for both, the Space passes through.
+            if mode_now == Mode::Auto
+                && vk == VK_SPACE.0
+                && spelling.is_none()
+                && !caps_accident
+                && !converted
+                && mark != TokenMark::DeferredEnglish
+                && has_thai(&d.corrected)
+                && apply_lookback_boundary(&word, &word, &d.corrected, vk)
+            {
+                word.zeroize();
+                return false;
+            }
             let mut corrected = d.corrected.clone();
             let deferred = mark == TokenMark::DeferredEnglish;
             let done = maybe_correct(&word, Some(vk), d, deferred);
@@ -5018,6 +5058,15 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         _ => false,
     };
     if !swallow {
+        if converted
+            && mode_now == Mode::Auto
+            && vk == VK_SPACE.0
+            && has_thai(&word)
+            && apply_lookback_boundary(&word, &word, &word, vk)
+        {
+            word.zeroize();
+            return false;
+        }
         if converted && caps_on() {
             inject::toggle_capslock();
         }
@@ -5176,6 +5225,93 @@ unsafe fn apply_contextual_boundary(word: &str, vk: u16) -> bool {
             }
             crate::stats::record_auto();
             feedback_correction(before, &edit.after);
+            take_down_preview();
+            activate_layout(layout_of(&edit.after));
+            true
+        }
+    }
+}
+
+thread_local! {
+    /// The earlier word of the last look-back, kept so that undoing it can
+    /// teach the dictionary (`UndoKind::LookBack`).
+    static LOOKBACK_PREV: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The look-back (`policy::lookback_reading`) at a Space: `word` was just
+/// recognised as Thai typed on the English layout (`corrected`); the short
+/// word before it, still as typed, may be Thai too. Both are replaced in one
+/// edit, checked against the screen first, and the Space then passes through.
+/// `shown` is how the current word looks on the screen now (the raw keys at a
+/// boundary conversion, its Thai when it was already rewritten live).
+/// Returns whether the boundary was handled (so the caller lets the key by).
+///
+/// Only at a Space (an Enter may send a chat message before anyone sees the
+/// change), never in a field that completes inline, never under the seed
+/// guard.
+unsafe fn apply_lookback_boundary(word: &str, shown: &str, corrected: &str, vk: u16) -> bool {
+    if vk != VK_SPACE.0 || caps_on() || crate::focus::completes_inline() {
+        return false;
+    }
+    // (The layout is not asked: a word rewritten live has already switched it
+    // to Thai. The earlier word is ASCII left as typed, so it was typed on
+    // the English layout.)
+    let found = STATE.with(|s| {
+        let st = s.borrow();
+        if st.seed.guarding() {
+            return None;
+        }
+        let previous = st.recent.lookback_word()?;
+        policy::lookback_reading(previous, corrected, dict::english(), dict::thai())
+            .map(|edit| (previous.to_string(), edit))
+    });
+    let Some((previous, edit)) = found else {
+        return false;
+    };
+    let on_screen = zeroize::Zeroizing::new(format!("{previous} {shown}"));
+    let count = on_screen.chars().count();
+    // One more character than the two words: it must be a space (or the
+    // start of the field), or the "previous word" is the end of a longer one.
+    let Some(displayed) =
+        crate::focus::text_before_caret_within(count + 1, Duration::from_millis(25))
+    else {
+        return false;
+    };
+    let displayed = zeroize::Zeroizing::new(displayed);
+    let Some((start, _)) = displayed.char_indices().rev().nth(count - 1) else {
+        return false;
+    };
+    let (head, tail) = displayed.split_at(start);
+    if tail != on_screen.as_str() || head.chars().last().is_some_and(|c| !c.is_whitespace()) {
+        return false;
+    }
+    let window = GetForegroundWindow().0 as isize;
+    let generation = crate::focus::generation();
+    match inject::apply_live(&on_screen, &edit.after, window, generation) {
+        inject::LiveEdit::Untouched => false,
+        inject::LiveEdit::Uncertain => {
+            STATE.with(|s| s.borrow_mut().owned = None);
+            forget_recent_text();
+            true
+        }
+        inject::LiveEdit::Applied => {
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.owned = None;
+                st.seed.observe_candidate(word, edit.after.rsplit(' ').next());
+                st.recent.replace_context(&edit.after, boundary_literal(vk));
+            });
+            let restore = zeroize::Zeroizing::new(format!("{} ", on_screen.as_str()));
+            let expected = zeroize::Zeroizing::new(format!("{} ", edit.after.as_str()));
+            set_undo(expected.chars().count(), &restore, UndoKind::LookBack);
+            STATE.with(|s| {
+                if let Some(undo) = s.borrow_mut().undo.as_mut() {
+                    undo.verified_suffix = Some(expected);
+                }
+            });
+            LOOKBACK_PREV.with(|p| *p.borrow_mut() = Some(previous));
+            crate::stats::record_auto();
+            feedback_correction(&on_screen, &edit.after);
             take_down_preview();
             activate_layout(layout_of(&edit.after));
             true
@@ -5626,7 +5762,11 @@ unsafe fn flip_back_recent() {
         s.borrow().undo.as_ref().is_some_and(|u| {
             matches!(
                 u.kind,
-                UndoKind::CapsAccident | UndoKind::Spelling | UndoKind::Snippet | UndoKind::Contextual
+                UndoKind::CapsAccident
+                    | UndoKind::Spelling
+                    | UndoKind::Snippet
+                    | UndoKind::Contextual
+                    | UndoKind::LookBack
             )
         })
     }) {

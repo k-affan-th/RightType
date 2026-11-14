@@ -2,7 +2,11 @@
 //! typing through the hook replay (`sim::Engine`):
 //!
 //! * one step never injects more backspaces than the token on screen holds,
-//!   so a correction cannot eat the previous word or the user's space;
+//!   so a correction cannot eat the previous word or the user's space. The one
+//!   exception is the look-back (`policy::lookback_reading`): when a word ends
+//!   as Thai, the 1-4 key word right before it, one plain space away, is put
+//!   right in the same edit, so that step may delete that word, the space and
+//!   the token, exactly;
 //! * with RightType off, the screen is exactly what the keys type.
 
 use righttype::dict;
@@ -27,6 +31,22 @@ impl Lcg {
 
 const KEYS: &str = "abcdefghijklmnopqrstuvwxyz;,.[]'ABCDEFGHIJ";
 
+/// The characters of the word before the token at the end of `screen`, plus
+/// the one space between them, when the look-back could read that word: 1 to 4
+/// keys, a single plain space, on the same line.
+fn lookback_span(screen: &str) -> Option<usize> {
+    let before_token = &screen[..screen.len() - screen.chars().rev().take_while(|c| !c.is_whitespace()).map(char::len_utf8).sum::<usize>()];
+    let before_space = before_token.strip_suffix(' ')?;
+    let word: String = before_space
+        .chars()
+        .rev()
+        .take_while(|c| !c.is_whitespace())
+        .collect();
+    let rest = &before_space[..before_space.len() - word.len()];
+    ((1..=4).contains(&word.chars().count()) && word.is_ascii() && !rest.ends_with(|c: char| !c.is_whitespace()))
+        .then(|| word.chars().count() + 1)
+}
+
 fn token_len(screen: &str) -> usize {
     screen
         .chars()
@@ -50,10 +70,13 @@ fn a_step_never_deletes_more_than_the_token_on_screen() {
         let mut log = String::new();
         for _ in 0..120 {
             let tail = token_len(&e.screen);
+            let look_back = lookback_span(&e.screen);
             let before = e.counters.injected_backspaces;
+            let mut at_boundary = false;
             match rng.below(10) {
                 0 => {
                     e.boundary(' ');
+                    at_boundary = true;
                     log.push('␣');
                 }
                 1 => {
@@ -76,8 +99,12 @@ fn a_step_never_deletes_more_than_the_token_on_screen() {
                 }
             }
             let deleted = e.counters.injected_backspaces - before;
+            // Strict: the token, or exactly previous word + space + token at a
+            // Space (the look-back); nothing in between and nothing more.
+            let allowed = deleted <= tail
+                || (at_boundary && look_back.is_some_and(|extra| deleted == tail + extra));
             assert!(
-                deleted <= tail,
+                allowed,
                 "deleted {deleted} but only {tail} chars of token on screen; seed {seed}, keys {log}, screen {:?}",
                 e.screen
             );

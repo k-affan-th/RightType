@@ -79,6 +79,12 @@ pub struct Engine<'d> {
     mark: Mark,
     seed: SeedTracker,
     context_start: usize,
+    /// The word before the one being typed, when the look-back may read it:
+    /// typed on the US layout, left as typed, ended by one plain Space, with
+    /// nothing done to it or after it since.
+    prev_word: Option<String>,
+    /// The layout the word being typed started on.
+    word_layout: InputLayout,
     /// The focused text box.
     pub screen: String,
     pub counters: Counters,
@@ -128,6 +134,8 @@ impl<'d> Engine<'d> {
             mark: Mark::Plain,
             seed: SeedTracker::new(),
             context_start: 0,
+            prev_word: None,
+            word_layout: layout,
             screen: String::new(),
             counters: Counters::default(),
             ledger: crate::ledger::Ledger::new(),
@@ -153,6 +161,7 @@ impl<'d> Engine<'d> {
             self.withdraw_owned_run();
             self.buf.clear();
             self.mark = Mark::Plain;
+            self.prev_word = None;
             self.context_start = self.screen.len();
         }
         self.layout = to;
@@ -188,6 +197,9 @@ impl<'d> Engine<'d> {
             InputLayout::UsQwerty => key,
             InputLayout::ThaiKedmanee => en_to_th(&key.to_string()).chars().next().unwrap_or(key),
         };
+        if self.buf.current().is_empty() {
+            self.word_layout = self.layout;
+        }
         self.buf.observe(Key::Char(meant));
         if self.live
             && self.mark == Mark::Plain
@@ -231,6 +243,7 @@ impl<'d> Engine<'d> {
             self.buf.clear();
             self.owned = None;
             self.mark = Mark::Plain;
+            self.prev_word = None;
         }
         self.caps = !self.caps;
     }
@@ -281,6 +294,7 @@ impl<'d> Engine<'d> {
             self.buf.clear();
             self.owned = None;
             self.mark = Mark::Plain;
+            self.prev_word = None;
         }
     }
 
@@ -312,6 +326,10 @@ impl<'d> Engine<'d> {
             self.screen.pop();
             return;
         }
+        if self.buf.current().is_empty() {
+            // It deletes text before the word: the look-back lets go of it.
+            self.prev_word = None;
+        }
         self.buf.observe(Key::Backspace);
         if self.live
             && self.owned.is_some()
@@ -329,6 +347,7 @@ impl<'d> Engine<'d> {
 
     /// Space, Enter or Tab (`boundary` is the character it types).
     pub fn boundary(&mut self, boundary: char) {
+        let prev_word = self.prev_word.take();
         if !self.enabled {
             self.screen.push(boundary);
             return;
@@ -357,9 +376,11 @@ impl<'d> Engine<'d> {
                 {
                     self.seed
                         .observe_candidate(&word, edit.after.rsplit(' ').next());
-                    self.screen.truncate(self.screen.len() - edit.before.len());
-                    self.screen.push_str(&edit.after);
-                    self.screen.push(boundary);
+                    self.edit(
+                        edit.before.chars().count(),
+                        &format!("{}{boundary}", edit.after.as_str()),
+                    );
+                    self.pending.consumed = true;
                     self.owned = None;
                     self.counters.boundary_corrections += 1;
                     self.counters.injected_backspaces += edit.before.chars().count();
@@ -395,12 +416,14 @@ impl<'d> Engine<'d> {
                 .map(|o| o.rendered.clone())
                 .unwrap_or_default();
             if !policy::run_goes_back(&word, &rendered, self.en, self.th) {
+                let mut shown = rendered.clone();
                 if let Some(fixed) = policy::closing_mark_for_live_run(&word, &rendered, self.th) {
                     let delta = render::delta(&rendered, &fixed);
-                    for _ in 0..delta.backspaces {
-                        self.screen.pop();
-                    }
-                    self.screen.push_str(&delta.insert);
+                    self.edit(delta.backspaces, &delta.insert);
+                    shown = fixed;
+                }
+                if let Some(edit) = self.lookback(prev_word.as_deref(), &shown, &shown) {
+                    self.apply_lookback(&edit);
                 }
                 self.owned = None;
                 self.caps = false;
@@ -477,17 +500,32 @@ impl<'d> Engine<'d> {
                 // Every character of the token reached the app; the boundary
                 // was swallowed and is re-emitted after the correction.
                 let n = word.chars().count();
-                self.edit(n, &format!("{}{boundary}", d.corrected));
-                self.pending.consumed = true;
-                self.counters.boundary_corrections += 1;
-                self.counters.injected_backspaces += n;
-                self.counters.injected_chars += d.corrected.chars().count() + 1;
                 let thai = d
                     .corrected
                     .trim_end_matches(|c: char| c.is_ascii_punctuation())
                     .chars()
                     .last()
                     .map_or_else(|| d.corrected.chars().any(is_thai), is_thai);
+                // A short Thai word just before it, still as typed, is Thai too.
+                let lookback = if thai && !converted {
+                    self.lookback(prev_word.as_deref(), &word, &d.corrected)
+                } else {
+                    None
+                };
+                // The screen shows `<previous> <word as typed>`; the edit's
+                // `before` is `<previous> <corrected>`.
+                let back = n + lookback.as_ref().map_or(0, |e| {
+                    e.before.chars().count() - d.corrected.chars().count()
+                });
+                let insert = match &lookback {
+                    Some(e) => format!("{}{boundary}", e.after.as_str()),
+                    None => format!("{}{boundary}", d.corrected),
+                };
+                self.edit(back, &insert);
+                self.pending.consumed = true;
+                self.counters.boundary_corrections += 1;
+                self.counters.injected_backspaces += back;
+                self.counters.injected_chars += insert.chars().count();
                 if thai {
                     self.caps = false;
                 }
@@ -511,10 +549,58 @@ impl<'d> Engine<'d> {
             None => {
                 if converted {
                     self.caps = false;
+                    if let Some(edit) = self.lookback(prev_word.as_deref(), &word, &word) {
+                        self.apply_lookback(&edit);
+                    }
+                } else if boundary == ' '
+                    && !self.caps
+                    && !self.seed.guarding()
+                    && self.word_layout == InputLayout::UsQwerty
+                    && self.layout == InputLayout::UsQwerty
+                    && word.is_ascii()
+                    && word.len() <= policy::LOOKBACK_MAX_KEYS
+                {
+                    self.prev_word = Some(word.clone());
                 }
                 self.screen.push(boundary);
             }
         }
+    }
+
+    /// The look-back (`policy::lookback_reading`) for the word ending now, if
+    /// the previous word may be read. `on_screen` is what the current word
+    /// looks like on the screen; `current` is its Thai reading (the same text
+    /// when it is already shown as Thai).
+    fn lookback(
+        &self,
+        previous: Option<&str>,
+        on_screen: &str,
+        current: &str,
+    ) -> Option<policy::ContextEdit> {
+        let previous = previous?;
+        if self.caps || self.seed.guarding() || self.word_layout != InputLayout::UsQwerty {
+            return None;
+        }
+        let tail = self
+            .screen
+            .strip_suffix(on_screen)?
+            .strip_suffix(' ')?
+            .strip_suffix(previous)?;
+        // Only the previous word itself: one plain space, the same line.
+        if !(tail.is_empty() || tail.ends_with([' ', '\n', '\r', '\t'])) {
+            return None;
+        }
+        policy::lookback_reading(previous, current, self.en, self.th)
+    }
+
+    /// Put the look-back right when the current word already shows as Thai:
+    /// replace `<previous> <current>` with the previous word's reading.
+    fn apply_lookback(&mut self, edit: &policy::ContextEdit) {
+        let backspaces = edit.before.chars().count();
+        self.edit(backspaces, &edit.after);
+        self.counters.boundary_corrections += 1;
+        self.counters.injected_backspaces += backspaces;
+        self.counters.injected_chars += edit.after.chars().count();
     }
 
     /// `hook::reconcile_run`, including its idea of what the screen shows;
@@ -1176,6 +1262,121 @@ mod tests {
         for c in "กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรฤลฦวศษสหฬอฮะัาำิีึืุูเแโใไๅๆ็่้๊๋์".chars()
         {
             assert!(key_for(c).is_some(), "{c}");
+        }
+    }
+
+    /// Type `seq` (US key names; `<` is Backspace, `\n` Enter) on the US
+    /// layout, replaying each step's reported edit on a shell text box.
+    /// Returns the engine's screen and the shell's, which must agree.
+    fn typed_with_edits(text: &str, live: bool) -> (String, String) {
+        replay(text, InputLayout::UsQwerty, live)
+    }
+
+    fn replay(text: &str, start: InputLayout, live: bool) -> (String, String) {
+        let seq = keys_of(text);
+        let mut e = Engine::new(dict::english(), dict::thai(), start);
+        e.live = live;
+        let mut shell = String::new();
+        for c in seq.chars() {
+            match c {
+                '<' => e.backspace(),
+                ' ' | '\n' => e.boundary(c),
+                _ => e.key(c),
+            }
+            let edit = e.take_edit();
+            for _ in 0..edit.backspaces {
+                shell.pop();
+            }
+            shell.push_str(&edit.insert);
+            if !edit.consumed {
+                // The key the shell delivers itself: what the engine's screen
+                // has after the edit beyond the shell's text.
+                let rest = e.screen.strip_prefix(shell.as_str()).unwrap_or("");
+                if c == '<' && rest.is_empty() {
+                    shell.pop();
+                }
+                assert!(rest.chars().count() <= 1, "{rest:?} after {c:?} of {seq:?}");
+                shell.push_str(rest);
+            }
+            assert_eq!(shell, e.screen, "after {c:?} of {seq:?} (live {live})");
+        }
+        (e.screen, shell)
+    }
+
+    #[test]
+    fn a_short_thai_word_before_a_thai_word_is_read_as_thai() {
+        for live in [true, false] {
+            // `df` alone is too little; `ปุ่มสีแดง` (ปุ่มสีแดง) proves the layout.
+            let (screen, shell) = typed_with_edits("df ปุ่มสีแดง ", live);
+            assert_eq!(screen, "กด ปุ่มสีแดง ", "live {live}");
+            assert_eq!(shell, screen);
+            // Keys that are Thai letters but not ASCII letters.
+            let (screen, _) = typed_with_edits(".0 เย็น ", live);
+            assert_eq!(screen, "ใจ เย็น ", "live {live}");
+        }
+    }
+
+    #[test]
+    fn the_look_back_reports_one_edit_covering_both_words() {
+        let mut e = Engine::new(dict::english(), dict::thai(), InputLayout::UsQwerty);
+        e.live = false;
+        for c in keys_of("df ปุ่มสีแดง").chars() {
+            if c == ' ' {
+                e.boundary(' ');
+            } else {
+                e.key(c);
+            }
+            let _ = e.take_edit();
+        }
+        e.boundary(' ');
+        let edit = e.take_edit();
+        // `df ` + the raw keys of the second word are replaced, boundary included.
+        assert_eq!(edit.backspaces, keys_of("df ปุ่มสีแดง").chars().count());
+        assert_eq!(edit.insert, "กด ปุ่มสีแดง ");
+        assert!(edit.consumed);
+        assert_eq!(e.screen, "กด ปุ่มสีแดง ");
+    }
+
+    #[test]
+    fn the_look_back_leaves_abbreviations_and_old_words_alone() {
+        for live in [true, false] {
+            // A real abbreviation (keep-list), a frequent English word, a
+            // tech-style command: the Thai word after them does not change them.
+            for first in ["gdp", "spf", "ivf", "ok", "so", "id", "cfo"] {
+                let (screen, _) = typed_with_edits(&format!("{first} ปุ่มสีแดง "), live);
+                assert!(
+                    screen.starts_with(&format!("{first} ปุ่ม")),
+                    "{first} (live {live}): {screen:?}"
+                );
+            }
+            // Enter between the two words: no look-back.
+            let (screen, _) = typed_with_edits("df\nปุ่มสีแดง ", live);
+            assert_eq!(screen, "df\nปุ่มสีแดง ", "live {live}");
+            // Two words back: only the word right before is ever read.
+            let (screen, _) = typed_with_edits("df ok ปุ่มสีแดง ", live);
+            assert_eq!(screen, "df ok ปุ่มสีแดง ", "live {live}");
+            // Two spaces are not one plain space.
+            let (screen, _) = typed_with_edits("df  ปุ่มสีแดง ", live);
+            assert_eq!(screen, "df  ปุ่มสีแดง ", "live {live}");
+            // The typist edited between the words.
+            let (screen, _) = typed_with_edits("df <ปุ่มสีแดง ", live);
+            assert!(screen.starts_with("df"), "live {live}: {screen:?}");
+            assert!(!screen.starts_with("กด"), "live {live}: {screen:?}");
+        }
+    }
+
+    #[test]
+    fn contextual_edits_are_reported_by_take_edit() {
+        // The fixed-phrase reading edits through the same path as every other,
+        // so the reported edits always rebuild the screen.
+        for live in [true, false] {
+            for (text, start) in [
+                ("in vitro ", InputLayout::ThaiKedmanee),
+                ("ค่า หก ", InputLayout::UsQwerty),
+            ] {
+                let (screen, shell) = replay(text, start, live);
+                assert_eq!(screen, shell, "{text:?} (live {live})");
+            }
         }
     }
 }

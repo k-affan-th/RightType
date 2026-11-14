@@ -10,6 +10,7 @@ use crate::english;
 use crate::layout::{en_to_th, th_to_en, ThaiVariant};
 use crate::secret::{self, SecretKind};
 use crate::segment;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use zeroize::Zeroizing;
@@ -815,6 +816,107 @@ fn is_hard_secret(token: &str) -> bool {
 pub struct ContextEdit {
     pub before: Zeroizing<String>,
     pub after: Zeroizing<String>,
+}
+
+/// Most keys in a word the look-back will read back as Thai.
+pub const LOOKBACK_MAX_KEYS: usize = 4;
+
+/// A Thai letter, not a digit or a symbol (the keys of a word that spell Thai).
+fn is_thai_letter(c: char) -> bool {
+    matches!(c, '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E4E}')
+}
+
+/// The everyday Thai words (`assets/th_common.txt`), built once.
+fn th_common_words() -> &'static HashSet<&'static str> {
+    static WORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    WORDS.get_or_init(|| crate::dict::th_common().collect())
+}
+
+/// Look back one word. The word just ended is Thai typed on the English
+/// layout (`current`, as it now shows, at least three Thai letters); the word
+/// before it (`previous`, one plain space away, on the same line, as typed) is
+/// read as Thai too when its Thai reading is one dictionary word and nothing
+/// says it is English: a short Thai word at the start of a sentence has too
+/// little evidence of its own (`df` for `กด`), and the next word proves the
+/// typist is on the wrong layout.
+///
+/// The caller guarantees the rest of the rule: this is the US-layout path, the
+/// word before was left as typed (not converted, not changed or kept by an
+/// explicit user action), nothing but one space separates the two, there was no
+/// Enter or Tab between them, and only that one word is looked at.
+///
+/// `previous` must be 1 to 4 keys: ASCII letters, plus the keys that are Thai
+/// letters on Kedmanee (`,.;/'[]` and digits, as in `.0` ใจ, `8,` คม, `5,` ถม;
+/// never digits alone). Its reading must be exactly one word of the Thai
+/// dictionary of at least two letters, and either
+/// * its lower-case English form is not a frequent English word (or a learned
+///   one), not a technical term and not in `assets/en_short_keep.txt`
+///   (`gdp`, `spf`, `ivf`, `sd`...); or
+/// * the reading is an everyday Thai word (`assets/th_common.txt`) and the
+///   English form is outside the 1,000 most frequent English words, not
+///   learned, not technical and not in the keep-list.
+///
+/// The edit replaces `<previous> <current>` with `<previous as Thai> <current>`.
+pub fn lookback_reading(
+    previous: &str,
+    current: &str,
+    en: &Dictionary,
+    th: &Dictionary,
+) -> Option<ContextEdit> {
+    use crate::layout::{english_variant, thai_variant, EnglishVariant};
+    if previous.is_empty()
+        || previous.len() > LOOKBACK_MAX_KEYS
+        || english_variant() != EnglishVariant::Us
+        || thai_variant() != ThaiVariant::Kedmanee
+        || current.chars().filter(|&c| is_thai_letter(c)).count() < 3
+    {
+        return None;
+    }
+    let mut lower = [0u8; LOOKBACK_MAX_KEYS];
+    let mut letters = 0;
+    let mut not_only_digits = false;
+    for b in previous.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' => {
+                lower[letters] = b.to_ascii_lowercase();
+                letters += 1;
+                not_only_digits = true;
+            }
+            b',' | b'.' | b';' | b'/' | b'\'' | b'[' | b']' => not_only_digits = true,
+            b'0'..=b'9' => {}
+            _ => return None,
+        }
+    }
+    if !not_only_digits {
+        return None;
+    }
+    let reading = en_to_th(previous);
+    if reading.chars().count() < 2
+        || !reading.chars().all(is_thai_letter)
+        || !th.contains(&reading)
+    {
+        return None;
+    }
+    if letters > 0 {
+        let word = std::str::from_utf8(&lower[..letters]).ok()?;
+        if english::is_short_keep(word)
+            || english::is_tech_term(previous)
+            || english::is_tech_term(word)
+            || en.is_learned(word)
+            || en.is_learned(previous)
+        {
+            return None;
+        }
+        if english::is_common(word)
+            && (english::is_top_word(word) || !th_common_words().contains(reading.as_str()))
+        {
+            return None;
+        }
+    }
+    Some(ContextEdit {
+        before: Zeroizing::new(format!("{previous} {current}")),
+        after: Zeroizing::new(format!("{reading} {current}")),
+    })
 }
 
 /// Read a complete two-word expression or a three-token statistical expression.
@@ -2617,5 +2719,83 @@ mod tests {
         assert_eq!(flip_layout_id(0x0809_0809), Some(LayoutId::QwertyEn));
         // Other languages stay out.
         assert_eq!(flip_layout_id(0x0407_0407), None);
+    }
+
+    fn lookback(previous: &str, current: &str) -> Option<(String, String)> {
+        lookback_reading(previous, current, crate::dict::english(), crate::dict::thai())
+            .map(|e| (e.before.to_string(), e.after.to_string()))
+    }
+
+    #[test]
+    fn the_look_back_reads_a_short_thai_word_before_a_thai_word() {
+        let current = "ปุ่มสีแดง";
+        assert_eq!(
+            lookback("df", current),
+            Some(("df ปุ่มสีแดง".to_owned(), "กด ปุ่มสีแดง".to_owned()))
+        );
+        // Letters, capitals and the keys that are Thai letters.
+        for (keys, thai) in [
+            ("sv", "หอ"),
+            ("cpd", "แยก"),
+            ("Ffp", "โดย"),
+            (".0", "ใจ"),
+            ("8,", "คม"),
+            ("5,", "ถม"),
+        ] {
+            // Only the keep-list can stop the ones it names; the rest convert.
+            let got = lookback(keys, current).map(|(_, after)| after);
+            if crate::english::is_short_keep(&keys.to_ascii_lowercase()) {
+                assert_eq!(got, None, "{keys}");
+            } else {
+                assert_eq!(got, Some(format!("{thai} {current}")), "{keys}");
+            }
+        }
+        // Everyday Thai word, English form beyond the 1,000 most frequent.
+        assert_eq!(
+            lookback("fu", current).map(|(_, after)| after),
+            Some("ดี ปุ่มสีแดง".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_look_back_leaves_english_alone() {
+        let current = "ปุ่มสีแดง";
+        // Frequent English words whose keys also spell Thai words.
+        for word in ["ok", "so", "id", "me", "if", "it", "do"] {
+            assert_eq!(lookback(word, current), None, "{word}");
+        }
+        // Abbreviations a Thai writer types before Thai text.
+        for word in ["gdp", "gov", "govt", "cfo", "ceo", "ivf", "spf", "sd", "svp", "gop", "cpd"]
+        {
+            assert_eq!(lookback(word, current), None, "{word}");
+            assert_eq!(lookback(&word.to_ascii_uppercase(), current), None, "{word}");
+        }
+        // The whole keep-list and every technical term, in any short form.
+        for word in crate::dict::en_short_keep().chain(crate::dict::tech_terms()) {
+            if word.len() <= LOOKBACK_MAX_KEYS {
+                assert_eq!(lookback(word, current), None, "{word}");
+            }
+        }
+        // A word the user taught RightType.
+        let learned = Dictionary::from_words(["hello"]);
+        assert!(learned.learn("df"));
+        assert!(lookback_reading("df", current, &learned, crate::dict::thai()).is_none());
+    }
+
+    #[test]
+    fn the_look_back_needs_a_thai_word_and_enough_of_it() {
+        let current = "ปุ่มสีแดง";
+        // Too long, nothing to read, digits alone, symbols, not a Thai word.
+        assert_eq!(lookback("dfgfd", current), None);
+        assert_eq!(lookback("", current), None);
+        assert_eq!(lookback("58", current), None);
+        assert_eq!(lookback("d-f", current), None);
+        assert_eq!(lookback("df?", current), None);
+        assert_eq!(lookback("zzzz", current), None);
+        assert_eq!(lookback("d", current), None);
+        // The current word must be Thai, three letters or more.
+        assert_eq!(lookback("df", "กด"), None);
+        assert_eq!(lookback("df", "word"), None);
+        assert_eq!(lookback("df", ""), None);
     }
 }

@@ -1,0 +1,119 @@
+# Short English abbreviations and names that are left alone before a Thai word.
+#
+# The look-back that puts a short Thai word at the start of a sentence right
+# (`df ปุ่มสีแดง` -> `กด ปุ่มสีแดง`) reads a one-to-four key word as Thai when the
+# next word is plainly Thai typed on the English layout. These real English
+# forms also spell a Thai word on the Thai keys, and a Thai writer does type
+# them before Thai text (`gdp ของไทย`, `spf 50`, `ivf ที่โรงพยาบาล`), so they are
+# never read back as Thai. One lower-case entry per line; any casing is matched.
+#
+# Every lower-case entry of the bundled English list beyond its 30,000 most
+# frequent words whose Thai-key reading is a Thai word was reviewed; the ones a
+# Thai writer could plausibly type as English are here. Frequent English words
+# need no entry: they are never read back as Thai. When in doubt, a word is here.
+# `df` (a data frame) is the one doubtful word that is NOT here: the look-back's
+# headline case needs it, and it is flagged in the review.
+
+# Abbreviations and initialisms
+cl
+sd
+ivf
+dk
+govt
+gov
+gd
+gat
+cpd
+iu
+oe
+lv
+mk
+cf
+iam
+lk
+gl
+ib
+lb
+wr
+soe
+vx
+cpt
+siv
+sk
+div
+rf
+fb
+wm
+vt
+rk
+aud
+cfd
+gop
+dv
+spf
+oid
+dt
+dif
+ws
+sf
+fd
+slo
+xt
+sv
+irt
+zhe
+mlk
+fhe
+pv
+cro
+gpo
+gf
+gdf
+gsp
+mf
+cit
+crt
+dhe
+gip
+gms
+xe
+phe
+spd
+xd
+svp
+wl
+ojt
+rho
+mv
+# Names and chat words
+mim
+ayo
+luh
+sok
+obi
+rko
+xv
+dit
+rok
+clo
+gdp
+# Already frequent English words that are abbreviations; the frequency list keeps
+# them from being read as Thai, listed here for the record.
+cfo
+ceo
+# Not in the bundled list at all, but real abbreviations whose keys spell Thai
+cx
+wd
+wp
+vk
+vv
+wf
+gv
+wx
+gz
+zk
+fk
+zt
+ot
+iv
+cid

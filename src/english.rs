@@ -25,6 +25,8 @@ use crate::dict::{self, Dictionary};
 
 /// Frequency cut-off for compound parts. The bundled list is frequency-ordered.
 pub const CORE_WORDS: usize = 30_000;
+/// How many of the most frequent English words [`is_top_word`] covers.
+const TOP_WORDS: usize = 1_000;
 /// Shortest compound part. Two-letter parts make everything a compound.
 const MIN_PART_CHARS: usize = 3;
 /// Longest part considered, which also bounds the work per position.
@@ -129,6 +131,45 @@ pub fn is_tech_term(token: &str) -> bool {
     TERMS
         .get_or_init(|| dict::tech_terms().collect())
         .contains(token)
+}
+
+/// One of the 1,000 most frequent English words (lower case).
+pub fn is_top_word(word: &str) -> bool {
+    static TOP: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    TOP.get_or_init(|| dict::english_words().take(TOP_WORDS).collect())
+        .contains(word)
+}
+
+/// A short abbreviation or name that is never read back as Thai
+/// (`assets/en_short_keep.txt`), lower case.
+pub fn is_short_keep(word: &str) -> bool {
+    static KEEP: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    KEEP.get_or_init(|| dict::en_short_keep().collect())
+        .contains(word)
+        || kept_by_typist(word)
+}
+
+/// Short words the typist kept as English: undoing a look-back, or a word
+/// learned (`learn.rs`). Those that are already in the bundled English list
+/// are not "learned" by the dictionary, so the look-back asks here.
+static KEPT: std::sync::RwLock<Option<HashSet<String>>> = std::sync::RwLock::new(None);
+
+/// Never read `word` back as Thai on the strength of a following Thai word.
+pub fn keep_short_as_english(word: &str) {
+    let word = word.trim().to_ascii_lowercase();
+    if word.is_empty() || word.len() > 8 {
+        return;
+    }
+    if let Ok(mut kept) = KEPT.write() {
+        kept.get_or_insert_with(HashSet::new).insert(word);
+    }
+}
+
+fn kept_by_typist(word: &str) -> bool {
+    KEPT.read()
+        .ok()
+        .and_then(|kept| kept.as_ref().map(|k| k.contains(&word.to_ascii_lowercase())))
+        .unwrap_or(false)
 }
 
 /// Case-sensitive notation. Recognise the keys without changing units,
@@ -444,6 +485,14 @@ mod hyphen_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_word_the_typist_kept_is_not_read_back_as_thai() {
+        // A word nothing else uses, so the process-wide set stays harmless.
+        assert!(!is_short_keep("qzxk"));
+        keep_short_as_english("QzxK");
+        assert!(is_short_keep("qzxk"));
+    }
+
     use super::*;
     use crate::layout::th_to_en;
 

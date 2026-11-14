@@ -158,6 +158,19 @@ impl Recent {
         ]
     }
 
+    /// The word right before the current token, for the look-back
+    /// (`policy::lookback_reading`): only when it was left as typed (not a
+    /// conversion of ours), is one plain space behind, and no explicit
+    /// decision of the typist protects it.
+    pub fn lookback_word(&self) -> Option<&str> {
+        self.words
+            .back()
+            .filter(|e| {
+                !e.converted && e.context_eligible && e.boundary == ' ' && e.extra_spaces == 0
+            })
+            .map(|e| e.word.as_str())
+    }
+
     /// An explicit decision by the typist must survive contextual Auto.
     pub fn protect_latest_from_context(&mut self) {
         if let Some(entry) = self.words.back_mut() {

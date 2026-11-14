@@ -223,6 +223,23 @@ pub fn tech_terms() -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
+/// Short English abbreviations and names that are never read back as Thai
+/// (`assets/en_short_keep.txt`); see [`crate::english::is_short_keep`].
+pub fn en_short_keep() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/en_short_keep.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The everyday Thai words (`assets/th_common.txt`), most useful first.
+pub fn th_common() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/th_common.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
 /// The bundled Thai words, as listed (practice text is made from them).
 pub fn thai_words() -> impl Iterator<Item = &'static str> {
     include_str!("../assets/th_words.txt")
