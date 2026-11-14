@@ -171,6 +171,24 @@ impl Recent {
             .map(|e| e.word.as_str())
     }
 
+    /// The number right before the current token, for the reading after a
+    /// number (`policy::after_number_reading`): only when RightType converted
+    /// it from the Thai-layout digit keys (so the layout is English now though
+    /// the typist is still thinking in Thai), one plain space is behind it, and
+    /// no explicit decision of the typist protects it.
+    pub fn number_before(&self) -> Option<&str> {
+        self.words
+            .back()
+            .filter(|e| {
+                e.converted
+                    && e.context_eligible
+                    && e.boundary == ' '
+                    && e.extra_spaces == 0
+                    && crate::policy::is_number_text(&e.word)
+            })
+            .map(|e| e.word.as_str())
+    }
+
     /// An explicit decision by the typist must survive contextual Auto.
     pub fn protect_latest_from_context(&mut self) {
         if let Some(entry) = self.words.back_mut() {

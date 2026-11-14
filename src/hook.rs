@@ -1203,6 +1203,10 @@ enum UndoKind {
     /// (`policy::lookback_reading`). Undoing it puts both back as typed and
     /// teaches the dictionary that the earlier word is English (`LOOKBACK_PREV`).
     LookBack,
+    /// RightType read the short word right after a number it converted as Thai
+    /// (`policy::after_number_reading`). Undoing it puts the word back as typed
+    /// and keeps it English (`AFTER_NUMBER_WORD`).
+    AfterNumber,
     /// RightType anchored a run mid-word. Undoing it hands the token back to
     /// the typist; it is learned once they finish it.
     AutoMidToken,
@@ -2255,6 +2259,19 @@ unsafe fn undo_last_correction() {
                         let _ = crate::learn::add_explicit(&previous);
                     }
                     previous.zeroize();
+                }
+            }
+            UndoKind::AfterNumber => {
+                // The typist meant the word as English: keep it so. The word
+                // may hold a `"` (`o"` for น.), which cannot be learned as a
+                // word, so it is kept by its keys as well.
+                let word = AFTER_NUMBER_WORD.with(|p| p.borrow_mut().take());
+                if let Some(mut word) = word {
+                    if !righttype::safety::is_high_entropy_secret(&word) {
+                        righttype::english::keep_short_as_english(&word);
+                        let _ = crate::learn::add_explicit(&word);
+                    }
+                    word.zeroize();
                 }
             }
             UndoKind::Spelling => {
@@ -4709,7 +4726,13 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // Learning sees only ordinary US-QWERTY input for which the production
     // policy found no wrong-layout candidate. This keeps converted candidates
     // and unsupported layouts out of the persistence path.
-    if !seed_run && policy::allows_learning(active_layout, detection.is_some()) && !righttype::safety::is_high_entropy_secret(&word) {
+    // (Not a short word the reading after a number is about to put into Thai:
+    // sighted three times it would be learned as English and stop being read.)
+    if !seed_run
+        && policy::allows_learning(active_layout, detection.is_some())
+        && !righttype::safety::is_high_entropy_secret(&word)
+        && !(vk == VK_SPACE.0 && mode_now == Mode::Auto && reads_after_number(&word))
+    {
         crate::learn::observe(&word);
     }
 
@@ -4940,6 +4963,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
     };
     LAST_WHY.store(why as u8, Ordering::Relaxed);
+    let had_detection = detection.is_some();
     let swallow = match (mode_for_word, detection) {
         (Mode::Auto, Some(d)) => {
             #[cfg(feature = "hook-timing")]
@@ -5063,6 +5087,21 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             && vk == VK_SPACE.0
             && has_thai(&word)
             && apply_lookback_boundary(&word, &word, &word, vk)
+        {
+            word.zeroize();
+            return false;
+        }
+        // The first word after a number RightType wrote as digits: the layout
+        // is English now, but a short Thai word (ปี, น.) may still be coming
+        // from the typist's Thai keys.
+        if !had_detection
+            && !converted
+            && !seed_run
+            && mode_now == Mode::Auto
+            && vk == VK_SPACE.0
+            && mark == TokenMark::Plain
+            && active_layout == Some(policy::InputLayout::UsQwerty)
+            && apply_after_number_boundary(&word, vk)
         {
             word.zeroize();
             return false;
@@ -5314,6 +5353,98 @@ unsafe fn apply_lookback_boundary(word: &str, shown: &str, corrected: &str, vk: 
             feedback_correction(&on_screen, &edit.after);
             take_down_preview();
             activate_layout(layout_of(&edit.after));
+            true
+        }
+    }
+}
+
+thread_local! {
+    /// The word of the last reading after a number, as typed, kept so that
+    /// undoing it keeps it English (`UndoKind::AfterNumber`).
+    static AFTER_NUMBER_WORD: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Is `word` the first word after a number RightType wrote as digits, and one
+/// the reading after a number would put into Thai (see
+/// [`apply_after_number_boundary`])?
+fn reads_after_number(word: &str) -> bool {
+    word.len() <= policy::AFTER_NUMBER_MAX_KEYS
+        && STATE.with(|s| s.borrow().recent.number_before().is_some())
+        && policy::after_number_reading(word, dict::english(), dict::thai()).is_some()
+}
+
+/// The reading after a number (`policy::after_number_reading`) at a Space:
+/// the number RightType wrote as digits is right before, one plain space away
+/// (`Recent::number_before`), and `word`, typed on the English layout and still
+/// as typed, is one Thai word or abbreviation. The word is replaced (checked
+/// against the screen first) and the Space then passes through.
+/// Returns whether the boundary was handled (so the caller lets the key by).
+///
+/// Only at a Space, only the one word directly after the number, never in a
+/// field that completes inline, never under the seed guard.
+unsafe fn apply_after_number_boundary(word: &str, vk: u16) -> bool {
+    if vk != VK_SPACE.0 || caps_on() || crate::focus::completes_inline() {
+        return false;
+    }
+    let found = STATE.with(|s| {
+        let st = s.borrow();
+        if st.seed.guarding() {
+            return None;
+        }
+        let number = st.recent.number_before()?;
+        policy::after_number_reading(word, dict::english(), dict::thai())
+            .map(|reading| (number.to_string(), reading))
+    });
+    let Some((number, reading)) = found else {
+        return false;
+    };
+    let reading = zeroize::Zeroizing::new(reading);
+    let on_screen = zeroize::Zeroizing::new(format!("{number} {word}"));
+    let count = on_screen.chars().count();
+    // One more character than the number and the word: a space (or the start
+    // of the field), or the number is the end of a longer word.
+    let Some(displayed) =
+        crate::focus::text_before_caret_within(count + 1, Duration::from_millis(25))
+    else {
+        return false;
+    };
+    let displayed = zeroize::Zeroizing::new(displayed);
+    let Some((start, _)) = displayed.char_indices().rev().nth(count - 1) else {
+        return false;
+    };
+    let (head, tail) = displayed.split_at(start);
+    if tail != on_screen.as_str() || head.chars().last().is_some_and(|c| !c.is_whitespace()) {
+        return false;
+    }
+    let window = GetForegroundWindow().0 as isize;
+    let generation = crate::focus::generation();
+    match inject::apply_live(word, &reading, window, generation) {
+        inject::LiveEdit::Untouched => false,
+        inject::LiveEdit::Uncertain => {
+            STATE.with(|s| s.borrow_mut().owned = None);
+            forget_recent_text();
+            true
+        }
+        inject::LiveEdit::Applied => {
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.owned = None;
+                st.seed.observe_candidate(word, Some(&reading));
+            });
+            remember_completed(&reading, vk, true);
+            let restore = zeroize::Zeroizing::new(format!("{word} "));
+            let expected = zeroize::Zeroizing::new(format!("{} ", reading.as_str()));
+            set_undo(expected.chars().count(), &restore, UndoKind::AfterNumber);
+            STATE.with(|s| {
+                if let Some(undo) = s.borrow_mut().undo.as_mut() {
+                    undo.verified_suffix = Some(expected);
+                }
+            });
+            AFTER_NUMBER_WORD.with(|p| *p.borrow_mut() = Some(word.to_string()));
+            crate::stats::record_auto();
+            feedback_correction(word, &reading);
+            take_down_preview();
+            activate_layout(layout_of(&reading));
             true
         }
     }
@@ -5767,6 +5898,7 @@ unsafe fn flip_back_recent() {
                     | UndoKind::Snippet
                     | UndoKind::Contextual
                     | UndoKind::LookBack
+                    | UndoKind::AfterNumber
             )
         })
     }) {

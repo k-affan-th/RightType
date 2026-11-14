@@ -14,7 +14,12 @@ use righttype::sim::{key_for, Engine};
 
 /// Categories whose text must come out exactly as written: any failure is a
 /// regression whatever the baseline says.
-const MUST_BE_PERFECT: &[&str] = &["english-guard", "english-then-thai", "abbrev-then-thai"];
+const MUST_BE_PERFECT: &[&str] = &[
+    "english-guard",
+    "english-then-thai",
+    "abbrev-then-thai",
+    "after-number",
+];
 
 const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/slip_baseline.tsv");
 

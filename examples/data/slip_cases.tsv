@@ -97,36 +97,27 @@ short-thai-mid	stm-032	en	save draft แล้ว สด ใหม่ทุก�
 digits-thai-layout	dig-001	th	ฉันอายุ 25 ปีแล้ว	
 digits-thai-layout	dig-002	th	ราคา 1,500 บาท	
 digits-thai-layout	dig-003	th	วันที่ 14 พฤศจิกายน 2569	
-digits-thai-layout	dig-004	th	เวลา 08:30 น. ถึงที่หมาย	
+digits-thai-layout	dig-004	th	เวลา 08:30 o" ถึงที่หมาย	เวลา 08:30 น. ถึงที่หมาย
 digits-thai-layout	dig-005	th	ใช้เวลา 3-4 วัน	
 digits-thai-layout	dig-006	th	น้ำหนัก 62.5 กิโลกรัม	
-digits-thai-layout	dig-007	th	ลูกอายุ 3 ขวบแล้ว	
 digits-thai-layout	dig-008	th	ซื้อไข่ 12 ฟองมาทำขนม	
 digits-thai-layout	dig-009	th	โทรมาที่ 081-234-5678	
-digits-thai-layout	dig-010	th	ห้อง 302 ชั้น 3	
 digits-thai-layout	dig-011	th	ลดราคา 20% ทั้งร้าน	
-digits-thai-layout	dig-012	th	เปิด 9:00-18:00 น.	
+digits-thai-layout	dig-012	th	เปิด 9:00-18:00 o"	เปิด 9:00-18:00 น.
 digits-thai-layout	dig-013	th	สอบได้ 85 คะแนน	
-digits-thai-layout	dig-014	th	วิ่งไป 5 กิโลเมตร	
 digits-thai-layout	dig-015	th	ราคา 49.50 บาท	
 digits-thai-layout	dig-016	th	รอประมาณ 10-15 นาที	
 digits-thai-layout	dig-017	th	ปี 2570 จะเป็นอย่างไร	
 digits-thai-layout	dig-018	th	พี่ชายอายุ 30 ปี	
 digits-thai-layout	dig-019	th	ต้องจ่าย 2,350 บาท	
-digits-thai-layout	dig-020	th	วันที่ 1 มกราคมเป็นวันหยุด	
-digits-thai-layout	dig-021	th	บ้านมีสมาชิก 7 คน	
 digits-thai-layout	dig-022	th	รถคันนี้ 500,000 บาท	
 digits-thai-layout	dig-023	th	อุณหภูมิ 36.8 องศา	
 digits-thai-layout	dig-024	th	ไปเที่ยว 4-5 วัน	
 digits-thai-layout	dig-025	th	เลขที่ 99/12 ถนนสุขุมวิท	
-digits-thai-layout	dig-026	th	ขอ 2 ที่นั่งนะ	
-digits-thai-layout	dig-027	th	นัด 14.30 น. นะ	
+digits-thai-layout	dig-027	th	นัด 14.30 o" นะ	นัด 14.30 น. นะ
 digits-thai-layout	dig-028	th	ได้เกรด 3.75 เทอมนี้	
 digits-thai-layout	dig-029	th	ยาวประมาณ 1.5 เมตร	
-digits-thai-layout	dig-030	th	ซื้อ 3 แถม 1	
 digits-thai-layout	dig-031	th	อีก 20 นาทีถึงแล้ว	
-digits-thai-layout	dig-032	th	ชั้น 12 ห้อง 8	
-digits-thai-layout	dig-033	th	ใช้ยาตามที่หมอสั่ง (วันละสองครั้ง)	
 joined-typo	jty-001	en	ส่งไฟล์reporrให้หน่อย	
 joined-typo	jty-002	en	เปิดfilwแล้วดูข้อมูล	
 joined-typo	jty-003	en	ใช้Pythpnเขียนโปรแกรม	
@@ -320,6 +311,10 @@ abbrev-then-thai	att-045	en	cit ทำงานที่ธนาคารมา
 # needs-offer cases are ambiguous by key: the first word is a real English word or
 # abbreviation that is also a Thai word on the Thai keys (ok/นา, it/ระ, sd/หก, spf/หยด...),
 # so no rule can be sure. They are to be answered by an offer, not an automatic fix.
+# So are the digit cases (dig-*) that were typed on the Thai layout: a lone digit key is
+# one character there (`-` for 3, `ถ` for 5, `ึ` for 7, `/` for 2, `ๅ` for 1, `ค` for 8,
+# `๖` and `๗` for the parentheses) that is also a legitimate Thai-text character (a dash, a
+# letter, a slash), so by key alone it is ambiguous.
 # Not a must-be-perfect category and not counted against the fixes; the expected text
 # is what the typist meant.
 needs-offer	stf-002	en	กา ถูกเฉพาะข้อที่ใช่	
@@ -356,3 +351,74 @@ needs-offer	ett-056	en	ผม ok ตามนั้นเลยครับ
 needs-offer	ett-058	en	ขอบคุณครับ ok เจอกันพรุ่งนี้	
 needs-offer	ett-060	en	ทีม it ช่วยแก้ให้แล้วครับ	
 needs-offer	ett-061	en	ตกลง ok รับทราบครับ	
+needs-offer	dig-007	th	ลูกอายุ 3 ขวบแล้ว	
+needs-offer	dig-010	th	ห้อง 302 ชั้น 3	
+needs-offer	dig-014	th	วิ่งไป 5 กิโลเมตร	
+needs-offer	dig-020	th	วันที่ 1 มกราคมเป็นวันหยุด	
+needs-offer	dig-021	th	บ้านมีสมาชิก 7 คน	
+needs-offer	dig-026	th	ขอ 2 ที่นั่งนะ	
+needs-offer	dig-030	th	ซื้อ 3 แถม 1	
+needs-offer	dig-032	th	ชั้น 12 ห้อง 8	
+needs-offer	dig-033	th	ใช้ยาตามที่หมอสั่ง (วันละสองครั้ง)	
+
+# after-number cases are a number typed on the Thai layout (two keys or more, so RightType
+# writes it as digits and the layout becomes English) followed by a real English word, typed
+# with its English keys on that English layout. The English word must stay as typed, also when
+# its keys read as a Thai word (ok นา, so หน, id รก, it ระ, me ทำ, sd หก, ivf รอด...): the rule
+# that reads a short word after a number as Thai (ปี, น.) must not touch it. A 100% category
+# like english-guard.
+after-number	an-001	th	ใช้เวลา 30 min	
+after-number	an-002	th	ราคา 50 usd	
+after-number	an-003	th	ได้ 100 points	
+after-number	an-004	th	เวลา 10:30 am	
+after-number	an-005	th	ลด 20 off	
+after-number	an-006	th	ส่ง 50 pcs	
+after-number	an-007	th	คะแนนสอบ 95 ok	
+after-number	an-008	th	ยอดขาย 120 ok	
+after-number	an-009	th	เมนูนี้ขายไปแล้ว 24 so far	
+after-number	an-010	th	หมายเลข 4521 id	
+after-number	an-011	th	พนักงานแผนก 30 it	
+after-number	an-012	th	ผลการแข่งขัน 21 vs 18	
+after-number	an-013	th	ทีมแดงชนะ 3-2 vs	
+after-number	an-014	th	ราคา 1,500 usd	
+after-number	an-015	th	น้ำหนัก 70 kg	
+after-number	an-016	th	วิ่งมา 10 km	
+after-number	an-017	th	ส่วนสูง 175 cm	
+after-number	an-018	th	ผ้ากว้าง 20 mm	
+after-number	an-019	th	ความเร็ว 120 mph	
+after-number	an-020	th	เก็บข้อมูล 500 gb	
+after-number	an-021	th	ปริมาณ 330 ml	
+after-number	an-022	th	ราคา 80 thb	
+after-number	an-023	th	เล่นเกม 60 fps	
+after-number	an-024	th	แบตเตอรี่ 5000 mah	
+after-number	an-025	th	ภาพ 300 dpi	
+after-number	an-026	th	ชีพจร 72 bpm	
+after-number	an-027	th	ขวดละ 35 cl	
+after-number	an-028	th	น้ำหนัก 20 lb	
+after-number	an-029	th	ค่าเฉลี่ย 100 sd	
+after-number	an-030	th	เครื่องยนต์ 150 hp	
+after-number	an-031	th	ตัวละครเลเวล 50 lv	
+after-number	an-032	th	ได้มา 25 pts	
+after-number	an-033	th	คะแนนรวม 40 pt	
+after-number	an-034	th	ไฟล์ขนาด 15 mb	
+after-number	an-035	th	อินเทอร์เน็ต 100 mbps	
+after-number	an-036	th	เปิดทุกวัน 9:00-18:00 daily	
+after-number	an-037	th	นัดเจอกัน 14:30 pm	
+after-number	an-038	th	เวลา 08:30 am	
+after-number	an-039	th	ครีมกันแดด 50 spf	
+after-number	an-040	th	สัดส่วน 60 gdp	
+after-number	an-041	th	ทำมาแล้ว 12 ivf	
+after-number	an-042	th	ลูกค้า 200 cfo	
+after-number	an-043	th	รอบที่ 15 gov	
+after-number	an-044	th	ต้องใช้ 45 gl	
+after-number	an-045	th	ตั๋ว 120 sf	
+after-number	an-046	th	รถยนต์ 25 mk	
+after-number	an-047	th	ผลิตออกมา 36 rf	
+after-number	an-048	th	ส่งไป 85 lk	
+after-number	an-049	th	จำนวน 12 dk	
+after-number	an-050	th	คะแนน 98 me	
+after-number	an-051	th	ขาย 40 do	
+after-number	an-052	th	ได้ 30 if	
+after-number	an-053	th	ใช้เวลา 30 min ทำงานเสร็จแล้ว	
+after-number	an-054	th	ราคา 50 usd เท่านั้นสำหรับสมาชิก	
+after-number	an-055	th	ได้ 100 points จากการสะสมแต้มทุกเดือน	

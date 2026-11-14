@@ -832,6 +832,47 @@ fn th_common_words() -> &'static HashSet<&'static str> {
     WORDS.get_or_init(|| crate::dict::th_common().collect())
 }
 
+/// The word tests the look-back and the reading after a number share: may
+/// `keys` (typed on the English layout, 1 to 4 keys) be read as the Thai word
+/// `reading`, as far as the English side goes? Not when the lower-case letters
+/// are in `assets/en_short_keep.txt` (or the typist kept them as English), a
+/// technical term, a learned word, or a frequent English word, unless the
+/// reading is an everyday Thai word (`assets/th_common.txt`) and the English
+/// form is outside the 1,000 most frequent. Keys without letters pass.
+/// `abbreviation`: the keys end in the `"` that is Kedmanee's period, so they
+/// are no English word whatever their letters: only the marked ones
+/// (keep-list, technical, learned, kept by the typist) are refused.
+fn english_form_allows_thai(keys: &str, reading: &str, en: &Dictionary, abbreviation: bool) -> bool {
+    let mut lower = [0u8; LOOKBACK_MAX_KEYS];
+    let mut letters = 0;
+    for b in keys.bytes().filter(u8::is_ascii_alphabetic) {
+        if letters == LOOKBACK_MAX_KEYS {
+            return false;
+        }
+        lower[letters] = b.to_ascii_lowercase();
+        letters += 1;
+    }
+    if letters == 0 {
+        return true;
+    }
+    let Ok(word) = std::str::from_utf8(&lower[..letters]) else {
+        return false;
+    };
+    let whole = keys.to_ascii_lowercase();
+    if english::is_short_keep(word)
+        || english::is_short_keep(&whole)
+        || english::is_tech_term(keys)
+        || english::is_tech_term(word)
+        || en.is_learned(word)
+        || en.is_learned(keys)
+    {
+        return false;
+    }
+    abbreviation
+        || !(english::is_common(word)
+            && (english::is_top_word(word) || !th_common_words().contains(reading)))
+}
+
 /// Look back one word. The word just ended is Thai typed on the English
 /// layout (`current`, as it now shows, at least three Thai letters); the word
 /// before it (`previous`, one plain space away, on the same line, as typed) is
@@ -872,16 +913,10 @@ pub fn lookback_reading(
     {
         return None;
     }
-    let mut lower = [0u8; LOOKBACK_MAX_KEYS];
-    let mut letters = 0;
     let mut not_only_digits = false;
     for b in previous.bytes() {
         match b {
-            b'a'..=b'z' | b'A'..=b'Z' => {
-                lower[letters] = b.to_ascii_lowercase();
-                letters += 1;
-                not_only_digits = true;
-            }
+            b'a'..=b'z' | b'A'..=b'Z' => not_only_digits = true,
             b',' | b'.' | b';' | b'/' | b'\'' | b'[' | b']' => not_only_digits = true,
             b'0'..=b'9' => {}
             _ => return None,
@@ -897,26 +932,87 @@ pub fn lookback_reading(
     {
         return None;
     }
-    if letters > 0 {
-        let word = std::str::from_utf8(&lower[..letters]).ok()?;
-        if english::is_short_keep(word)
-            || english::is_tech_term(previous)
-            || english::is_tech_term(word)
-            || en.is_learned(word)
-            || en.is_learned(previous)
-        {
-            return None;
-        }
-        if english::is_common(word)
-            && (english::is_top_word(word) || !th_common_words().contains(reading.as_str()))
-        {
-            return None;
-        }
+    if !english_form_allows_thai(previous, &reading, en, false) {
+        return None;
     }
     Some(ContextEdit {
         before: Zeroizing::new(format!("{previous} {current}")),
         after: Zeroizing::new(format!("{reading} {current}")),
     })
+}
+
+/// Most keys in the word read right after a number.
+pub const AFTER_NUMBER_MAX_KEYS: usize = 4;
+
+/// A number as RightType writes one it converted from the Thai-layout digit
+/// keys: digits, joined by `, . : / -` (`08:30`, `1,500`, `9:00-18:00`,
+/// `081-234-5678`), and a closing `%`.
+pub fn is_number_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_digit)
+        && bytes
+            .last()
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'%')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.' | b':' | b'/' | b'-' | b'%'))
+}
+
+/// The word right after a number RightType just converted from Thai-layout
+/// digit keys (`30`, `08:30`): the typist goes on in Thai, but the layout is
+/// English now, and a short Thai word has too little evidence of its own
+/// (`xu` for ปี, `o"` for น.). `word` is what the keys typed on the English
+/// layout spell, at its Space, still unconverted.
+///
+/// Returns its Thai reading when that is exactly one Thai dictionary word of
+/// at least two letters, or one Thai abbreviation (`assets/th_abbrev.txt`,
+/// `o"` is น.: Kedmanee's period is the `"` key), and the English side allows
+/// it: the same tests as the look-back ([`english_form_allows_thai`]), so
+/// `ok`, `so`, `id`, `it`, `me`, `vs`, the keep-list (`cm`, `gdp`...), technical
+/// terms and learned words stay as typed.
+///
+/// `word` is 2 to 4 keys: at least one ASCII letter, the keys that are Thai
+/// letters on Kedmanee (`,.;/'[]`), and no digits (`4k`, `5g`, `3d` are
+/// units), plus a closing `"`.
+///
+/// The caller guarantees the rest of the rule: the US-layout path, the word
+/// was typed on that layout and is unconverted, the Space is the first key
+/// after the number and nothing but it separates the two on the same line (no
+/// Enter, no Tab), and only this one word is looked at.
+pub fn after_number_reading(word: &str, en: &Dictionary, th: &Dictionary) -> Option<String> {
+    use crate::layout::{english_variant, thai_variant, EnglishVariant};
+    if !(2..=AFTER_NUMBER_MAX_KEYS).contains(&word.len())
+        || english_variant() != EnglishVariant::Us
+        || thai_variant() != ThaiVariant::Kedmanee
+    {
+        return None;
+    }
+    let (keys, period) = match word.strip_suffix('"') {
+        Some(keys) => (keys, true),
+        None => (word, false),
+    };
+    let mut letters = false;
+    for b in keys.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' => letters = true,
+            b',' | b'.' | b';' | b'/' | b'\'' | b'[' | b']' => {}
+            _ => return None,
+        }
+    }
+    if !letters {
+        return None;
+    }
+    let reading = en_to_th(word);
+    let body = reading.strip_suffix('.').filter(|_| period).unwrap_or(&reading);
+    if body.chars().count() < 1 || !body.chars().all(is_thai_letter) {
+        return None;
+    }
+    let known = if period {
+        crate::abbrev::is_abbreviation(&reading)
+    } else {
+        reading.chars().count() >= 2 && th.contains(&reading)
+    };
+    (known && english_form_allows_thai(word, &reading, en, period)).then_some(reading)
 }
 
 /// Read a complete two-word expression or a three-token statistical expression.
@@ -2797,5 +2893,66 @@ mod tests {
         assert_eq!(lookback("df", "กด"), None);
         assert_eq!(lookback("df", "word"), None);
         assert_eq!(lookback("df", ""), None);
+    }
+
+    fn after_number(word: &str) -> Option<String> {
+        after_number_reading(word, crate::dict::english(), crate::dict::thai())
+    }
+
+    #[test]
+    fn a_short_thai_word_after_a_number_is_read_as_thai() {
+        // ปี and the abbreviation น. (Kedmanee's period is the `"` key).
+        assert_eq!(after_number("xu").as_deref(), Some("ปี"));
+        assert_eq!(after_number("o\"").as_deref(), Some("น."));
+        // A longer word is the ordinary path's business, not this rule's.
+        assert_eq!(after_number("ouh/o"), None);
+    }
+
+    #[test]
+    fn a_word_after_a_number_that_may_be_english_is_left_alone() {
+        // Frequent English words whose keys spell Thai words.
+        for word in ["ok", "so", "id", "it", "me", "vs", "if", "do", "is", "am", "pm", "as"] {
+            assert_eq!(after_number(word), None, "{word}");
+            assert_eq!(after_number(&word.to_ascii_uppercase()), None, "{word}");
+        }
+        // Units, abbreviations and names in the keep-list, technical terms.
+        for word in crate::dict::en_short_keep().chain(crate::dict::tech_terms()) {
+            if word.len() <= AFTER_NUMBER_MAX_KEYS {
+                assert_eq!(after_number(word), None, "{word}");
+            }
+        }
+        // Units typed after a number, whatever the lists say.
+        for word in [
+            "km", "cm", "mm", "kg", "mg", "ml", "lb", "oz", "ft", "in", "hr", "hrs", "min", "sec",
+            "ms", "pcs", "pc", "gb", "mb", "kb", "tb", "hz", "fps", "rpm", "mph", "kw", "usd",
+            "thb", "off", "pts", "px", "dpi", "wh", "mah", "cc", "hp", "sqm", "yr", "yrs", "mo",
+            "wk", "st", "nd", "rd", "th", "x", "xl", "pm", "am",
+        ] {
+            assert_eq!(after_number(word), None, "{word}");
+        }
+        // A word the user taught RightType.
+        let learned = Dictionary::from_words(["hello"]);
+        assert!(learned.learn("xu"));
+        assert!(after_number_reading("xu", &learned, crate::dict::thai()).is_none());
+    }
+
+    #[test]
+    fn the_word_after_a_number_needs_letter_keys_and_a_thai_word() {
+        // Digits (units, `4k`), symbols, a lone key, too long, not a Thai word.
+        for word in ["4k", "5g", "x1", "x-", "x?", "x", "", "xuxuu", "zzzz", "xu\"", "x;\"", "o\"o", "\"o"] {
+            assert_eq!(after_number(word), None, "{word}");
+        }
+        // Keys that are only Thai-letter symbols are not enough.
+        assert_eq!(after_number(",,"), None);
+    }
+
+    #[test]
+    fn numbers_are_recognised_as_the_hook_writes_them() {
+        for yes in ["30", "08:30", "1,500", "62.5", "9:00-18:00", "081-234-5678", "20%", "99/12"] {
+            assert!(is_number_text(yes), "{yes}");
+        }
+        for no in ["", "-", "30-", "-3", ":30", "3x", "a30", "30 ", "ๅ", "%"] {
+            assert!(!is_number_text(no), "{no}");
+        }
     }
 }

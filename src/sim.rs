@@ -83,6 +83,10 @@ pub struct Engine<'d> {
     /// typed on the US layout, left as typed, ended by one plain Space, with
     /// nothing done to it or after it since.
     prev_word: Option<String>,
+    /// The last word was a number RightType just converted from the Thai-layout
+    /// digit keys, ended by one plain Space, with nothing done since: the next
+    /// short word may be read as Thai (`policy::after_number_reading`).
+    after_number: bool,
     /// The layout the word being typed started on.
     word_layout: InputLayout,
     /// The focused text box.
@@ -135,6 +139,7 @@ impl<'d> Engine<'d> {
             seed: SeedTracker::new(),
             context_start: 0,
             prev_word: None,
+            after_number: false,
             word_layout: layout,
             screen: String::new(),
             counters: Counters::default(),
@@ -162,6 +167,7 @@ impl<'d> Engine<'d> {
             self.buf.clear();
             self.mark = Mark::Plain;
             self.prev_word = None;
+            self.after_number = false;
             self.context_start = self.screen.len();
         }
         self.layout = to;
@@ -244,6 +250,7 @@ impl<'d> Engine<'d> {
             self.owned = None;
             self.mark = Mark::Plain;
             self.prev_word = None;
+            self.after_number = false;
         }
         self.caps = !self.caps;
     }
@@ -295,6 +302,7 @@ impl<'d> Engine<'d> {
             self.owned = None;
             self.mark = Mark::Plain;
             self.prev_word = None;
+            self.after_number = false;
         }
     }
 
@@ -329,6 +337,7 @@ impl<'d> Engine<'d> {
         if self.buf.current().is_empty() {
             // It deletes text before the word: the look-back lets go of it.
             self.prev_word = None;
+            self.after_number = false;
         }
         self.buf.observe(Key::Backspace);
         if self.live
@@ -348,6 +357,7 @@ impl<'d> Engine<'d> {
     /// Space, Enter or Tab (`boundary` is the character it types).
     pub fn boundary(&mut self, boundary: char) {
         let prev_word = self.prev_word.take();
+        let after_number = std::mem::take(&mut self.after_number);
         if !self.enabled {
             self.screen.push(boundary);
             return;
@@ -545,8 +555,28 @@ impl<'d> Engine<'d> {
                 } else {
                     InputLayout::UsQwerty
                 });
+                // A number typed on the Thai layout and written as digits: the
+                // layout is English now, and the next short word may still be
+                // Thai (`policy::after_number_reading`).
+                self.after_number = boundary == ' ' && !thai && policy::is_number_text(&d.corrected);
             }
             None => {
+                if let Some(reading) = self.after_number_reading(after_number, &word, boundary, mark) {
+                    self.edit(word.chars().count(), &format!("{reading}{boundary}"));
+                    self.pending.consumed = true;
+                    self.counters.boundary_corrections += 1;
+                    self.counters.injected_backspaces += word.chars().count();
+                    self.counters.injected_chars += reading.chars().count() + 1;
+                    self.caps = false;
+                    self.note(
+                        Path::Boundary,
+                        Direction::EnglishToThai,
+                        Some(boundary),
+                        &word,
+                    );
+                    self.request_layout(InputLayout::ThaiKedmanee);
+                    return;
+                }
                 if converted {
                     self.caps = false;
                     if let Some(edit) = self.lookback(prev_word.as_deref(), &word, &word) {
@@ -565,6 +595,33 @@ impl<'d> Engine<'d> {
                 self.screen.push(boundary);
             }
         }
+    }
+
+    /// The reading after a number (`policy::after_number_reading`) for the
+    /// word ending now: only at a Space, as the first word after a number
+    /// RightType converted (`after_number`), typed on the English layout and
+    /// left as typed, not under CapsLock or the seed guard, not in a field that
+    /// completes inline.
+    fn after_number_reading(
+        &self,
+        after_number: bool,
+        word: &str,
+        boundary: char,
+        mark: Mark,
+    ) -> Option<String> {
+        if !after_number
+            || boundary != ' '
+            || mark != Mark::Plain
+            || self.caps
+            || self.seed.guarding()
+            || self.word_layout != InputLayout::UsQwerty
+            || self.layout != InputLayout::UsQwerty
+            || self.field == Field::Address
+            || !self.screen.ends_with(word)
+        {
+            return None;
+        }
+        policy::after_number_reading(word, self.en, self.th)
     }
 
     /// The look-back (`policy::lookback_reading`) for the word ending now, if
@@ -1362,6 +1419,93 @@ mod tests {
             let (screen, _) = typed_with_edits("df <ปุ่มสีแดง ", live);
             assert!(screen.starts_with("df"), "live {live}: {screen:?}");
             assert!(!screen.starts_with("กด"), "live {live}: {screen:?}");
+        }
+    }
+
+    #[test]
+    fn the_short_word_after_a_converted_number_is_read_as_thai() {
+        for live in [true, false] {
+            for (text, want) in [
+                // Two-key number, then a two-letter Thai word (ปี), then more Thai.
+                ("พี่ชายอายุ 30 ปี ", "พี่ชายอายุ 30 ปี "),
+                // The abbreviation น. (Kedmanee's period is the `"` key); the
+                // layout is Thai again after it, so the next word needs no help.
+                ("เวลา 08:30 o\" ถึงที่หมาย ", "เวลา 08:30 น. ถึงที่หมาย "),
+                ("นัด 14.30 o\" นะ ", "นัด 14.30 น. นะ "),
+            ] {
+                let (screen, shell) = replay(text, InputLayout::ThaiKedmanee, live);
+                assert_eq!(screen, want, "{text:?} (live {live})");
+                assert_eq!(shell, screen, "{text:?} (live {live})");
+            }
+        }
+    }
+
+    #[test]
+    fn the_reading_after_a_number_is_one_edit_over_the_word() {
+        let mut e = Engine::new(dict::english(), dict::thai(), InputLayout::ThaiKedmanee);
+        for c in keys_of("อายุ 30 ").chars() {
+            if c == ' ' {
+                e.boundary(' ');
+            } else {
+                e.key(c);
+            }
+            let _ = e.take_edit();
+        }
+        assert_eq!(e.screen, "อายุ 30 ");
+        assert_eq!(e.layout(), InputLayout::UsQwerty);
+        e.key('x');
+        e.key('u');
+        let _ = e.take_edit();
+        e.boundary(' ');
+        let edit = e.take_edit();
+        // The keys `xu` and nothing else are replaced; the Space is consumed
+        // and re-sent after the reading.
+        assert_eq!((edit.backspaces, edit.insert.as_str(), edit.consumed), (2, "ปี ", true));
+        assert_eq!(e.screen, "อายุ 30 ปี ");
+        assert_eq!(e.layout(), InputLayout::ThaiKedmanee);
+    }
+
+    #[test]
+    fn the_word_after_a_number_stays_when_it_may_be_english_or_is_not_next() {
+        for live in [true, false] {
+            for text in [
+                // English words, also those whose keys spell a Thai word.
+                "ใช้เวลา 30 min ",
+                "ได้ 100 ok ",
+                "พนักงาน 30 it ",
+                "ผลการแข่งขัน 21 vs 18 ",
+                "ครีมกันแดด 50 spf ",
+                // Only the word directly after the number is read.
+                "อายุ 30 min xu ",
+            ] {
+                let (screen, shell) = replay(text, InputLayout::ThaiKedmanee, live);
+                assert_eq!(shell, screen, "{text:?} (live {live})");
+                assert!(!screen.contains("ปี"), "{text:?} (live {live}): {screen:?}");
+            }
+            // A number the typist wrote as digits on the English layout is not
+            // one RightType converted.
+            let (screen, _) = replay("age 30 xu ", InputLayout::UsQwerty, live);
+            assert_eq!(screen, "age 30 xu ", "live {live}");
+            // Enter, two spaces, a click: the number is no longer right before.
+            for text in ["อายุ 30
+xu ", "อายุ 30  xu "] {
+                let (screen, _) = replay(text, InputLayout::ThaiKedmanee, live);
+                assert!(!screen.contains("ปี"), "{text:?} (live {live}): {screen:?}");
+            }
+            let mut e = Engine::new(dict::english(), dict::thai(), InputLayout::ThaiKedmanee);
+            e.live = live;
+            for c in keys_of("อายุ 30 ").chars() {
+                if c == ' ' {
+                    e.boundary(' ');
+                } else {
+                    e.key(c);
+                }
+            }
+            e.caret_moved();
+            e.key('x');
+            e.key('u');
+            e.boundary(' ');
+            assert!(e.screen.ends_with(" xu "), "{:?}", e.screen);
         }
     }
 
