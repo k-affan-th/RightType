@@ -43,6 +43,8 @@ use crate::icons;
 use crate::ui::{px, px_at};
 use righttype::motion;
 use righttype::notice::{self, Kind};
+pub use righttype::offer_pill::OfferStyle;
+use righttype::offer_pill::{self, Area, Contrast, Geometry, Palette};
 
 const ANIM_TIMER_ID: usize = 9;
 const SHOW_MS_BASE: u32 = 900;
@@ -74,6 +76,39 @@ static STYLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 static DPI: AtomicU32 = AtomicU32::new(96);
 /// Whether the text is wrapped onto several lines (it did not fit one).
 static WRAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Which look offers wear (an [`OfferStyle`], by its position in `ALL`).
+static OFFER_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Choose the look offers wear.
+pub fn set_offer_style(style: OfferStyle) {
+    let at = OfferStyle::ALL
+        .iter()
+        .position(|s| *s == style)
+        .unwrap_or(0);
+    OFFER_STYLE.store(at as u8, Ordering::Relaxed);
+}
+
+/// The look offers wear.
+pub fn offer_style() -> OfferStyle {
+    OfferStyle::ALL[OFFER_STYLE.load(Ordering::Relaxed) as usize % OfferStyle::ALL.len()]
+}
+
+/// Top-left of an offer pill `pill` (w, h) whose word starts at `word_left`,
+/// with the line's top at `caret_top`: see [`offer_pill::offer_origin`].
+#[allow(dead_code)] // the layout in `offer_layout` uses the line's real bottom
+pub fn offer_origin(word_left: i32, caret_top: i32, pill: (i32, i32), work: RECT) -> (i32, i32) {
+    offer_pill::offer_origin(word_left, caret_top, pill, area(work))
+}
+
+fn area(rc: RECT) -> Area {
+    Area {
+        left: rc.left,
+        top: rc.top,
+        right: rc.right,
+        bottom: rc.bottom,
+    }
+}
 
 /// How the pill looks and how long it stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +149,11 @@ pub enum Anchor {
     /// Just below `rect` (screen pixels; e.g. the text cursor), or just above
     /// it when there is no room below; kept inside that monitor's work area.
     Near(RECT),
+    /// For an offer: the rectangle of the word it is about. The pill's left
+    /// edge is at `rect.left`, above the line, below it when there is no room,
+    /// and always inside the work area.
+    #[allow(dead_code)] // first used by held offers
+    WordStart(RECT),
     /// Near the text cursor, looked up when the pill is shown (always after
     /// the caller returns — the lookup can be slow). No cursor: a message
     /// goes to the corner, a badge is not shown.
@@ -135,6 +175,17 @@ thread_local! {
     static RICH: RefCell<Option<Rich>> = const { RefCell::new(None) };
     static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
     static ANIM: std::cell::Cell<Option<Anim>> = const { std::cell::Cell::new(None) };
+    static OFFER: std::cell::Cell<Option<OfferLayout>> = const { std::cell::Cell::new(None) };
+}
+
+/// Where the text and the `Tab` key cap of an offer sit in the bitmap, and
+/// what the capsule is painted with.
+#[derive(Clone, Copy)]
+struct OfferLayout {
+    geometry: Geometry,
+    palette: Palette,
+    text_rc: RECT,
+    cap_rc: RECT,
 }
 
 /// The pill's animation, on the UI thread.
@@ -438,6 +489,13 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         },
         other => other,
     };
+    // An offer draws its own `Tab` key cap: drop the words "· Tab" a hint
+    // may still carry at its end.
+    let text = if style == Style::Offer {
+        offer_label(text)
+    } else {
+        text
+    };
     TEXT.with(|t| {
         let mut t = t.borrow_mut();
         t.zeroize();
@@ -451,7 +509,7 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         Anchor::Corner | Anchor::Caret => {
             MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY)
         }
-        Anchor::Near(rc) => MonitorFromPoint(
+        Anchor::Near(rc) | Anchor::WordStart(rc) => MonitorFromPoint(
             POINT {
                 x: rc.left,
                 y: rc.bottom,
@@ -480,7 +538,17 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         notice::record(&n);
         n
     });
-    let (w, h, corner, wrapped) = if let Some(n) = &rich {
+    let offer = (style == Style::Offer).then(|| offer_layout(text, anchor, wa, dpi));
+    OFFER.with(|o| o.set(offer.map(|(layout, _)| layout)));
+    let (w, h, corner, wrapped) = if let Some((layout, _)) = &offer {
+        RICH.with(|r| *r.borrow_mut() = None);
+        (
+            layout.geometry.w,
+            layout.geometry.h,
+            layout.geometry.h,
+            false,
+        )
+    } else if let Some(n) = &rich {
         let (w, h, corner, layout) = rich_layout(n, min_w, max_w, dpi);
         RICH.with(|r| *r.borrow_mut() = Some(layout));
         (w, h, corner, false)
@@ -498,7 +566,10 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         }
     };
     WRAPPED.store(wrapped, Ordering::Relaxed);
-    let (x, y) = place(monitor, anchor, w, h, dpi);
+    let (x, y) = match &offer {
+        Some((_, at)) => *at,
+        None => place(monitor, anchor, w, h, dpi),
+    };
     let hold = match style {
         Style::Pill => rich.as_ref().map_or(SHOW_MS_BASE, notice::hold_ms),
         Style::Badge => BADGE_MS,
@@ -665,7 +736,7 @@ fn place(monitor: HMONITOR, anchor: Anchor, w: i32, h: i32, dpi: u32) -> (i32, i
     let margin = px_at(MARGIN, dpi);
     let (x, y) = match anchor {
         Anchor::Corner | Anchor::Caret => (wa.right - w - margin, wa.bottom - h - margin),
-        Anchor::Near(rc) => {
+        Anchor::Near(rc) | Anchor::WordStart(rc) => {
             let gap = px_at(GAP, dpi);
             let below = rc.bottom + gap;
             let y = if below + h <= wa.bottom {
@@ -680,6 +751,206 @@ fn place(monitor: HMONITOR, anchor: Anchor, w: i32, h: i32, dpi: u32) -> (i32, i
         x.clamp(wa.left, (wa.right - w).max(wa.left)),
         y.clamp(wa.top, (wa.bottom - h).max(wa.top)),
     )
+}
+
+/// Height of the offer capsule, and the room round it for the shadow, in
+/// 96-dpi pixels.
+const OFFER_H: i32 = 30;
+const OFFER_SHADOW_PAD: i32 = 9;
+/// The widest an offer's text gets before it is cut with an ellipsis.
+const OFFER_MAX_W: i32 = 480;
+const OFFER_FONT: i32 = 14;
+const CAP_FONT: i32 = 12;
+const CAP_LABEL: &str = "Tab";
+
+/// `text` without a trailing "· Tab" (the key cap says it).
+fn offer_label(text: &str) -> &str {
+    match text.trim_end().strip_suffix("Tab") {
+        Some(rest) => rest.trim_end().trim_end_matches('·').trim_end(),
+        None => text,
+    }
+}
+
+/// The colour of the text box at `rc`: what most of a few points on it show.
+/// `None` when the screen cannot be read.
+unsafe fn background_at(rc: RECT) -> Option<(u8, u8, u8)> {
+    use windows::Win32::Graphics::Gdi::GetPixel;
+    let x = rc.left + 3;
+    let (top, bottom) = (rc.top + 1, (rc.bottom - 2).max(rc.top + 1));
+    let points = [
+        (x, top),
+        (x, bottom),
+        (x + 2, top),
+        (x + 2, bottom),
+        (x + 1, (top + bottom) / 2),
+    ];
+    let screen = GetDC(None);
+    let mut seen: Vec<(u32, u8)> = Vec::new();
+    for (px, py) in points {
+        let colour = GetPixel(screen, px, py).0;
+        if colour == 0xFFFF_FFFF {
+            continue;
+        }
+        match seen.iter_mut().find(|(c, _)| *c == colour) {
+            Some((_, n)) => *n += 1,
+            None => seen.push((colour, 1)),
+        }
+    }
+    ReleaseDC(None, screen);
+    let (colour, _) = seen.into_iter().max_by_key(|(_, n)| *n)?;
+    // COLORREF is 0x00BBGGRR.
+    Some((colour as u8, (colour >> 8) as u8, (colour >> 16) as u8))
+}
+
+/// Lay out an offer: the capsule with `text` at its left and a `Tab` key cap
+/// after it. Returns the layout (bitmap coordinates, the bitmap being the
+/// capsule plus room for its shadow) and the screen position of that bitmap.
+unsafe fn offer_layout(
+    text: &str,
+    anchor: Anchor,
+    wa: RECT,
+    dpi: u32,
+) -> (OfferLayout, (i32, i32)) {
+    let pad = px_at(OFFER_SHADOW_PAD, dpi);
+    let pill_h = px_at(OFFER_H, dpi);
+    let cap_h = px_at(20, dpi);
+    let cap_w = crate::ui::text_width_at(CAP_LABEL, CAP_FONT, FONT_WEIGHT, dpi) + px_at(14, dpi);
+    let inset = (pill_h - cap_h) / 2;
+    let pad_l = px_at(14, dpi);
+    let gap = px_at(10, dpi);
+    let max_w = px_at(OFFER_MAX_W, dpi).min((wa.right - wa.left - 2 * px_at(MARGIN, dpi)).max(0));
+    let text_max = (max_w - pad_l - gap - cap_w - inset).max(px_at(40, dpi));
+    let text_w = crate::ui::text_width_at(text, OFFER_FONT, FONT_WEIGHT, dpi).min(text_max);
+    let pill_w = pad_l + text_w + gap + cap_w + inset;
+
+    // The text box's colour decides the lit edge; the app's theme stands in
+    // when the screen cannot be read.
+    let rect = match anchor {
+        Anchor::Near(rc) | Anchor::WordStart(rc) => Some(rc),
+        _ => None,
+    };
+    let background = rect.and_then(|rc| background_at(rc));
+    let dark_box = match background {
+        Some((r, g, b)) => (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 128,
+        None => crate::ui::is_dark(),
+    };
+    let accent = righttype::liquid_ink::accent_for(Some(background.unwrap_or(if dark_box {
+        (0, 0, 0)
+    } else {
+        (255, 255, 255)
+    })));
+    let contrast = crate::ui::high_contrast().then(|| {
+        use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT};
+        let rgb = |c: u32| {
+            (
+                (c & 0xFF) as u8,
+                ((c >> 8) & 0xFF) as u8,
+                ((c >> 16) & 0xFF) as u8,
+            )
+        };
+        Contrast {
+            window: rgb(GetSysColor(COLOR_WINDOW)),
+            text: rgb(GetSysColor(COLOR_WINDOWTEXT)),
+        }
+    });
+    let palette = offer_pill::palette(offer_style(), dark_box, accent, contrast);
+
+    let rc = |l: i32, t: i32, r: i32, b: i32| RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let (w, h) = (pill_w + 2 * pad, pill_h + 2 * pad);
+    let cap_left = pad + pad_l + text_w + gap;
+    let cap_top = pad + inset;
+    let layout = OfferLayout {
+        geometry: Geometry {
+            w,
+            h,
+            pill: Area {
+                left: pad,
+                top: pad,
+                right: pad + pill_w,
+                bottom: pad + pill_h,
+            },
+            cap: Area {
+                left: cap_left,
+                top: cap_top,
+                right: cap_left + cap_w,
+                bottom: cap_top + cap_h,
+            },
+            cap_radius: px_at(6, dpi),
+            shadow_dy: px_at(2, dpi),
+            shadow_blur: px_at(7, dpi),
+        },
+        palette,
+        text_rc: rc(pad + pad_l, pad, pad + pad_l + text_w, pad + pill_h),
+        cap_rc: rc(cap_left, cap_top, cap_left + cap_w, cap_top + cap_h),
+    };
+
+    let work = area(wa);
+    let at = match anchor {
+        Anchor::WordStart(r) => {
+            offer_pill::offer_origin_on_line(r.left, r.top, r.bottom, (pill_w, pill_h), work)
+        }
+        // No word start known: the pill's right edge is at the cursor.
+        Anchor::Near(r) => offer_pill::offer_origin_on_line(
+            r.left - pill_w,
+            r.top,
+            r.bottom,
+            (pill_w, pill_h),
+            work,
+        ),
+        Anchor::Corner | Anchor::Caret => {
+            let m = px_at(MARGIN, dpi);
+            (wa.right - pill_w - m, wa.bottom - pill_h - m)
+        }
+    };
+    (layout, (at.0 - pad, at.1 - pad))
+}
+
+/// Paint an offer into the bitmap at `bits`: GDI draws the glyphs white on
+/// black, and [`offer_pill::compose`] turns that into the capsule's pixels.
+unsafe fn render_offer(hdc: HDC, layout: &OfferLayout, bits: *mut u8) {
+    let (w, h) = (layout.geometry.w, layout.geometry.h);
+    let dpi = DPI.load(Ordering::Relaxed);
+    let px = std::slice::from_raw_parts_mut(bits, (w * h * 4) as usize);
+    px.fill(0);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, COLORREF(0x00FF_FFFF));
+    let draw = |text: &str, size: i32, mut rc: RECT, flags| {
+        if text.is_empty() {
+            return;
+        }
+        let font = crate::ui::make_font_at(size, FONT_WEIGHT, dpi);
+        let old = SelectObject(hdc, HGDIOBJ(font.0));
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        DrawTextW(hdc, &mut units, &mut rc, flags);
+        units.zeroize();
+        SelectObject(hdc, old);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+    };
+    TEXT.with(|t| {
+        draw(
+            &t.borrow(),
+            OFFER_FONT,
+            layout.text_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        )
+    });
+    draw(
+        CAP_LABEL,
+        CAP_FONT,
+        layout.cap_rc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    let _ = GdiFlush();
+    let mask: Vec<u8> = px
+        .chunks_exact(4)
+        .map(|p| ((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3) as u8)
+        .collect();
+    px.copy_from_slice(&offer_pill::compose(layout.geometry, layout.palette, &mask));
 }
 
 /// Draw the whole pill, `w`×`h`, opaque, into `hdc`.
@@ -860,13 +1131,17 @@ unsafe fn build_surface(w: i32, h: i32, corner: i32) -> Option<Surface> {
         }
     };
     let old = SelectObject(dc, HGDIOBJ(bmp.0));
-    render(dc, w, h, bits as *mut u8);
-    round_corners(
-        std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize),
-        w,
-        h,
-        corner,
-    );
+    if let Some(layout) = OFFER.with(|o| o.get()) {
+        render_offer(dc, &layout, bits as *mut u8);
+    } else {
+        render(dc, w, h, bits as *mut u8);
+        round_corners(
+            std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize),
+            w,
+            h,
+            corner,
+        );
+    }
     Some(Surface { dc, bmp, old, w, h })
 }
 
@@ -1038,6 +1313,7 @@ unsafe fn hide(hwnd: HWND) {
     });
     // A suggestion preview is typed content: do not keep it past its display.
     TEXT.with(|t| t.borrow_mut().zeroize());
+    OFFER.with(|o| o.set(None));
     RICH.with(|r| {
         if let Some(rich) = r.borrow_mut().as_mut() {
             rich.wipe();
@@ -1109,6 +1385,13 @@ mod tests {
         assert_eq!(edge[0] as u32, 200 * edge[3] as u32 / 255, "premultiplied");
     }
     use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
+
+    #[test]
+    fn an_offer_drops_the_tab_words_its_key_cap_says() {
+        assert_eq!(offer_label("!=  →  ≠   ·   Tab"), "!=  →  ≠");
+        assert_eq!(offer_label("x² + 1"), "x² + 1");
+        assert_eq!(offer_label("Tab"), "");
+    }
 
     /// The pill can be painted after its text was wiped (`hide` clears it
     /// for privacy while a paint is still queued). Painting it then must not

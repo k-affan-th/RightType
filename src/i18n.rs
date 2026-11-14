@@ -288,6 +288,10 @@ texts! {
     InkStyleHighlight => "Highlighter", "ปากกาเน้น";
     InkStyleGrain => "Grain dissolve", "ละลายเม็ด";
     InkStyleChip => "Chip above the cursor", "แผ่นเหนือเคอร์เซอร์";
+    OptOfferStyle => "Offer style", "รูปแบบข้อเสนอ";
+    SubOfferStyle => "How a suggestion for Tab looks", "หน้าตาของคำแนะนำที่กด Tab รับ";
+    OfferStyleGlow => "Glow", "เรืองแสง";
+    OfferStyleGlass => "Glass", "กระจกใส";
     OptAudioClick => "Tactile psychoacoustic micro-click", "เสียงตอบสนองสัมผัส Micro-Click ความหน่วงต่ำ";
     NavHotkeys => "Hotkeys", "ปุ่มลัด";
     NavKeyboard => "Keyboard", "แป้นพิมพ์";

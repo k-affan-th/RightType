@@ -73,6 +73,7 @@ pub mod motion;
 pub mod momentum;
 pub mod naturalmath;
 pub mod notice;
+pub mod offer_pill;
 pub mod per_app;
 pub mod policy;
 pub mod predict;

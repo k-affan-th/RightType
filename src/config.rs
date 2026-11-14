@@ -99,6 +99,10 @@ pub struct Config {
     /// by name); empty is the default, a light running across the word.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub liquid_ink_style: String,
+    /// How an offer for Tab looks (`righttype::offer_pill::OfferStyle` by
+    /// name); empty is the default, Glow.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub offer_style: String,
     /// Wave 1: audio micro-click on corrections/switches. Opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_audio_click: bool,
@@ -275,6 +279,7 @@ impl Default for Config {
             auto_bracket: false,
             enable_liquid_ink: false,
             liquid_ink_style: String::new(),
+            offer_style: String::new(),
             enable_audio_click: false,
             sync_settings: false,
         }
@@ -345,6 +350,7 @@ pub fn apply(cfg: &Config) {
     righttype::liquid_ink::set_style(righttype::liquid_ink::InkStyle::parse(
         &cfg.liquid_ink_style,
     ));
+    crate::overlay::set_offer_style(crate::overlay::OfferStyle::parse(&cfg.offer_style));
     hook::set_deletes_thai_words(cfg.delete_thai_words);
     hook::set_guards_enter(cfg.guard_enter);
     hook::set_chat_apps(cfg.chat_apps.clone());
@@ -647,6 +653,10 @@ pub fn snapshot() -> Config {
         enable_liquid_ink: righttype::feedback::liquid_ink(),
         liquid_ink_style: match righttype::liquid_ink::style() {
             righttype::liquid_ink::InkStyle::Shine => String::new(),
+            other => other.name().to_string(),
+        },
+        offer_style: match crate::overlay::offer_style() {
+            crate::overlay::OfferStyle::Glow => String::new(),
             other => other.name().to_string(),
         },
         enable_audio_click: righttype::feedback::audio_click(),
