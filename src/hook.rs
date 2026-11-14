@@ -4348,28 +4348,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         // raw keys mixed into the Thai (`mujouj1⌫` → `muที่นี่`); letting the
         // Backspace through keeps the screen and the buffer in step, and the
         // next key (or the boundary) reads the word again.
-        if let Key::Char(_) = key {
-            let action = STATE.with(|state| {
-                let state = state.borrow();
-                let run = state.buf.current();
-                (!run.is_empty())
-                    .then(|| ENGINE.with(|engine| engine.borrow_mut().evaluate_token(run, false)))
-            });
-            if let Some(action) = action {
-                if let righttype::decoder::DecodeAction::ImmediateHardCorrection { replace_len, insert, target_layout_is_thai } = action {
-                    inject::apply(replace_len, &insert, None);
-                    STATE.with(|s| {
-                        s.borrow_mut().buf.replace(&insert);
-                    });
-                    let target_layout = if target_layout_is_thai {
-                        policy::InputLayout::ThaiKedmanee
-                    } else {
-                        policy::InputLayout::UsQwerty
-                    };
-                    activate_layout(target_layout);
-                }
-            }
-        }
         let may_reconcile = match key {
             Key::Char(_) => true,
             Key::Backspace => STATE.with(|s| s.borrow().owned.is_some()),
@@ -4590,16 +4568,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         active_layout
             .and_then(|layout| policy::detect_token(&word, layout, dict::english(), dict::thai()))
     };
-    if detection.is_none() && !converted {
-        let action = ENGINE.with(|e| e.borrow_mut().evaluate_token(&word, true));
-        if let righttype::decoder::DecodeAction::ConvertBoundary { after, .. } = action {
-            detection = Some(righttype::detect::Detection {
-                corrected: after,
-                confidence: righttype::detect::Confidence::High,
-                evidence: righttype::detect::Evidence::ExactDictionary,
-            });
-        }
-    }
+    // Only `policy` decides what a word becomes. (The 2.7.0 draft let a second
+    // engine convert words the policy had left alone, past its guards:
+    // `re-login` came out as Thai.)
     e2e_trace(format!(
         "word={word:?} layout={active_layout:?} converted={converted} det={:?} mode={:?}",
         detection.as_ref().map(|d| d.corrected.clone()),
@@ -5515,10 +5486,10 @@ unsafe fn request_hkl(hkl: HKL) -> bool {
     // No toast here: a layout switch happens on every ignition, which is
     // too frequent for a message. Just a small TH/EN tag at the caret,
     // where the eyes are (shown after this callback returns).
-    let target_is_thai = matches!(layout, policy::InputLayout::ThaiKedmanee);
-    ENGINE.with(|e| {
-        e.borrow_mut().quenching.begin_sync(target_is_thai);
-    });
+    // Keys typed while Windows is still switching the layout are NOT held
+    // back and typed again by RightType ("key quenching", 2.7.0 draft): in
+    // real apps that typed the first character twice (`nname@gmail.com`,
+    // `1100`; e2e/mini_repro.py). They go to the app as typed, as in 2.6.8.
     crate::caret::layout_switched(layout);
     true
 }

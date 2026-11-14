@@ -111,6 +111,12 @@ def write_sweep_config(tables="", keys=""):
     refused)."""
     fs.write_config(mode="auto", learn=False)
     path = fs.DATA / "config.toml"
+    # RT_SWEEP_INK=<style> runs the sweep with Liquid-Ink on in that style
+    # (shine, fade, wipe, underline, highlight, grain, chip): the effect must
+    # not change what is typed.
+    ink = os.environ.get("RT_SWEEP_INK", "")
+    if ink:
+        keys += f'enable_liquid_ink = true\nliquid_ink_style = "{ink}"\n'
     path.write_text(path.read_text(encoding="utf-8") + "fix_spelling = true\ncomplete_thai = true\n"
                     + keys + "\n"
                     + tables + SNIPPET_CONFIG, encoding="utf-8")

@@ -559,9 +559,23 @@ fn refilter(p: &Palette) {
         },
     );
     drop(typed);
+    // "Search symbols for …" is shown for every search, above the commands.
+    // When the search also finds a command, that command is the one Enter
+    // takes: typing `why` and Enter must answer why, not look for a symbol
+    // (it did in 2.6.8; e2e/ci_sweep.py "why? says…").
+    let first = if searching {
+        visible
+            .iter()
+            .position(|&i| {
+                !matches!(p.items[i].1, Command::BrowseSymbols | Command::LearnWord)
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
     *p.visible.borrow_mut() = visible;
     *p.numbers.borrow_mut() = numbers;
-    select(p, 0);
+    select(p, first);
 }
 
 fn symbol_query(filter: &str) -> &str {
