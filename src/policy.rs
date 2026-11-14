@@ -2168,6 +2168,33 @@ mod tests {
     }
 
     #[test]
+    fn shell_commands_and_dev_names_typed_on_english_are_not_read_as_thai() {
+        let en = crate::dict::english();
+        let th = crate::dict::thai();
+        let fix = |t: &str| detect_token(t, InputLayout::UsQwerty, en, th).map(|d| d.corrected);
+        // These were rewritten as Thai that is not a phrase: `mkdir` is the
+        // keys of ทาก + รพ, `dist` of กร + หะ, `docx` of กน + แป.
+        for word in [
+            "mkdir", "mkdirs", "tmp", "dist", "pkgs", "imgs", "docx", "avif", "lsmod",
+            "iostat", "socat", "iptables", "vimdiff",
+        ] {
+            assert_eq!(fix(word), None, "{word} must stay as typed");
+        }
+        // Their neighbours that were never converted stay put too.
+        for word in [
+            "chmod", "chown", "grep", "sudo", "npm", "src", "cfg", "img", "btn", "ctrl", "rmdir",
+        ] {
+            assert_eq!(fix(word), None, "{word} must stay as typed");
+        }
+        // The same keys on the Thai layout come back as the command.
+        let on_thai = |t: &str| detect_token(t, InputLayout::ThaiKedmanee, en, th);
+        assert_eq!(on_thai("ทากรพ").unwrap().corrected, "mkdir");
+        assert_eq!(on_thai("กรหะ").unwrap().corrected, "dist");
+        // Real wrong-layout Thai is still read as Thai.
+        assert_eq!(fix("l;ylfu").as_deref(), Some("สวัสดี"));
+    }
+
+    #[test]
     fn thai_words_typed_without_letters_come_back_but_numbers_stay() {
         let en = crate::dict::english();
         let th = crate::dict::thai();

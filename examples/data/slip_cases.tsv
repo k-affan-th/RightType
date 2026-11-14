@@ -1,0 +1,304 @@
+# RightType slip corpus. A slip is text typed on the wrong layout that
+# RightType leaves uncorrected (or corrects wrongly). Replayed by
+# `cargo run --release --example slip_audit`.
+#
+# Columns, tab-separated, one case per line:
+#   category  id  start-layout(en|th)  typed  expected
+#   category : short-thai-first, short-thai-mid, digits-thai-layout,
+#              joined-typo, english-guard, english-then-thai, user-reported
+#              (or a new one)
+#   id       : unique across the whole file
+#   start    : layout active when the first key is pressed
+#   typed    : the text the fingers aim at. Each character is typed with the
+#              physical key that produces it on its own language's layout
+#              (key_for); the layout is never switched by hand.
+#   expected : what should be on screen at the end; leave EMPTY when it is
+#              the same as typed. A final Space is typed after the text.
+# To add a case: append a line, pick a unique id, and use only characters
+# that have a physical key (ASCII graphic or Thai). english-guard cases must
+# never change: that category has to stay at 100%.
+# english-then-thai cases are a real English word followed by Thai (typed on the
+# wrong layout); the English word must stay English, so it is a 100% category
+# too. It guards a look-back at the word before a recognised Thai word.
+short-thai-first	stf-001	en	กด ปุ่มสีแดงเพื่อเริ่มใหม่	
+short-thai-first	stf-002	en	กา ถูกเฉพาะข้อที่ใช่	
+short-thai-first	stf-003	en	ก็ ได้ ถ้าคุณสะดวก	
+short-thai-first	stf-004	en	กำ มือไว้แน่น ๆ	
+short-thai-first	stf-005	en	ดี มากเลย ขอบคุณนะ	
+short-thai-first	stf-006	en	ที ละขั้นก็พอ	
+short-thai-first	stf-007	en	ทำ การบ้านเสร็จหรือยัง	
+short-thai-first	stf-008	en	ทา ยากันยุงก่อนนอน	
+short-thai-first	stf-009	en	นา ของตาอยู่ต่างจังหวัด	
+short-thai-first	stf-010	en	นะ พรุ่งนี้อย่าลืมโทรมา	
+short-thai-first	stf-011	en	ปี นี้ฝนตกหนักมาก	
+short-thai-first	stf-012	en	ยี้ อย่าทำแบบนั้นนะ	
+short-thai-first	stf-013	en	พอ แล้ว ไม่ไหวแล้ว	
+short-thai-first	stf-014	en	พา น้องไปโรงเรียนหน่อย	
+short-thai-first	stf-015	en	พัน บาทพอไหม	
+short-thai-first	stf-016	en	ฟัน ผุต้องไปหาหมอ	
+short-thai-first	stf-017	en	ยา หมดแล้วต้องซื้อเพิ่ม	
+short-thai-first	stf-018	en	ยัน ไว้ก่อนอย่าให้ล้ม	
+short-thai-first	stf-019	en	รอ แป๊บนะ เดี๋ยวตามไป	
+short-thai-first	stf-020	en	รอด มาได้อย่างหวุดหวิด	
+short-thai-first	stf-021	en	สด ใหม่ทุกเช้า	
+short-thai-first	stf-022	en	สี อะไรสวยกว่ากัน	
+short-thai-first	stf-023	en	หก ล้มเมื่อเช้านี้	
+short-thai-first	stf-024	en	หน นี้ขอลองใหม่ได้ไหม	
+short-thai-first	stf-025	en	หนา เกินไปหน่อย	
+short-thai-first	stf-026	en	หนี ไปให้ไกล ๆ	
+short-thai-first	stf-027	en	หา อะไรกินหน่อย	
+short-thai-first	stf-028	en	หอ ของฉันอยู่ใกล้มหาวิทยาลัย	
+short-thai-first	stf-029	en	หอย ทอดร้านนี้อร่อย	
+short-thai-first	stf-030	en	อก หักมาหลายรอบแล้ว	
+short-thai-first	stf-031	en	อะ เอาไปเลย	
+short-thai-first	stf-032	en	เท น้ำออกให้หมด	
+short-thai-first	stf-033	en	เนย ไม่พอสำหรับทำเค้ก	
+short-thai-first	stf-034	en	แก ไปไหนมา	
+short-thai-first	stf-035	en	แฟน ของฉันชอบกินส้มตำ	
+short-thai-first	stf-036	en	แยก ขยะก่อนทิ้งนะ	
+short-thai-first	stf-037	en	แรก พบกันที่เชียงใหม่	
+short-thai-first	stf-038	en	แสน ดีที่ได้เจอกัน	
+short-thai-first	stf-039	en	แอ ร์ในห้องเย็นมาก	
+short-thai-first	stf-040	en	โดย ปกติฉันตื่นหกโมง	
+short-thai-first	stf-041	en	ใจ เย็น ๆ ก่อนนะ	
+short-thai-first	stf-042	en	ไฟ ดับทั้งซอยเลย	
+short-thai-first	stf-043	en	ไห ปลาร้าอยู่หลังบ้าน	
+short-thai-first	stf-044	en	ทด เลขไว้ก่อนนะ	
+short-thai-first	stf-045	en	นก ตัวนั้นร้องเพราะมาก	
+short-thai-first	stf-046	en	ปก หนังสือเล่มนี้สวย	
+short-thai-first	stf-047	en	ผี ในบ้านหลังนั้นน่ากลัว	
+short-thai-first	stf-048	en	พก ร่มไปด้วยนะ	
+short-thai-first	stf-049	en	ยก ของหนักระวังหลัง	
+short-thai-first	stf-050	en	ยอ กันไปมาแต่ไม่จริงใจ	
+short-thai-first	stf-051	en	รก ห้องมากเลย	
+short-thai-first	stf-052	en	รด น้ำต้นไม้ทุกเช้า	
+short-thai-first	stf-053	en	รส ชาติเปรี้ยวนิด ๆ	
+short-thai-first	stf-054	en	สน ต้นนั้นสูงมาก	
+short-thai-first	stf-055	en	สิ มาเร็ว	
+short-thai-first	stf-056	en	หยด น้ำฝนลงบนหลังคา	
+short-thai-first	stf-057	en	หยก สีเขียวชิ้นนี้ราคาเท่าไร	
+short-thai-first	stf-058	en	หด ตัวหลังซักผ้า	
+short-thai-first	stf-059	en	อำ เล่นอยู่หรือเปล่า	
+short-thai-first	stf-060	en	คม มีดต้องลับทุกวัน	
+short-thai-first	stf-061	en	ทอ ผ้าเป็นอาชีพของยาย	
+short-thai-first	stf-062	en	ทน ร้อนไม่ไหวแล้ว	
+short-thai-first	stf-063	en	ถม ดินสร้างบ้านหลังใหม่	
+short-thai-first	stf-064	en	รา ขึ้นเต็มขนมปัง	
+short-thai-first	stf-065	en	ริน น้ำชาให้ด้วย	
+short-thai-first	stf-066	en	พระ ท่านสวดมนต์ทุกเช้า	
+short-thai-first	stf-067	en	ศรี สะเกษอยู่ทางอีสาน	
+short-thai-first	stf-068	en	แดน ไกลที่ฝันถึง	
+short-thai-first	stf-069	en	แพ ไม้ไผ่ลอยอยู่ริมน้ำ	
+short-thai-first	stf-070	en	ไท ในลาวพูดภาษาใกล้กับภาษาไทย	
+short-thai-mid	stm-001	th	ใช้ Excel ทำ รายงานส่งหัวหน้า	
+short-thai-mid	stm-002	th	เปิด Chrome แล้ว กด ปุ่ม Enter	
+short-thai-mid	stm-003	th	ส่ง email แล้ว รอ คำตอบก่อนนะ	
+short-thai-mid	stm-004	th	เปิด Word แล้ว หา ไฟล์เดิม	
+short-thai-mid	stm-005	th	อัปเดต Windows แล้ว ไฟ ดับพอดี	
+short-thai-mid	stm-006	th	ไฟล์ PDF นี้ ดี มาก	
+short-thai-mid	stm-007	th	ลอง app ใหม่ ที ละขั้นตอน	
+short-thai-mid	stm-008	th	เปิด Zoom แล้ว รอ เพื่อนเข้า	
+short-thai-mid	stm-009	th	ตั้ง timer ไว้ สิบ นาที	
+short-thai-mid	stm-010	th	กด Save แล้ว ปิด โปรแกรมได้เลย	
+short-thai-mid	stm-011	th	ติดตั้ง Python แล้ว ทำ ตามคู่มือ	
+short-thai-mid	stm-012	th	ใช้ Git แล้ว กด commit ทุกครั้ง	
+short-thai-mid	stm-013	th	ดู YouTube แล้ว หา สูตรอาหาร	
+short-thai-mid	stm-014	th	ขึ้น Grab แล้ว รอ คนขับ	
+short-thai-mid	stm-015	th	เปิด Line แล้ว พา เพื่อนเข้ากลุ่ม	
+short-thai-mid	stm-016	en	open file แล้ว กด save	
+short-thai-mid	stm-017	en	check report แล้ว ทำ ต่อ	
+short-thai-mid	stm-018	en	login แล้ว รอ สักครู่	
+short-thai-mid	stm-019	en	push code แล้ว พา เพื่อนไปดู	
+short-thai-mid	stm-020	en	my phone ไฟ หมดแล้ว	
+short-thai-mid	stm-021	en	update แล้ว ปี นี้ใช้ได้	
+short-thai-mid	stm-022	en	screen นี้ สี ผิดไปนิดหนึ่ง	
+short-thai-mid	stm-023	en	order ยา online แล้ว	
+short-thai-mid	stm-024	en	deploy แล้ว หก ทุ่มค่อยเช็ก	
+short-thai-mid	stm-025	en	call me แล้ว พอ ได้ไหม	
+short-thai-mid	stm-026	en	download แล้ว ดี มากเลย	
+short-thai-mid	stm-027	en	reboot แล้ว รอ แป๊บหนึ่ง	
+short-thai-mid	stm-028	en	scan QR แล้ว กด ยืนยัน	
+short-thai-mid	stm-029	en	print แล้ว หา ที่เย็บกระดาษ	
+short-thai-mid	stm-030	en	share link แล้ว ทำ ต่อได้เลย	
+short-thai-mid	stm-031	en	reset แล้ว ยก ไปไว้ที่เดิม	
+short-thai-mid	stm-032	en	save draft แล้ว สด ใหม่ทุกวัน	
+digits-thai-layout	dig-001	th	ฉันอายุ 25 ปีแล้ว	
+digits-thai-layout	dig-002	th	ราคา 1,500 บาท	
+digits-thai-layout	dig-003	th	วันที่ 14 พฤศจิกายน 2569	
+digits-thai-layout	dig-004	th	เวลา 08:30 น. ถึงที่หมาย	
+digits-thai-layout	dig-005	th	ใช้เวลา 3-4 วัน	
+digits-thai-layout	dig-006	th	น้ำหนัก 62.5 กิโลกรัม	
+digits-thai-layout	dig-007	th	ลูกอายุ 3 ขวบแล้ว	
+digits-thai-layout	dig-008	th	ซื้อไข่ 12 ฟองมาทำขนม	
+digits-thai-layout	dig-009	th	โทรมาที่ 081-234-5678	
+digits-thai-layout	dig-010	th	ห้อง 302 ชั้น 3	
+digits-thai-layout	dig-011	th	ลดราคา 20% ทั้งร้าน	
+digits-thai-layout	dig-012	th	เปิด 9:00-18:00 น.	
+digits-thai-layout	dig-013	th	สอบได้ 85 คะแนน	
+digits-thai-layout	dig-014	th	วิ่งไป 5 กิโลเมตร	
+digits-thai-layout	dig-015	th	ราคา 49.50 บาท	
+digits-thai-layout	dig-016	th	รอประมาณ 10-15 นาที	
+digits-thai-layout	dig-017	th	ปี 2570 จะเป็นอย่างไร	
+digits-thai-layout	dig-018	th	พี่ชายอายุ 30 ปี	
+digits-thai-layout	dig-019	th	ต้องจ่าย 2,350 บาท	
+digits-thai-layout	dig-020	th	วันที่ 1 มกราคมเป็นวันหยุด	
+digits-thai-layout	dig-021	th	บ้านมีสมาชิก 7 คน	
+digits-thai-layout	dig-022	th	รถคันนี้ 500,000 บาท	
+digits-thai-layout	dig-023	th	อุณหภูมิ 36.8 องศา	
+digits-thai-layout	dig-024	th	ไปเที่ยว 4-5 วัน	
+digits-thai-layout	dig-025	th	เลขที่ 99/12 ถนนสุขุมวิท	
+digits-thai-layout	dig-026	th	ขอ 2 ที่นั่งนะ	
+digits-thai-layout	dig-027	th	นัด 14.30 น. นะ	
+digits-thai-layout	dig-028	th	ได้เกรด 3.75 เทอมนี้	
+digits-thai-layout	dig-029	th	ยาวประมาณ 1.5 เมตร	
+digits-thai-layout	dig-030	th	ซื้อ 3 แถม 1	
+digits-thai-layout	dig-031	th	อีก 20 นาทีถึงแล้ว	
+digits-thai-layout	dig-032	th	ชั้น 12 ห้อง 8	
+digits-thai-layout	dig-033	th	ใช้ยาตามที่หมอสั่ง (วันละสองครั้ง)	
+joined-typo	jty-001	en	ส่งไฟล์reporrให้หน่อย	
+joined-typo	jty-002	en	เปิดfilwแล้วดูข้อมูล	
+joined-typo	jty-003	en	ใช้Pythpnเขียนโปรแกรม	
+joined-typo	jty-004	en	กินKFCแล้วดูmovue	
+joined-typo	jty-005	en	เช็คemaulทุกเช้า	
+joined-typo	jty-006	en	ลองtesyดูก่อนนะ	
+joined-typo	jty-007	en	โหลดappใหม่แล้วlogimอีกที	
+joined-typo	jty-008	en	ปรับsettongsให้เหมาะ	
+joined-typo	jty-009	en	ตั้งpasswprdใหม่	
+joined-typo	jty-010	en	ส่งmessagwไปหาแม่	
+joined-typo	jty-011	en	เพิ่มลิงก์ในwebsitrแล้ว	
+joined-typo	jty-012	en	อัปโหลดphitoใหม่	
+joined-typo	jty-013	en	สร้างaccoumtใหม่	
+joined-typo	jty-014	en	ดาวน์โหลดdocumebtแล้ว	
+joined-typo	jty-015	en	ซื้อของในshopwแล้วรอส่ง	
+joined-typo	jty-016	en	เปิกwifiแล้วลองใหม่	
+joined-typo	jty-017	en	กดsaveแล้วปิกโปรแกรม	
+joined-typo	jty-018	en	ใช้Pythonเขียนโปนแกรม	
+joined-typo	jty-019	en	ส่งreportให้ร้องชายแล้ว	
+joined-typo	jty-020	en	ลบfoldwrนี้ทิ้งแล้วสร้างใหม่	
+joined-typo	jty-021	en	อ่านbooiเล่มนี้จบแล้ว	
+joined-typo	jty-022	en	ดูclipสนุกมากและsgareให้เพื่อน	
+english-guard	gen-001	en	df -h	
+english-guard	gen-002	en	do it	
+english-guard	gen-003	en	in or out	
+english-guard	gen-004	en	ls -la	
+english-guard	gen-005	en	cd src	
+english-guard	gen-006	en	du -sh .	
+english-guard	gen-007	en	dd if=a of=b	
+english-guard	gen-008	en	did it	
+english-guard	gen-009	en	die hard	
+english-guard	gen-010	en	me too	
+english-guard	gen-011	en	ok so	
+english-guard	gen-012	en	so do I	
+english-guard	gen-013	en	she did it	
+english-guard	gen-014	en	you did it	
+english-guard	gen-015	en	it is ok	
+english-guard	gen-016	en	do not do it	
+english-guard	gen-017	en	to do list	
+english-guard	gen-018	en	do or die	
+english-guard	gen-019	en	we did it	
+english-guard	gen-020	en	mkdir tmp	
+english-guard	gen-021	en	git add .	
+english-guard	gen-022	en	git commit -m fix	
+english-guard	gen-023	en	grep -i word file	
+english-guard	gen-024	en	kill -9 42	
+english-guard	gen-025	en	cat a.txt	
+english-guard	gen-026	en	rm -rf tmp	
+english-guard	gen-027	en	cp a b	
+english-guard	gen-028	en	mv a b	
+english-guard	gen-029	en	wc -l file	
+english-guard	gen-030	en	tar -xf a.tar	
+english-guard	gen-031	en	ping -c 4 host	
+english-guard	gen-032	en	sudo apt update	
+english-guard	gen-033	en	chmod +x run.sh	
+english-guard	gen-034	en	the dog did it	
+english-guard	gen-035	en	he did it too	
+english-guard	gen-036	en	so what is it	
+english-guard	gen-037	en	oh so it is ok	
+english-guard	gen-038	en	hi there my friend	
+english-guard	gen-039	en	open it now	
+english-guard	gth-001	th	ชาวบ้านจุดตะเกียงข้างบ้าน	
+english-guard	gth-002	th	ถุงขนมตกจากตู้เย็น	
+english-guard	gth-003	th	คุณตาถือถุงข้าวสารไปตลาด	
+english-guard	gth-004	th	ภูเขาสูงชันตอนเช้า	
+english-guard	gth-005	th	ตึกสูงจุดชมวิวขึ้นลิฟต์	
+english-guard	gth-006	th	จุดนัดพบอยู่ที่ตลาดถนนคนเดิน	
+english-guard	gth-007	th	ขุนช้างขุนแผนเป็นวรรณคดี	
+english-guard	gth-008	th	ตุ๊กตาตัวนี้ขายถูกมาก	
+english-guard	gth-009	th	ภาพถ่ายใบนี้ถูกใจมาก	
+english-guard	gth-010	th	ข้าวผัดถุงละสิบบาท	
+english-guard	gth-011	th	ชุดนี้ถูกกว่าชุดนั้น	
+english-guard	gth-012	th	ครูถือถุงหนังสือเข้าห้อง	
+english-guard	gth-013	th	ถ้าคุณตื่นเช้าจะเห็นพระอาทิตย์ขึ้น	
+english-guard	gth-015	th	แม่ค้าขายผลไม้ตลอดวัน	
+english-guard	gth-016	th	เขาชอบภาพถ่ายตึกเก่า ๆ	
+# Reported by the user on 2026-11-14: typed on the English layout, came out as: spceebard]y[me.kkocx]d q มาก
+user-reported	user-001	en	spceebarกลับทำงาานแปลก ๆ มาก	
+english-then-thai	ett-001	en	ok ครับ ไปกัน	
+english-then-thai	ett-002	en	ok ตามนั้นเลยครับ	
+english-then-thai	ett-003	en	ok ขอบคุณมากนะครับ	
+english-then-thai	ett-004	en	ok เดี๋ยวส่งไฟล์ให้	
+english-then-thai	ett-005	en	ok เจอกันพรุ่งนี้	
+english-then-thai	ett-006	en	ok รับทราบแล้วค่ะ	
+english-then-thai	ett-007	en	ok ไม่มีปัญหาเลย	
+english-then-thai	ett-008	en	ok พรุ่งนี้เช้าส่งงานนะ	
+english-then-thai	ett-009	en	so ตอนนี้ต้องทำอะไรต่อ	
+english-then-thai	ett-010	en	so เรื่องนี้ใครรับผิดชอบ	
+english-then-thai	ett-011	en	so ยังไงก็ได้ครับ	
+english-then-thai	ett-012	en	re ประชุมพรุ่งนี้เวลาเก้าโมง	
+english-then-thai	ett-013	en	re ใบเสนอราคาล่าสุด	
+english-then-thai	ett-014	en	vs ทีมอื่นเราได้เปรียบมาก	
+english-then-thai	ett-015	en	vs คู่แข่งรายใหญ่	
+english-then-thai	ett-016	en	id ของลูกค้าคนนี้คืออะไร	
+english-then-thai	ett-017	en	id ผู้ใช้งานซ้ำกับของเดิม	
+english-then-thai	ett-018	en	it ทั้งหมดต้องย้ายระบบภายในเดือนนี้	
+english-then-thai	ett-019	en	it ของบริษัทช่วยดูให้หน่อย	
+english-then-thai	ett-020	en	vp ฝ่ายขายเข้าประชุมด้วย	
+english-then-thai	ett-021	en	cfo ขออนุมัติงบประมาณเพิ่มเติม	
+english-then-thai	ett-022	en	mid ปีนี้ลูกค้าเยอะมาก	
+english-then-thai	ett-023	en	wifi ที่ออฟฟิศช้าลงตั้งแต่เช้า	
+english-then-thai	ett-024	en	wifi บ้านหลุดบ่อยมากเลย	
+english-then-thai	ett-025	en	work ที่บริษัทเก่าเหนื่อยกว่านี้เยอะ	
+english-then-thai	ett-026	en	live สดคืนนี้ตอนสองทุ่ม	
+english-then-thai	ett-027	en	live ขายของทุกวันเสาร์	
+english-then-thai	ett-028	en	list รายการสินค้าที่ต้องสั่งเพิ่ม	
+english-then-thai	ett-029	en	file งานล่าสุดอยู่ในโฟลเดอร์กลาง	
+english-then-thai	ett-030	en	file ที่แนบมาเปิดไม่ได้ครับ	
+english-then-thai	ett-031	en	demo ให้ลูกค้าดูวันพฤหัสบดี	
+english-then-thai	ett-032	en	demo ระบบใหม่ตอนบ่ายสอง	
+english-then-thai	ett-033	en	close งานเดือนนี้ให้เสร็จก่อนวันศุกร์	
+english-then-thai	ett-034	en	lead ทีมใหม่ต้องใจเย็นๆ	
+english-then-thai	ett-035	en	love สินค้าตัวนี้มากเลยค่ะ	
+english-then-thai	ett-036	en	read แล้วนะครับ เดี๋ยวตอบกลับ	
+english-then-thai	ett-037	en	wait ก่อนนะ เดี๋ยวขอเช็คข้อมูล	
+english-then-thai	ett-038	en	stop รถไฟฟ้าที่ใกล้ที่สุดอยู่ไหน	
+english-then-thai	ett-039	en	sell สินค้าออนไลน์ได้ดีกว่าหน้าร้าน	
+english-then-thai	ett-040	en	sure ครับ เดี๋ยวจัดการให้ทันที	
+english-then-thai	ett-041	en	glad ที่ได้ร่วมงานกับทุกคนนะครับ	
+english-then-thai	ett-042	en	mood วันนี้ดีมากเลยนะ	
+english-then-thai	ett-043	en	wow สวยมากเลยครับ	
+english-then-thai	ett-044	en	oh ใช่เลย ลืมไปสนิท	
+english-then-thai	ett-045	en	go เลยครับ ผมพร้อมแล้ว	
+english-then-thai	ett-046	en	ai ช่วยเขียนรายงานได้เร็วมาก	
+english-then-thai	ett-047	en	ip ของเครื่องนี้เปลี่ยนไปแล้ว	
+english-then-thai	ett-048	en	mc ประจำงานคืนนี้เก่งมาก	
+english-then-thai	ett-049	en	org ใหม่ของบริษัทเริ่มใช้เดือนหน้า	
+english-then-thai	ett-050	en	โอเค ok ตามนั้นเลยครับ	
+english-then-thai	ett-051	en	โอเค ok ขอบคุณมากครับ	
+english-then-thai	ett-052	en	วันนี้ work from home ครับ	
+english-then-thai	ett-053	en	ขอ check in ก่อนนะครับ	
+english-then-thai	ett-054	en	เดี๋ยว live ให้ดูตอนเย็น	
+english-then-thai	ett-055	en	ช่วย list รายการให้หน่อยครับ	
+english-then-thai	ett-056	en	ผม ok ตามนั้นเลยครับ	
+english-then-thai	ett-057	en	พรุ่งนี้ demo ลูกค้าตอนบ่าย	
+english-then-thai	ett-058	en	ขอบคุณครับ ok เจอกันพรุ่งนี้	
+english-then-thai	ett-059	en	เดี๋ยวส่ง file ให้ตอนเย็นนะ	
+english-then-thai	ett-060	en	ทีม it ช่วยแก้ให้แล้วครับ	
+english-then-thai	ett-061	en	ตกลง ok รับทราบครับ	
+english-then-thai	ett-062	en	ok sure ครับ เจอกันพรุ่งนี้	
+english-then-thai	ett-063	en	ok so ตอนนี้ต้องทำอะไรต่อ	
+english-then-thai	ett-064	en	sure ok ครับ ไปกันเลย	
+english-then-thai	ett-065	en	hi all ขอบคุณที่มาร่วมประชุมครับ	
+english-then-thai	ett-066	en	good morning ครับ วันนี้ว่างไหม	
+english-then-thai	ett-067	en	see you พรุ่งนี้เช้านะครับ	
+english-then-thai	ett-068	en	thank you ครับ ได้รับของแล้ว	
+english-then-thai	ett-069	en	to do ที่ต้องทำวันนี้มีสามข้อ	

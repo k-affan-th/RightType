@@ -379,3 +379,22 @@ livestream
 unfollow
 autofill
 autosave
+
+# Shell commands, build folders and file formats the English list lacks. Each
+# has no vowel to speak of, so its Thai reading is two or three short Thai
+# words that happen to be in the Thai list (`mkdir` read as ทาก + รพ, `dist`
+# as กร + หะ), and a typed shell command or path came out as Thai that is not
+# even a phrase. Only words that were really being converted are listed.
+mkdir
+mkdirs
+tmp
+dist
+pkgs
+imgs
+docx
+avif
+lsmod
+iostat
+socat
+iptables
+vimdiff
