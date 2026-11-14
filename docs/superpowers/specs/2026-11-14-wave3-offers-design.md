@@ -1,6 +1,8 @@
 # 2.7.0 Wave 3: offers that survive fast typing
 
-Date: 2026-11-14. Status: waiting for approval. Replaces section 7 of
+Date: 2026-11-14. Status: approved by the user on 2026-11-15 (they answered
+"OK ทั้งหมดนั่นแหละ" to a plan that named Wave 3 and the offer system; I read
+that as approval of this design, with 6.5 added the same day). Replaces section 7 of
 `2026-11-11-righttype-nextgen-wow-innovations-design.md`.
 
 ## 1. Intent
@@ -251,6 +253,21 @@ cost of doing this without a second hotkey; see section 9.
 
 **One offer at a time.** When several could show, the order is: snippet,
 symbol offer, wrong-layout suggestion, remembered line, long word.
+
+### 6.5 Offers for what no automatic rule may decide (added 2026-11-15)
+
+Wave 2.7.0's slip work (`examples/data/slip_cases.tsv`, `examples/slip_audit.rs`)
+found cases that are ambiguous by key: the same keys are a real English word
+and a real Thai word (`ok` and นา, `sd` and หก, a lone `3` key and `-`). No
+rule may choose; the answer is an **alternative-reading offer**: the text stays
+as typed and the pill shows the other reading (`นา → ok  Tab`, `sd → หก  Tab`).
+It is a held offer (6.2), taken by Tab or the Accept hotkey. The slip corpus
+category `needs-offer` (43 cases) is the acceptance test: a case passes when
+the engine leaves the typed text on screen **and** holds an offer whose
+acceptance produces the expected text. Offers are created by the look-back
+rule, the after-number rule and the digit rule when they stop short for
+ambiguity (keep-list word, frequent English word, a lone digit key), never
+instead of a rule that is sure.
 
 ## 7. Quality gates
 
