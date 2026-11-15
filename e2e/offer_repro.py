@@ -75,6 +75,10 @@ def cases(t):
         lenient(t, f"offer: 3 keys typed while it is taken ({n} more)", f"{WORD} {more}",
                 [f"{FIXED} {more}{tail}" for tail in ("abc", "abแ", "aิแ", "ฟิแ")],
                 [lambda: (accept(), fs.type_keys("abc"))])
+    # A chord typed while it is taken: held in its place (Ctrl down, A, Ctrl up),
+    # the take stops, and the chord then acts on the whole field: x replaces all.
+    lenient(t, "offer: Ctrl+A typed while it is taken", f"{WORD} " + "x" * 10, ["x", "ป"],
+            [lambda: (accept(), fs.tap(ord("A"), fs.CTRL), fs.type_keys("x"))])
     # More than one held: the newest first, then the one before it.
     fs.run(t, "offer: the newest is taken first", f"{WORD} {WORD} ", f"{WORD} {FIXED}",
            then=[accept])

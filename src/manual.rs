@@ -484,6 +484,9 @@ unsafe fn take_offer(
                 rest,
             ) {
                 let text = zeroize::Zeroizing::new(text);
+                if crate::hook::take_abandoned() {
+                    return None;
+                }
                 let on_screen = zeroize::Zeroizing::new(format!("{}{}", *original, **rest));
                 match crate::inject::apply_live(&on_screen, &text, hwnd, focus_generation) {
                     crate::inject::LiveEdit::Applied => return Some(true),
@@ -516,7 +519,7 @@ unsafe fn take_offer(
         if !selected || !same_context(hwnd, focus_generation) || crate::hook::take_abandoned() {
             return None;
         }
-        if !crate::inject::apply(0, &corrected, None) {
+        if crate::hook::take_abandoned() || !crate::inject::apply(0, &corrected, None) {
             return None;
         }
         // The caret is after the new word now; the text typed after it is
@@ -562,10 +565,12 @@ unsafe fn take_offer(
     drop(guard);
 }
 
-/// Type keys the hook held during a take, in order: characters as Unicode
-/// (whatever the keyboard was), other keys as the key.
-pub unsafe fn type_held(keys: &[crate::hook::HeldKey]) {
-    use crate::hook::HeldKey;
+/// Type again the keys the hook held during a take, in order: a character as
+/// that character (Unicode, whatever keyboard is on now), a key event as the
+/// key event, tagged so the hook handles it as the typist's own.
+pub unsafe fn type_held(keys: &[righttype::offers::HeldKey]) {
+    use righttype::offers::HeldKey;
+    use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
     let mut i = 0;
     while i < keys.len() {
         match &keys[i] {
@@ -601,8 +606,20 @@ pub unsafe fn type_held(keys: &[crate::hook::HeldKey]) {
                 INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
                 text.zeroize();
             }
-            HeldKey::Vk(vk) => {
-                crate::inject::replay_key(*vk);
+            HeldKey::Raw {
+                vk,
+                scan,
+                extended,
+                up,
+                ..
+            } => {
+                let mut input = key(*vk, *up);
+                input.Anonymous.ki.wScan = *scan;
+                input.Anonymous.ki.dwExtraInfo = crate::hook::HOLD_REPLAY_TAG;
+                if *extended {
+                    input.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+                }
+                SendInput(&[input], size_of::<INPUT>() as i32);
                 i += 1;
             }
         }

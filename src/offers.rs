@@ -221,6 +221,105 @@ pub fn apply_plan(took: &WorkerTook, now: (isize, u64)) -> ApplyPlan {
     }
 }
 
+/// How long keys are held while an offer is being taken.
+pub const HOLD_LONGEST: Duration = Duration::from_millis(1600);
+
+/// How many keys are held.
+pub const HOLD_KEYS: usize = 64;
+
+/// A key the typist pressed while an offer was being taken, kept to be typed
+/// after the edit, in the order it came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeldKey {
+    /// A character, as the keyboard it was typed on made it (typed again as
+    /// that character, whatever keyboard is on then).
+    Char(char),
+    /// A key event as it came: a key going down or up. `chord` is a
+    /// non-modifier key pressed with Ctrl, Alt or Win down.
+    Raw {
+        vk: u16,
+        scan: u16,
+        extended: bool,
+        up: bool,
+        chord: bool,
+    },
+}
+
+/// What to do with the key just offered to a [`KeyHold`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldVerdict {
+    /// Kept: the hook swallows it.
+    Held,
+    /// Not kept, and the hold is over: the keys held so far are typed, in
+    /// order, and then this key goes on to the app.
+    Release,
+}
+
+/// The keys held while an offer is being taken (pure: no clock of its own, no
+/// OS). The hook owns one at a time and never waits on it.
+#[derive(Debug)]
+pub struct KeyHold {
+    begun: Instant,
+    held: Vec<HeldKey>,
+    abandoned: bool,
+}
+
+impl KeyHold {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            begun: now,
+            held: Vec::new(),
+            abandoned: false,
+        }
+    }
+
+    /// The hold has lasted [`HOLD_LONGEST`].
+    pub fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.begun) >= HOLD_LONGEST
+    }
+
+    /// Offer a key. Past [`HOLD_LONGEST`], or with [`HOLD_KEYS`] held, the
+    /// hold is given up (the take is abandoned) and the key is not kept. A
+    /// chord is kept, in its place, and also abandons the take: the worker
+    /// stops at its next checkpoint.
+    pub fn push(&mut self, key: HeldKey, now: Instant) -> HoldVerdict {
+        if self.expired(now) || self.held.len() >= HOLD_KEYS {
+            self.abandoned = true;
+            return HoldVerdict::Release;
+        }
+        if matches!(key, HeldKey::Raw { chord: true, .. }) {
+            self.abandoned = true;
+        }
+        self.held.push(key);
+        HoldVerdict::Held
+    }
+
+    /// The last held event of `vk` is a key-down (its release must follow it).
+    pub fn has_down(&self, vk: u16) -> bool {
+        self.held
+            .iter()
+            .rev()
+            .find_map(|k| match k {
+                HeldKey::Raw { vk: v, up, .. } if *v == vk => Some(!*up),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.abandoned
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// The held keys, in the order they came; none are left.
+    pub fn drain(&mut self) -> Vec<HeldKey> {
+        std::mem::take(&mut self.held)
+    }
+}
+
 /// The kinds of offer that can ask for the one pill, most important first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OfferKind {
@@ -261,11 +360,129 @@ mod tests {
         assert_eq!(apply_plan(&t, (11, 3)), ApplyPlan { count: true, here: false });
     }
 
+    /// What the hook does with a finished take, as a list of effects.
+    fn effects(took: &WorkerTook, now: (isize, u64)) -> Vec<String> {
+        let plan = apply_plan(took, now);
+        let mut out = Vec::new();
+        if plan.count {
+            out.push(format!("count {}", *took.original));
+        }
+        if plan.here {
+            out.push(format!("here {}", *took.original));
+        }
+        out
+    }
+
     #[test]
-    fn finished_takes_are_applied_in_the_order_they_finished() {
-        let mut queue: Vec<WorkerTook> = vec![took(1, 1, "first"), took(1, 1, "second")];
-        let order: Vec<String> = queue.drain(..).map(|t| t.original.to_string()).collect();
-        assert_eq!(order, ["first", "second"]);
+    fn two_finished_takes_apply_in_order_and_each_in_its_own_field() {
+        let first = took(1, 1, "first");
+        let second = took(2, 7, "second");
+        let now = (2, 7);
+        let all: Vec<String> = [&first, &second]
+            .iter()
+            .flat_map(|t| effects(t, now))
+            .collect();
+        // Both are counted, in order; only the second was made where we are.
+        assert_eq!(all, ["count first", "count second", "here second"]);
+    }
+
+    fn ch(c: char) -> HeldKey {
+        HeldKey::Char(c)
+    }
+
+    fn raw(vk: u16, up: bool, chord: bool) -> HeldKey {
+        HeldKey::Raw {
+            vk,
+            scan: 0,
+            extended: false,
+            up,
+            chord,
+        }
+    }
+
+    #[test]
+    fn a_hold_keeps_keys_in_order_and_drains_them() {
+        let t0 = Instant::now();
+        let mut hold = KeyHold::new(t0);
+        assert!(hold.is_empty());
+        for c in ['a', 'b', 'c'] {
+            assert_eq!(hold.push(ch(c), t0), HoldVerdict::Held);
+        }
+        assert_eq!(hold.drain(), vec![ch('a'), ch('b'), ch('c')]);
+        assert!(hold.is_empty() && !hold.is_abandoned());
+    }
+
+    #[test]
+    fn the_65th_key_releases_and_the_first_64_come_out_in_order() {
+        let t0 = Instant::now();
+        let mut hold = KeyHold::new(t0);
+        for i in 0..HOLD_KEYS {
+            let c = char::from_u32('A' as u32 + i as u32).unwrap();
+            assert_eq!(hold.push(ch(c), t0), HoldVerdict::Held, "key {i}");
+        }
+        assert_eq!(hold.push(ch('z'), t0), HoldVerdict::Release);
+        assert!(hold.is_abandoned());
+        let out = hold.drain();
+        assert_eq!(out.len(), HOLD_KEYS);
+        assert_eq!(out[0], ch('A'));
+        assert_eq!(out[HOLD_KEYS - 1], ch(char::from_u32('A' as u32 + 63).unwrap()));
+    }
+
+    #[test]
+    fn expired_is_exactly_1_6_seconds() {
+        let t0 = Instant::now();
+        let hold = KeyHold::new(t0);
+        assert!(!hold.expired(t0 + Duration::from_millis(1599)));
+        assert!(hold.expired(t0 + Duration::from_millis(1600)));
+        assert!(hold.expired(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_chord_abandons_the_take_and_is_queued_after_the_keys_before_it() {
+        let t0 = Instant::now();
+        let mut hold = KeyHold::new(t0);
+        assert_eq!(hold.push(ch('x'), t0), HoldVerdict::Held);
+        assert_eq!(hold.push(raw(0x11, false, false), t0), HoldVerdict::Held); // Ctrl down
+        assert!(!hold.is_abandoned(), "Ctrl alone is not a chord");
+        assert_eq!(hold.push(raw(0x41, false, true), t0), HoldVerdict::Held); // Ctrl+A
+        assert!(hold.is_abandoned());
+        assert_eq!(hold.push(ch('y'), t0), HoldVerdict::Held);
+        assert_eq!(
+            hold.drain(),
+            vec![ch('x'), raw(0x11, false, false), raw(0x41, false, true), ch('y')]
+        );
+    }
+
+    #[test]
+    fn key_ups_ride_in_order_when_their_down_is_held() {
+        let t0 = Instant::now();
+        let mut hold = KeyHold::new(t0);
+        assert!(!hold.has_down(0x10));
+        hold.push(raw(0x10, false, false), t0); // Shift down
+        assert!(hold.has_down(0x10));
+        assert!(!hold.has_down(0x41));
+        hold.push(ch('A'), t0);
+        hold.push(raw(0x10, true, false), t0); // Shift up
+        assert!(!hold.has_down(0x10), "released");
+        assert_eq!(
+            hold.drain(),
+            vec![raw(0x10, false, false), ch('A'), raw(0x10, true, false)]
+        );
+    }
+
+    #[test]
+    fn a_hung_worker_cannot_hold_keys_past_1_6_seconds() {
+        // Nobody drains: the worker never answers.
+        let t0 = Instant::now();
+        let mut hold = KeyHold::new(t0);
+        hold.push(ch('a'), t0 + Duration::from_millis(100));
+        hold.push(ch('b'), t0 + Duration::from_millis(900));
+        let later = t0 + Duration::from_millis(1700);
+        assert!(hold.expired(later), "the hook asks this first on every key");
+        assert_eq!(hold.push(ch('c'), later), HoldVerdict::Release);
+        assert!(hold.is_abandoned());
+        // The held keys come out first, in order, then 'c' goes on.
+        assert_eq!(hold.drain(), vec![ch('a'), ch('b')]);
     }
 
     #[test]

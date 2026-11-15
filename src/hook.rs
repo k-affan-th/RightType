@@ -56,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, GA_ROOT, GUITHREADINFO, HC_ACTION, HHOOK,
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL,
     WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_KEYUP,
 };
 
 use crate::{inject, manual, safety};
@@ -2788,6 +2788,7 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
         // wanted (see `injected_wanted`).
         let injected_ignored = externally_injected
             && kb.dwExtraInfo != INJECT_TAG
+            && kb.dwExtraInfo != HOLD_REPLAY_TAG
             && !replayed
             && !debug_e2e_accepts_injected()
             && !injected_wanted(kb);
@@ -2802,30 +2803,16 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
             || injected_ignored
             || unrecognized_replay
             || (!replayed && INJECTING.load(Ordering::Relaxed));
-        // A key the typist presses while a take is typing (our batch is being
-        // sent): it would land inside the edit. Held, and typed after it.
-        if ours
-            && wparam.0 as u32 == WM_KEYDOWN
-            && kb.dwExtraInfo != INJECT_TAG
+        // A key the typist presses while an offer is being taken would land
+        // in the middle of the edit: it is held and typed after it (see
+        // `hold_intercept`). The hold asks the clock first, on every key.
+        if kb.dwExtraInfo != INJECT_TAG
+            && kb.dwExtraInfo != HOLD_REPLAY_TAG
             && !injected_ignored
             && !replayed
-            && INJECTING.load(Ordering::Relaxed)
-            && !is_modifier(kb.vkCode as u16)
-            && hold_on()
+            && hold_intercept(kb, wparam.0 as u32)
         {
-            let vk = kb.vkCode as u16;
-            let chord = is_down(VK_CONTROL) || is_down(VK_MENU);
-            let held = match classify(vk, kb.scanCode as u16, effective_layout()) {
-                _ if chord => None,
-                Some(Key::Char(c)) => Some(HeldKey::Char(c)),
-                Some(Key::Boundary) if vk == VK_SPACE.0 => Some(HeldKey::Char(' ')),
-                _ => Some(HeldKey::Vk(vk)),
-            };
-            let kept = hold_key(held);
-            e2e_trace(format!("key vk={vk:#x} typed during a take: held={kept}"));
-            if kept {
-                return LRESULT(1);
-            }
+            return LRESULT(1);
         }
         if ours {
             let msg = wparam.0 as u32;
@@ -4273,9 +4260,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
 
     let Some(key) = classify(vk, kb.scanCode as u16, layout) else {
         e2e_trace(format!("key vk={vk:#x} not classified"));
-        if down && !is_modifier(vk) && hold_on() && hold_key(Some(HeldKey::Vk(vk))) {
-            return true;
-        }
         // Something we cannot follow (a dead key, a function key): the text
         // before the caret may not be what we recorded. A modifier pressed on
         // its own types nothing — and Shift is how Shift+Backspace starts, so
@@ -4291,19 +4275,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
         return false;
     };
-    if down && hold_on() {
-        // A take is editing the field: this key is typed after it.
-        let chord = is_down(VK_CONTROL) || is_down(VK_MENU);
-        let held = match key {
-            _ if chord => None,
-            Key::Char(c) => Some(HeldKey::Char(c)),
-            Key::Boundary if vk == VK_SPACE.0 => Some(HeldKey::Char(' ')),
-            _ => Some(HeldKey::Vk(vk)),
-        };
-        if hold_key(held) {
-            return true;
-        }
-    }
     ghost_track(key, vk);
     offers_track(key);
 
@@ -6009,6 +5980,21 @@ pub fn offer_taken_by_worker(took: WorkerTook) {
 /// caret (the worker changed it), move the older offers' places by what the
 /// edit changed, and switch to the language of the word.
 fn offer_taken_by_worker_apply() {
+    // Keys were typed again after a take: nothing followed per word is in
+    // step any more. Forgotten, and no Undo for that take.
+    let replayed = HELD_REPLAYED.swap(false, Ordering::SeqCst);
+    if replayed {
+        ghost_tail_forget();
+        STATE.with(|s| {
+            if let Ok(mut st) = s.try_borrow_mut() {
+                st.recent.clear();
+                st.offers.clear();
+                st.buf.clear();
+                st.owned = None;
+                st.mark = TokenMark::Plain;
+            }
+        });
+    }
     // Never waits: a key is being handled.
     let finished: Vec<WorkerTook> = match WORKER_TOOK.try_lock() {
         Ok(mut queue) if !queue.is_empty() => queue.drain(..).collect(),
@@ -6030,7 +6016,7 @@ fn offer_taken_by_worker_apply() {
         let delta =
             took.corrected.chars().count() as isize - took.original.chars().count() as isize;
         ghost_tail_forget();
-        if let Some(after) = took.retyped_after.as_deref() {
+        if let (false, Some(after)) = (replayed, took.retyped_after.as_deref()) {
             let restore = zeroize::Zeroizing::new(format!("{}{}", took.original.as_str(), after.as_str()));
             let shown = zeroize::Zeroizing::new(format!("{}{}", took.corrected.as_str(), after.as_str()));
             set_undo(shown.chars().count(), &restore, UndoKind::Manual);
@@ -6049,110 +6035,159 @@ fn offer_taken_by_worker_apply() {
     }
 }
 
-/// A key typed while the manual worker edits the field, kept to be typed
-/// after the edit.
-pub enum HeldKey {
-    Char(char),
-    Vk(u16),
-}
+use righttype::offers::{HeldKey, HoldVerdict, KeyHold};
 
-struct Hold {
-    active: bool,
-    since: Option<Instant>,
-    abandon: bool,
-    keys: Vec<HeldKey>,
-}
+/// Tags the keys the hold types again after a take (not Unicode packets, which
+/// carry `INJECT_TAG`): the hook handles them like the typist's own, so a
+/// hotkey or a chord pressed during the take works when it is typed again.
+pub const HOLD_REPLAY_TAG: usize = 0x5254_5951;
 
-/// Keys typed while a take is in flight. The worker's edit (a selection, then
-/// typing over it, or a retype of the word and what followed) must not meet a
-/// physical key halfway, and a keyboard hook may not wait for it (Windows lets
-/// the key through after 300 ms): so the hook swallows the keys, keeps them
-/// here in order, and `TakeGuard` types them after the edit, whichever way it
-/// ends. At most [`HOLD_KEYS`] keys; after [`HOLD_LONGEST`] the take is
-/// abandoned (`take_abandoned`) and the keys are typed as soon as it stops.
-static HOLD: Mutex<Hold> = Mutex::new(Hold {
-    active: false,
-    since: None,
-    abandon: false,
-    keys: Vec::new(),
-});
-const HOLD_KEYS: usize = 64;
-const HOLD_LONGEST: Duration = Duration::from_millis(1600);
+/// The keys held while an offer is being taken (`righttype::offers::KeyHold`).
+/// The hook swallows the typist's keys while this is `Some`, the guard (or the
+/// hook itself, when the hold runs out) types them again, in order. The hook
+/// only ever `try_lock`s it.
+static HOLD: Mutex<Option<KeyHold>> = Mutex::new(None);
+/// The take is given up: the worker looks at this at each step.
+static ABANDONED: AtomicBool = AtomicBool::new(false);
+/// Keys were typed again after a take: what the hook follows per word
+/// (recent words, the text kept before the caret, older offers) is no longer
+/// in step. The rule: all of it is forgotten, and that take sets no Undo (the
+/// app's own Ctrl+Z is there).
+static HELD_REPLAYED: AtomicBool = AtomicBool::new(false);
 
 /// Held for as long as a take is in flight; dropping it (the worker is done,
-/// failed, timed out or never ran) types the held keys in order and lets keys
-/// through again.
+/// failed, timed out, the command never ran) types the held keys in order and
+/// lets keys through again.
 pub struct TakeGuard(());
 
 /// Start holding keys: a take was queued. `None` when one is already in
 /// flight (that Accept does nothing).
 pub fn take_hold_begin() -> Option<TakeGuard> {
     let mut hold = HOLD.lock().ok()?;
-    if hold.active {
+    if hold.is_some() {
         return None;
     }
-    hold.active = true;
-    hold.since = Some(Instant::now());
-    hold.abandon = false;
-    hold.keys.clear();
+    *hold = Some(KeyHold::new(Instant::now()));
+    ABANDONED.store(false, Ordering::SeqCst);
     Some(TakeGuard(()))
+}
+
+/// Type the held keys again, in order.
+fn replay_held(keys: &[HeldKey]) {
+    if keys.is_empty() {
+        return;
+    }
+    // Set first: the first key typed again is handled with this in mind.
+    HELD_REPLAYED.store(true, Ordering::SeqCst);
+    unsafe { crate::manual::type_held(keys) };
 }
 
 impl Drop for TakeGuard {
     fn drop(&mut self) {
         loop {
             let keys = {
-                let Ok(mut hold) = HOLD.lock() else {
+                let Ok(mut slot) = HOLD.lock() else {
                     return;
                 };
-                if hold.keys.is_empty() {
-                    hold.active = false;
-                    hold.abandon = false;
-                    hold.since = None;
-                    return;
+                match slot.as_mut() {
+                    // The hook already ended the hold (it ran out).
+                    None => return,
+                    Some(hold) if hold.is_empty() => {
+                        *slot = None;
+                        return;
+                    }
+                    Some(hold) => hold.drain(),
                 }
-                std::mem::take(&mut hold.keys)
             };
-            // Typed with the hold still on: keys typed meanwhile queue behind.
-            unsafe { crate::manual::type_held(&keys) };
+            // The hold stays on: keys typed meanwhile queue behind these.
+            replay_held(&keys);
         }
     }
 }
 
-/// The take has gone on too long: the worker stops before its next step.
+/// The take is given up (a chord, too many keys, too long): the worker stops
+/// at its next step.
 pub fn take_abandoned() -> bool {
-    HOLD.lock().map(|h| h.abandon).unwrap_or(false)
+    ABANDONED.load(Ordering::SeqCst)
+        || HOLD
+            .lock()
+            .map(|slot| slot.as_ref().is_some_and(|h| h.is_abandoned()))
+            .unwrap_or(false)
 }
 
-/// Hook thread: a key went down while a take may be in flight. Returns
-/// whether it was kept (swallow it).
-fn hold_key(key: Option<HeldKey>) -> bool {
-    let Ok(mut hold) = HOLD.try_lock() else {
-        // The worker is just now handing back: nothing to wait for.
+/// Whether keys are being held.
+fn hold_on() -> bool {
+    HOLD.try_lock().map(|slot| slot.is_some()).unwrap_or(false)
+}
+
+/// The hold is over: abandon the take, type the keys held so far in order.
+/// The key that is being handled goes on after them.
+fn release_hold(mut slot: std::sync::MutexGuard<'_, Option<KeyHold>>) {
+    let hold = slot.take();
+    drop(slot);
+    ABANDONED.store(true, Ordering::SeqCst);
+    if let Some(mut hold) = hold {
+        replay_held(&hold.drain());
+    }
+}
+
+/// Hook thread, for every key of the typist's while a take may be in flight:
+/// first the clock (a hung worker cannot keep the keyboard past
+/// `HOLD_LONGEST`), then the key is kept in order (a character as the
+/// character; other keys, key-ups of kept keys and chords as the key event).
+/// Returns whether to swallow it. Never waits.
+unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
+    let Ok(mut slot) = HOLD.try_lock() else {
         return false;
     };
-    if !hold.active {
+    let now = Instant::now();
+    let Some(hold) = slot.as_mut() else {
+        return false;
+    };
+    if hold.expired(now) {
+        release_hold(slot);
         return false;
     }
-    if hold.since.is_some_and(|s| s.elapsed() > HOLD_LONGEST) {
-        hold.abandon = true;
-    }
-    match key {
-        Some(k) if hold.keys.len() < HOLD_KEYS => {
-            hold.keys.push(k);
-            true
+    let vk = kb.vkCode as u16;
+    let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+    let raw = |chord: bool| HeldKey::Raw {
+        vk,
+        scan: kb.scanCode as u16,
+        extended: kb.flags.0 & 1 != 0,
+        up,
+        chord,
+    };
+    let command_down = |hold: &KeyHold| {
+        [0x11u16, 0xA2, 0xA3, 0x12, 0xA4, 0xA5, 0x5B, 0x5C]
+            .iter()
+            .any(|&m| hold.has_down(m))
+            || is_down(VK_CONTROL)
+            || is_down(VK_MENU)
+    };
+    let key = if up {
+        // The end of a press that began before the hold went on is not ours.
+        if !hold.has_down(vk) {
+            return false;
         }
-        // A chord, or too many keys: the take is given up, the key goes on.
-        _ => {
-            hold.abandon = true;
+        raw(false)
+    } else if is_modifier(vk) || vk == 0x5B || vk == 0x5C {
+        raw(false)
+    } else if command_down(hold) {
+        raw(true)
+    } else {
+        match classify(vk, kb.scanCode as u16, effective_layout()) {
+            Some(Key::Char(c)) => HeldKey::Char(c),
+            Some(Key::Boundary) if vk == VK_SPACE.0 => HeldKey::Char(' '),
+            _ => raw(false),
+        }
+    };
+    match hold.push(key, now) {
+        HoldVerdict::Held => true,
+        HoldVerdict::Release => {
+            release_hold(slot);
             false
         }
     }
-}
-
-/// Whether keys are being held (cheap check for the hook).
-fn hold_on() -> bool {
-    HOLD.try_lock().map(|h| h.active).unwrap_or(false)
 }
 
 /// CapsLock is on now (for the manual worker).
