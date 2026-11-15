@@ -21,7 +21,7 @@
 //! - Positions are clamped to the virtual screen; a cursor that jumps more
 //!   than [`CARET_JUMP_THRESHOLD_PX`] cancels the morph.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool as StillFlag, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Extended Win32 window styles of the click-through overlay.
@@ -52,7 +52,7 @@ pub const MORPH_DURATION_MS: u64 = 65;
 pub const LINGER_MS: u64 = 420;
 
 /// The last part of [`LINGER_MS`] over which the chip fades away.
-pub const FADE_OUT_MS: u64 = 120;
+pub const FADE_OUT_MS: u64 = crate::offer_pill::FADE_MS as u64;
 
 /// One composed frame: `width * height` pixels, each `0xAARRGGBB` with the
 /// colour already multiplied by alpha (what `UpdateLayeredWindow` takes).
@@ -264,6 +264,12 @@ impl InkStyle {
     /// so cannot be drawn where that colour cannot be read.
     pub const fn hides_the_word(self) -> bool {
         matches!(self, InkStyle::Fade | InkStyle::Wipe | InkStyle::Grain)
+    }
+
+    /// The moment of the style that is shown as one still frame when
+    /// animation is off: where it shows most.
+    pub const fn still_ms(self) -> u64 {
+        self.duration_ms() * 2 / 5
     }
 
     /// How long the style plays, in milliseconds (the chip has its own clock).
@@ -594,6 +600,9 @@ struct ControllerInner {
     d2d_supported: bool,
     /// The overlay window while a morph is shown, else 0.
     hwnd: AtomicIsize,
+    /// Windows has "Show animations" off: an effect is one still frame that
+    /// appears and disappears.
+    still: StillFlag,
 }
 
 impl ControllerInner {
@@ -646,6 +655,7 @@ impl LiquidInkController {
             dwrite_supported,
             d2d_supported,
             hwnd: AtomicIsize::new(0),
+            still: StillFlag::new(false),
         };
 
         Some(Self {
@@ -931,6 +941,12 @@ impl LiquidInkController {
         true
     }
 
+    /// With `still`, an effect does not animate: one frame of it shows for
+    /// the style's time, then it is gone (Windows' "Show animations" off).
+    pub fn set_still(&self, still: bool) {
+        self.inner.still.store(still, Ordering::Relaxed);
+    }
+
     /// Whether the overlay still needs [`Self::drive`] calls.
     pub fn needs_frames(&self) -> bool {
         self.inner
@@ -950,7 +966,11 @@ impl LiquidInkController {
         platform::pump_messages(hwnd);
         let veil = self.inner.state.lock().ok().and_then(|s| s.veil);
         if let Some(veil) = veil {
-            if self.show_veil(hwnd, veil, veil.started.elapsed().as_millis() as u64) {
+            let mut elapsed = veil.started.elapsed().as_millis() as u64;
+            if self.inner.still.load(Ordering::Relaxed) && elapsed < veil.style.duration_ms() {
+                elapsed = veil.style.still_ms();
+            }
+            if self.show_veil(hwnd, veil, elapsed) {
                 return true;
             }
             if let Ok(mut state) = self.inner.state.lock() {

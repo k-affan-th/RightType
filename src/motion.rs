@@ -6,11 +6,11 @@
 //! and can slip) only skips a frame instead of slowing the whole animation.
 
 /// How long the pill takes to appear.
-pub const ENTER_MS: u32 = 180;
+pub const ENTER_MS: u32 = crate::offer_pill::FADE_MS;
 /// How long it takes to fade away.
-pub const EXIT_MS: u32 = 200;
+pub const EXIT_MS: u32 = crate::offer_pill::FADE_MS;
 /// How far below its place it starts (96-DPI pixels).
-pub const RISE_PX: f32 = 4.0;
+pub const RISE_PX: f32 = crate::offer_pill::RISE_PX as f32;
 /// How far to the right of its place a corner pill starts (96-DPI pixels).
 pub const SLIDE_PX: f32 = 16.0;
 /// How long a fade takes for someone who turned animation off in Windows:

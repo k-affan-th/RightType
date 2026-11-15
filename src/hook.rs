@@ -1912,18 +1912,30 @@ pub fn set_wave1_feedback(ink: bool, audio: bool) {
                     let ink = righttype::liquid_ink::LiquidInkController::new();
                     use std::sync::mpsc::RecvTimeoutError;
                     // A correction whose effect waits for the app to finish
-                    // writing it: (typed, corrected, since, cursor, steady).
-                    type Waiting = (
-                        zeroize::Zeroizing<String>,
-                        zeroize::Zeroizing<String>,
-                        Instant,
-                        Option<(i32, i32)>,
-                        Instant,
-                    );
+                    // writing it and for the cursor to be found.
+                    struct Waiting {
+                        typed: zeroize::Zeroizing<String>,
+                        corrected: zeroize::Zeroizing<String>,
+                        since: Instant,
+                        /// Where the cursor was last seen, and since when.
+                        last: Option<(i32, i32)>,
+                        steady: Instant,
+                        /// UI Automation: the answer last counted, and how
+                        /// many answers in a row agreed.
+                        stamp: Option<Instant>,
+                        agree: u8,
+                    }
                     let mut waiting: Option<Waiting> = None;
-                    let cursor = || {
-                        let r = crate::caret::caret_rect()?;
-                        Some((r.left, r.top, (r.bottom - r.top) as f32))
+                    // When the effect on screen started: UI Automation is
+                    // asked for the cursor only around then.
+                    let mut effect_since: Option<Instant> = None;
+                    // The cursor, without waiting: the system caret or, in
+                    // Chrome, Windows 11 Notepad and Electron apps, which
+                    // have none, UI Automation's answer (a poller asks it
+                    // off this thread, which draws the frames).
+                    let cursor = |not_before: Instant, uia: bool| {
+                        let (r, stamp) = crate::caret::effect_cursor(not_before, uia)?;
+                        Some(((r.left, r.top, (r.bottom - r.top) as f32), stamp))
                     };
                     loop {
                         // While something is shown or awaited this thread
@@ -1944,14 +1956,23 @@ pub fn set_wave1_feedback(ink: bool, audio: bool) {
                             }
                         };
                         if let Some(ev) = ev {
-                            righttype::feedback::handle(&ev, cursor, |o, n, _| {
-                                waiting = Some((
-                                    zeroize::Zeroizing::new(o.to_string()),
-                                    zeroize::Zeroizing::new(n.to_string()),
-                                    Instant::now(),
-                                    None,
-                                    Instant::now(),
-                                ));
+                            e2e_trace(format!(
+                                "feedback event kind={:?} quarantined={}",
+                                ev.kind, ev.quarantined
+                            ));
+                            // The cursor is looked up below, once the app has
+                            // written the correction; here only "there may
+                            // be an effect".
+                            righttype::feedback::handle(&ev, || Some((1, 1, 16.0)), |o, n, _| {
+                                waiting = Some(Waiting {
+                                    typed: zeroize::Zeroizing::new(o.to_string()),
+                                    corrected: zeroize::Zeroizing::new(n.to_string()),
+                                    since: Instant::now(),
+                                    last: None,
+                                    steady: Instant::now(),
+                                    stamp: None,
+                                    agree: 0,
+                                });
                             });
                         }
                         // The effect starts once the cursor has stayed put
@@ -1960,32 +1981,70 @@ pub fn set_wave1_feedback(ink: bool, audio: bool) {
                         // of a fast typist is some 80 ms away, and would
                         // move the cursor off the corrected word. Letters
                         // that land later are taken in by `follow_caret`.
-                        if let Some((typed, corrected, since, last, steady)) = &mut waiting {
-                            let now = cursor();
-                            let at = now.map(|(x, y, _)| (x, y));
-                            if at != *last {
-                                *last = at;
-                                *steady = Instant::now();
+                        // Without a system caret the cursor comes from UI
+                        // Automation: each answer takes 20 to 60 ms, two in
+                        // a row at the same place count as steady, and up to
+                        // 400 ms are waited. No cursor at all: no effect.
+                        if let Some(w) = &mut waiting {
+                            let now = cursor(w.since, true);
+                            let at = now.map(|((x, y, _), _)| (x, y));
+                            let via_uia = now.is_some_and(|(_, stamp)| stamp.is_some());
+                            if via_uia {
+                                let stamp = now.and_then(|(_, stamp)| stamp);
+                                if stamp != w.stamp {
+                                    w.stamp = stamp;
+                                    w.agree = if at == w.last { w.agree + 1 } else { 0 };
+                                    w.last = at;
+                                }
+                            } else if at != w.last {
+                                w.last = at;
+                                w.steady = Instant::now();
                             }
-                            if (since.elapsed() >= Duration::from_millis(20)
-                                && steady.elapsed() >= Duration::from_millis(12))
-                                || since.elapsed() >= Duration::from_millis(90)
-                            {
-                                if let (Some(c), Some((x, y, h))) = (&ink, now) {
+                            let waited = w.since.elapsed();
+                            // Nothing yet (UI Automation has not answered):
+                            // not ready, whatever the time, until the limit.
+                            let ready = if now.is_none() {
+                                false
+                            } else if via_uia {
+                                (w.agree >= 1 && waited >= Duration::from_millis(20))
+                                    || waited >= Duration::from_millis(400)
+                            } else {
+                                (waited >= Duration::from_millis(20)
+                                    && w.steady.elapsed() >= Duration::from_millis(12))
+                                    || waited >= Duration::from_millis(90)
+                            };
+                            if ready {
+                                if let (Some(c), Some(((x, y, h), _))) = (&ink, now) {
                                     let m = righttype::liquid_ink::MorphMetrics::new(x, y, h);
                                     let style = righttype::liquid_ink::style();
+                                    c.set_still(!crate::overlay::client_animation_on());
                                     // Not past the text box's left edge.
                                     let left = crate::caret::caret_box().map(|b| b.left + 2);
-                                    if !c.trigger_effect_within(style, corrected, m, left) {
-                                        c.trigger_morph(typed, corrected, m);
+                                    if !c.trigger_effect_within(style, &w.corrected, m, left) {
+                                        c.trigger_morph(&w.typed, &w.corrected, m);
                                     }
+                                    effect_since = Some(Instant::now());
+                                    e2e_trace(format!(
+                                        "effect shown style={} cursor=({x},{y},{h}) via_uia={via_uia} after {} ms",
+                                        style.name(),
+                                        waited.as_millis()
+                                    ));
                                 }
+                                waiting = None;
+                            } else if waited >= Duration::from_millis(400) {
+                                // No cursor found: nothing is drawn.
+                                e2e_trace("effect not shown: no cursor found".into());
                                 waiting = None;
                             }
                         }
                         if let Some(c) = &ink {
                             if c.needs_frames() {
-                                if let Some((x, y, h)) = cursor() {
+                                let since = effect_since.unwrap_or_else(Instant::now);
+                                // UI Automation only in the effect's first
+                                // moments, when `follow_caret` can use it.
+                                let uia = since.elapsed()
+                                    < Duration::from_millis(righttype::liquid_ink::FOLLOW_MS);
+                                if let Some(((x, y, h), _)) = cursor(since, uia) {
                                     c.follow_caret(righttype::liquid_ink::MorphMetrics::new(x, y, h));
                                 }
                             }
@@ -2709,6 +2768,11 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
         // The keyboard lock (cleaning, the key tester) comes before
         // everything: no key gets through, ours aside.
         let msg = wparam.0 as u32;
+        // When the typist's last key went down: a tag or preview waits for a
+        // pause (spec rule 7). One atomic store.
+        if kb.dwExtraInfo != INJECT_TAG && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+            crate::caret::note_key();
+        }
         if kb.dwExtraInfo != INJECT_TAG
             && ((kb.flags.0 & LLKHF_INJECTED.0) == 0 || debug_e2e_accepts_injected())
         {
@@ -5171,9 +5235,9 @@ fn show_live_hint() {
 
 /// Auto, mid-word: where the keys are heading (`→ สวัสด`), next to the
 /// cursor, before Auto is sure enough to rewrite anything
-/// ([`policy::preview`]). Only with the cursor tags on.
+/// ([`policy::preview`]). Only at the Detailed feedback level.
 fn show_preview() {
-    if !crate::caret::is_enabled() {
+    if !crate::caret::shows_preview() {
         return;
     }
     let (run, guarding, owned) = STATE.with(|s| {
@@ -5191,15 +5255,14 @@ fn show_preview() {
     run.zeroize();
     match thai {
         Some(mut thai) => {
-            // Only the system caret (Windows answers it without asking the
-            // app): this runs on every key, and the UI Automation fallback
-            // could wait on a slow app. No system caret, no preview.
-            let Some(caret) = crate::caret::caret_rect() else {
-                thai.zeroize();
-                return;
-            };
+            // The cursor is looked up on the overlay worker, after a pause in
+            // typing (this runs on every key, in the keyboard hook): it only
+            // posts. No cursor found, no preview.
             let mut tag = format!("→ {thai}");
-            crate::overlay::badge_at(&tag, caret);
+            // A key came: the one on screen is for the word as it was, and
+            // is taken down at once; the next one waits for a pause.
+            crate::overlay::dismiss_preview();
+            crate::overlay::preview_at_caret(&tag);
             tag.zeroize();
             thai.zeroize();
             PREVIEW_SHOWN.with(|c| c.set(true));
@@ -5210,7 +5273,8 @@ fn show_preview() {
 
 fn take_down_preview() {
     if PREVIEW_SHOWN.with(|c| c.replace(false)) {
-        crate::overlay::dismiss();
+        // Only the preview: an offer or a tag that came since stays.
+        crate::overlay::dismiss_preview();
     }
 }
 

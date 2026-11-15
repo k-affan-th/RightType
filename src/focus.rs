@@ -1519,6 +1519,18 @@ fn edit_text_before_caret(n: usize) -> Option<zeroize::Zeroizing<String>> {
 /// pixels — for apps that draw their own cursor and keep no system caret
 /// (many Chromium/Electron editors). Slow (a cross-process call), so never
 /// called from inside the keyboard hook.
+/// The focused field's rectangle as UI Automation last said, and when.
+static UIA_FIELD: std::sync::Mutex<
+    Option<(std::time::Instant, windows::Win32::Foundation::RECT)>,
+> = std::sync::Mutex::new(None);
+
+/// The field UI Automation last found the cursor in, when that was in the
+/// last two seconds.
+pub fn uia_field_rect() -> Option<windows::Win32::Foundation::RECT> {
+    let (at, rc) = (*UIA_FIELD.lock().ok()?)?;
+    (at.elapsed() < std::time::Duration::from_secs(2)).then_some(rc)
+}
+
 fn uia_caret_rect() -> Option<windows::Win32::Foundation::RECT> {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationTextPattern, IUIAutomationTextRange, TextUnit_Character, UIA_TextPatternId,
@@ -1541,7 +1553,11 @@ fn uia_caret_rect() -> Option<windows::Win32::Foundation::RECT> {
                 }
             });
             let _ = windows::Win32::System::Ole::SafeArrayDestroy(array);
-            rect.filter(|r| r.bottom > r.top)
+            // A cursor is a line or a letter; a whole text box (what an empty
+            // field answers with) is no cursor.
+            rect.filter(|r| {
+                r.bottom > r.top && (r.bottom - r.top) <= 160 && (r.right - r.left) <= 100
+            })
         }
     }
     UIA.with(|u| {
@@ -1550,6 +1566,12 @@ fn uia_caret_rect() -> Option<windows::Win32::Foundation::RECT> {
             let element = uia.GetFocusedElement().ok()?;
             let pattern: IUIAutomationTextPattern =
                 element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+            // The field's own rectangle, for placing things inside it.
+            if let Ok(mut seen) = UIA_FIELD.lock() {
+                *seen = element.CurrentBoundingRectangle().ok().map(|r| {
+                    (std::time::Instant::now(), r)
+                });
+            }
             let selection = pattern.GetSelection().ok()?;
             if selection.Length().ok()? < 1 {
                 return None;

@@ -527,7 +527,13 @@ texts! {
     RowLearn => "Learn new words", "เรียนรู้คำใหม่";
     SubLearnShort => "Remembers words you keep, on this PC only.", "จำคำที่คุณใช้บ่อย เก็บในเครื่องนี้เท่านั้น";
     SubLearn => "Remembers words you type often or put back. Saved on this PC only.", "จำคำที่คุณพิมพ์บ่อยหรือแก้กลับ บันทึกไว้ในเครื่องนี้เท่านั้น";
-    RowCaret => "Hints at the text cursor", "แสดงป้ายข้างเคอร์เซอร์";
+    RowCaret => "Feedback level", "ระดับการแสดงข้างเคอร์เซอร์";
+    FeedbackLevelMinimal => "Minimal", "น้อยที่สุด";
+    FeedbackLevelNormal => "Normal", "ปกติ";
+    FeedbackLevelDetailed => "Detailed", "ละเอียด";
+    SubFeedbackMinimal => "The effect and offers only. Press for the next level", "เอฟเฟกต์และข้อเสนอเท่านั้น กดเพื่อเปลี่ยนระดับ";
+    SubFeedbackNormal => "Adds the language tag. Press for the next level", "เพิ่มป้ายภาษา กดเพื่อเปลี่ยนระดับ";
+    SubFeedbackDetailed => "Adds a preview of the word. Press for the next level", "เพิ่มตัวอย่างของคำที่กำลังพิมพ์ กดเพื่อเปลี่ยนระดับ";
     SubCaretShort => "A TH / EN tag at the cursor, and Suggest hints.", "ป้าย TH / EN ข้างเคอร์เซอร์ และคำแนะนำ";
     SubCaret => "A TH / EN tag when the language switches, and Suggest hints (Tab to use).", "ป้าย TH / EN เมื่อสลับภาษา และคำแนะนำ (กด Tab เพื่อใช้)";
     RowAutoBracket => "Auto-close brackets and quotes", "ปิดคู่วงเล็บและเครื่องหมายคำพูดอัตโนมัติ";

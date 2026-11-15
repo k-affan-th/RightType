@@ -283,7 +283,9 @@ struct Ids {
     enabled: u16,
     startup: u16,
     learn: u16,
-    caret_hints: u16,
+    /// The button that steps the feedback level, and the line under its name.
+    feedback_level: u16,
+    feedback_sub: u16,
     spelling: u16,
     auto_bracket: u16,
     liquid_ink: u16,
@@ -616,20 +618,27 @@ fn open_on(page: u8) {
         p.surface,
         g,
     );
-    let caret_hints = s.toggle_icon(
+    // What is drawn at the text cursor: a button that steps through the
+    // levels (the old "Hints at the text cursor" switch, as Minimal / Normal).
+    let (fx, fy, _, _) = row(3);
+    s.label(
         tr(T::RowCaret),
-        tr(T::SubCaretShort),
-        icons::CURSOR_HINTS,
-        row(3),
+        TextStyle::Body,
+        (fx + 52, fy + 8, 220, 22),
         p.surface,
         g,
     );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubCaret),
-        row(3),
-        true,
-        tr(T::RowCaret),
+    let feedback_sub = s.label(
+        tr(feedback_sub_label(crate::caret::level())),
+        TextStyle::Dim,
+        (fx + 52, fy + 30, CW - 52 - 216 - 24, 20),
+        p.surface,
+        g,
+    );
+    let feedback_level = s.button(
+        tr(feedback_level_label(crate::caret::level())),
+        false,
+        (X0 + CW - 216, fy + 14, 196, 32),
         p.surface,
         g,
     );
@@ -1888,7 +1897,8 @@ fn open_on(page: u8) {
         enabled,
         startup,
         learn,
-        caret_hints,
+        feedback_level,
+        feedback_sub,
         spelling,
         auto_bracket,
         liquid_ink,
@@ -2082,7 +2092,6 @@ fn sync(win: &SettingsWindow) {
     s.set_checked(ids.enabled, hook::is_enabled());
     s.set_checked(ids.startup, startup::is_enabled());
     s.set_checked(ids.learn, learn::is_enabled());
-    s.set_checked(ids.caret_hints, crate::caret::is_enabled());
     s.set_checked(ids.spelling, hook::fixes_spelling());
     s.set_checked(ids.auto_bracket, hook::auto_bracket());
     s.set_checked(ids.liquid_ink, righttype::feedback::liquid_ink());
@@ -2243,8 +2252,11 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     } else if id == ids.spelling {
         hook::set_fixes_spelling(s.checked(ids.spelling));
         config::persist();
-    } else if id == ids.caret_hints {
-        crate::caret::set_enabled(s.checked(ids.caret_hints));
+    } else if id == ids.feedback_level {
+        let next = crate::caret::level().next();
+        crate::caret::set_level(next);
+        s.set_text(ids.feedback_level, tr(feedback_level_label(next)));
+        s.set_text(ids.feedback_sub, tr(feedback_sub_label(next)));
         config::persist();
     } else if id == ids.auto_bracket {
         let state = s.checked(ids.auto_bracket);
@@ -3579,6 +3591,26 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             field(g, addr_box);
         }
         _ => {}
+    }
+}
+
+/// The name Settings shows for a feedback level.
+fn feedback_level_label(level: righttype::offer_pill::FeedbackLevel) -> T {
+    use righttype::offer_pill::FeedbackLevel;
+    match level {
+        FeedbackLevel::Minimal => T::FeedbackLevelMinimal,
+        FeedbackLevel::Normal => T::FeedbackLevelNormal,
+        FeedbackLevel::Detailed => T::FeedbackLevelDetailed,
+    }
+}
+
+/// The line under the feedback level: what that level adds.
+fn feedback_sub_label(level: righttype::offer_pill::FeedbackLevel) -> T {
+    use righttype::offer_pill::FeedbackLevel;
+    match level {
+        FeedbackLevel::Minimal => T::SubFeedbackMinimal,
+        FeedbackLevel::Normal => T::SubFeedbackNormal,
+        FeedbackLevel::Detailed => T::SubFeedbackDetailed,
     }
 }
 

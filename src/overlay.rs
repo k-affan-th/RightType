@@ -16,7 +16,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use native_windows_gui as nwg;
@@ -44,7 +44,10 @@ use crate::ui::{px, px_at};
 use righttype::motion;
 use righttype::notice::{self, Kind};
 pub use righttype::offer_pill::OfferStyle;
-use righttype::offer_pill::{self, Area, Contrast, Geometry, Palette};
+use righttype::offer_pill::{
+    self, Area, CapsuleSize, Contrast, Geometry, OverlayKind, Palette, PillKind,
+};
+use righttype::offers::OfferKind;
 
 const ANIM_TIMER_ID: usize = 9;
 const SHOW_MS_BASE: u32 = 900;
@@ -66,6 +69,12 @@ const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_SHOW_TOAST: u32 = 0x8000 + 0x525;
 const WM_HIDE_TOAST: u32 = 0x8000 + 0x526;
+
+/// Bumped when something is taken down: an ask for a place at the cursor
+/// made before then is dropped when it is found.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Bumped when the preview in particular is taken down.
+static PREVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -115,9 +124,12 @@ fn area(rc: RECT) -> Area {
 enum Style {
     /// A message: at least [`W`] wide, held longer the longer the text.
     Pill,
-    /// A short tag (`TH` / `EN`) next to the caret: as narrow as its text and
-    /// gone quickly, so it never sits over what is being typed.
+    /// A short tag (`TH` / `EN`) at the caret: the small capsule, gone
+    /// quickly, so it never sits over what is being typed.
     Badge,
+    /// The preview of the word being typed (`→ สวัสดี`): the normal capsule
+    /// without a key cap, gone with the word.
+    Preview,
     /// Something Tab takes (a ghost suggestion): looks like [`Style::Pill`]
     /// and stays exactly as long as Tab can take it ([`OFFER_MS`]).
     Offer,
@@ -136,7 +148,7 @@ const WRAP_CORNER: i32 = 34;
 /// radius is made of: the radius is the disc's 12 plus this.
 const INSET: i32 = 5;
 const BADGE_MIN_W: i32 = 44;
-const BADGE_MS: u32 = 450;
+const BADGE_MS: u32 = righttype::offer_pill::TAG_MS;
 /// How long an offer for Tab is shown, and can be taken.
 pub const OFFER_MS: u32 = 2000;
 
@@ -186,6 +198,8 @@ struct OfferLayout {
     palette: Palette,
     text_rc: RECT,
     cap_rc: RECT,
+    /// The text's type size.
+    font: i32,
 }
 
 /// The pill's animation, on the UI thread.
@@ -200,6 +214,9 @@ struct Anim {
     dpi: u32,
     /// Slides in from the right (a corner pill) rather than rising.
     slide: bool,
+    /// Which capsule this is (a message is none), for the order they replace
+    /// one another in.
+    kind: Option<PillKind>,
     /// Windows has animation turned off: fade only.
     calm: bool,
 }
@@ -276,7 +293,10 @@ fn ensure_created() -> bool {
                 Some(0)
             }
             WM_HIDE_TOAST => {
-                unsafe { dismiss_on_ui(hwnd) };
+                // wparam 1: only if it is the preview that is showing.
+                if w != 1 || showing_kind() == Some(PillKind::Preview) {
+                    unsafe { dismiss_on_ui(hwnd) };
+                }
                 Some(0)
             }
             WM_SHOW_TOAST => {
@@ -319,17 +339,28 @@ pub fn offer_at(text: &str, anchor: Anchor) {
     show_styled(text, anchor, Style::Offer, false);
 }
 
-/// Flash a short tag (`TH` / `EN`) just below `caret`. Always shown after the
-/// caller returns — the keyboard hook calls this, and must not wait for the
-/// window to move and repaint.
-#[cfg_attr(not(debug_assertions), allow(dead_code))] // debug harness
+/// Flash a short tag (`TH` / `EN`) by `caret` (the small capsule). Always
+/// shown after the caller returns — the keyboard hook calls this, and must
+/// not wait for the window to move and repaint.
 pub fn badge_at(text: &str, caret: RECT) {
     show_styled(text, Anchor::Near(caret), Style::Badge, true);
 }
 
-/// Flash a short tag at the text cursor, wherever it turns out to be.
+/// Flash a short tag at the text cursor, wherever it turns out to be: found
+/// on a worker, shown after a pause in typing, and not at all where there
+/// is no cursor.
 pub fn badge_at_caret(text: &str) {
     show_styled(text, Anchor::Caret, Style::Badge, true);
+}
+
+/// Show the preview of the word being typed at the text cursor (the normal
+/// capsule; found on a worker and shown after a pause in typing).
+pub fn preview_at_caret(text: &str) {
+    show_styled(text, Anchor::Caret, Style::Preview, true);
+}
+
+fn still_wanted(generation: u64) -> bool {
+    GENERATION.load(Ordering::Acquire) == generation
 }
 
 fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
@@ -345,9 +376,47 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
     let raw = TOAST_HWND.load(Ordering::Acquire);
     // Read out what is shown, but not the preview of a word still being
     // typed (a tag next to it, on every key).
-    if style != Style::Badge || !matches!(anchor, Anchor::Near(_)) {
+    if style != Style::Preview && (style != Style::Badge || !matches!(anchor, Anchor::Near(_))) {
         crate::announce::say(raw, text);
     }
+    if matches!(anchor, Anchor::Caret) {
+        // The cursor is looked up on a worker (UI Automation can take a
+        // while, and this may be the keyboard hook), then shown.
+        let owned = zeroize::Zeroizing::new(text.to_string());
+        let generation = GENERATION.load(Ordering::Acquire);
+        let preview_generation = PREVIEW_GENERATION.load(Ordering::Acquire);
+        let soft = match style {
+            Style::Badge => Some(OverlayKind::LanguageTag),
+            Style::Preview => Some(OverlayKind::Preview),
+            _ => None,
+        };
+        crate::caret::ask(crate::caret::Ask {
+            generation,
+            current: Box::new(move |g| {
+                still_wanted(g)
+                    && (style != Style::Preview
+                        || PREVIEW_GENERATION.load(Ordering::Acquire) == preview_generation)
+            }),
+            soft,
+            key_ms: crate::caret::last_key_ms(),
+            show: Box::new(move |at| {
+                let anchor = match at {
+                    Some(rc) => Anchor::Near(rc),
+                    // Nothing that belongs at the cursor goes to a corner.
+                    None if soft.is_some() => return,
+                    None => Anchor::Corner,
+                };
+                dispatch(raw, &owned, anchor, style, true);
+            }),
+        });
+        return;
+    }
+    dispatch(raw, text, anchor, style, defer);
+}
+
+/// Show now when on the UI thread (and not told to wait), else post the
+/// request to it.
+fn dispatch(raw: isize, text: &str, anchor: Anchor, style: Style, defer: bool) {
     let hwnd = HWND(raw as *mut c_void);
     if !defer && unsafe { GetCurrentThreadId() } == UI_THREAD_ID.load(Ordering::Acquire) {
         unsafe { show_on_ui(hwnd, text, anchor, style) };
@@ -377,6 +446,7 @@ pub fn announce(text: &str) {
 /// Hide the toast now and wipe its text — used when what it shows may be
 /// sensitive (a Suggest hint made just before a seed phrase was recognised).
 pub fn dismiss() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
     if let Some((mut text, _, _)) = PENDING.lock().unwrap().take() {
         text.zeroize();
     }
@@ -398,9 +468,48 @@ unsafe fn dismiss_on_ui(hwnd: HWND) {
     hide(hwnd);
 }
 
+/// Take the preview down — and only the preview: an offer or a tag that
+/// came since stays. Also cancels a preview still waiting for its cursor.
+pub fn dismiss_preview() {
+    PREVIEW_GENERATION.fetch_add(1, Ordering::AcqRel);
+    let raw = TOAST_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut c_void);
+    unsafe {
+        if GetCurrentThreadId() == UI_THREAD_ID.load(Ordering::Acquire) {
+            if showing_kind() == Some(PillKind::Preview) {
+                hide(hwnd);
+            }
+        } else {
+            let _ = PostMessageW(hwnd, WM_HIDE_TOAST, WPARAM(1), LPARAM(0));
+        }
+    }
+}
+
+/// The capsule on screen now (and not on its way out), if it is one.
+fn showing_kind() -> Option<PillKind> {
+    ANIM.with(|c| c.get())
+        .filter(|a| a.phase != motion::Phase::Exit)
+        .and_then(|a| a.kind)
+}
+
+/// The capsule a style is, for the order they replace one another in.
+fn pill_kind(style: Style) -> Option<PillKind> {
+    match style {
+        Style::Pill => None,
+        Style::Badge => Some(PillKind::LanguageTag),
+        Style::Preview => Some(PillKind::Preview),
+        // Which offer it is does not matter here: all of them outrank a
+        // tag and a preview, and the newest of two offers wins.
+        Style::Offer => Some(PillKind::Offer(OfferKind::WrongLayout)),
+    }
+}
+
 /// Whether Windows plays client-area animation (off under "Show animations"
 /// switched off, or in remote sessions).
-fn client_animation_on() -> bool {
+pub fn client_animation_on() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
@@ -475,20 +584,20 @@ unsafe fn tick(hwnd: HWND) {
 }
 
 unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
+    // The cursor of a `Caret` anchor is found on a worker before this runs
+    // (see `show_styled`); one that gets here unresolved goes to the corner.
     let anchor = match anchor {
-        // Tags (TH / EN / CAPS, the preview) come often and use the system
-        // caret only: the UI Automation fallback waits on the app, on this
-        // (the hook's) thread. A message may take that wait.
-        Anchor::Caret if style == Style::Badge => match crate::caret::caret_rect() {
-            Some(caret) => Anchor::Near(caret),
-            None => return,
-        },
-        Anchor::Caret => match crate::caret::find_caret() {
-            Some(caret) => Anchor::Near(caret),
-            None => Anchor::Corner,
-        },
+        Anchor::Caret => Anchor::Corner,
         other => other,
     };
+    // One capsule at a time, in the order of the spec: a tag or a preview
+    // never takes the place of an offer, nor a preview of a tag.
+    let kind = pill_kind(style);
+    if let (Some(new), Some(shown)) = (kind, showing_kind()) {
+        if new != shown && righttype::offer_pill::overlay_priority(&[shown, new]) == Some(0) {
+            return;
+        }
+    }
     // An offer draws its own `Tab` key cap: drop the words "· Tab" a hint
     // may still carry at its end.
     let text = if style == Style::Offer {
@@ -538,7 +647,8 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         notice::record(&n);
         n
     });
-    let offer = (style == Style::Offer).then(|| offer_layout(text, anchor, wa, dpi));
+    let capsule = matches!(style, Style::Offer | Style::Badge | Style::Preview);
+    let offer = capsule.then(|| offer_layout(text, style, anchor, wa, dpi));
     OFFER.with(|o| o.set(offer.map(|(layout, _)| layout)));
     let (w, h, corner, wrapped) = if let Some((layout, _)) = &offer {
         RICH.with(|r| *r.borrow_mut() = None);
@@ -570,12 +680,24 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         Some((_, at)) => *at,
         None => place(monitor, anchor, w, h, dpi),
     };
+    // For the real-app capture: what was shown, where, and by which cursor.
+    crate::hook::e2e_trace(format!(
+        "overlay shown kind={style:?} window=({x},{y},{w},{h}) dpi={dpi} cursor={}",
+        match anchor {
+            Anchor::Near(rc) | Anchor::WordStart(rc) =>
+                format!("({},{},{},{})", rc.left, rc.top, rc.right, rc.bottom),
+            _ => "none".into(),
+        }
+    ));
     let hold = match style {
         Style::Pill => rich.as_ref().map_or(SHOW_MS_BASE, notice::hold_ms),
         Style::Badge => BADGE_MS,
+        // The preview goes with the word (it is taken down), or after a
+        // moment if nothing takes it down.
+        Style::Preview => OFFER_MS,
         Style::Offer => OFFER_MS,
     };
-    STYLE.store(style == Style::Badge, Ordering::Relaxed);
+    STYLE.store(false, Ordering::Relaxed);
     // Already on screen (and not leaving): move and hold again, without
     // fading in a second time — a flicker on every keystroke otherwise.
     let showing = ANIM
@@ -592,7 +714,9 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         x,
         y,
         dpi,
-        slide: matches!(anchor, Anchor::Corner),
+        // Only a message slides in; a capsule fades and moves two pixels.
+        slide: matches!(anchor, Anchor::Corner) && style == Style::Pill,
+        kind,
         calm: !client_animation_on(),
     };
     let first = motion::frame_for(anim.phase, 0, anim.calm);
@@ -753,13 +877,11 @@ fn place(monitor: HMONITOR, anchor: Anchor, w: i32, h: i32, dpi: u32) -> (i32, i
     )
 }
 
-/// Height of the offer capsule, and the room round it for the shadow, in
-/// 96-dpi pixels.
-const OFFER_H: i32 = 30;
-const OFFER_SHADOW_PAD: i32 = 9;
 /// The widest an offer's text gets before it is cut with an ellipsis.
 const OFFER_MAX_W: i32 = 480;
 const OFFER_FONT: i32 = 14;
+/// The language tag's type, in the small capsule.
+const TAG_FONT: i32 = 12;
 const CAP_FONT: i32 = 12;
 const CAP_LABEL: &str = "Tab";
 
@@ -803,26 +925,37 @@ unsafe fn background_at(rc: RECT) -> Option<(u8, u8, u8)> {
     Some((colour as u8, (colour >> 8) as u8, (colour >> 16) as u8))
 }
 
-/// Lay out an offer: the capsule with `text` at its left and a `Tab` key cap
-/// after it. Returns the layout (bitmap coordinates, the bitmap being the
-/// capsule plus room for its shadow) and the screen position of that bitmap.
+/// Lay out a capsule: `text` at its left and, for an offer, a `Tab` key cap
+/// after it (the preview is the same capsule without one; the language tag
+/// the small one). Returns the layout (bitmap coordinates, the bitmap being
+/// the capsule plus room for its shadow) and the screen position of that
+/// bitmap. Where it goes is [`offer_pill::place_pill`]'s: above the line with
+/// the gap the spec asks for, below it when there is no room above.
 unsafe fn offer_layout(
     text: &str,
+    style: Style,
     anchor: Anchor,
     wa: RECT,
     dpi: u32,
 ) -> (OfferLayout, (i32, i32)) {
-    let pad = px_at(OFFER_SHADOW_PAD, dpi);
-    let pill_h = px_at(OFFER_H, dpi);
-    let cap_h = px_at(20, dpi);
-    let cap_w = crate::ui::text_width_at(CAP_LABEL, CAP_FONT, FONT_WEIGHT, dpi) + px_at(14, dpi);
-    let inset = (pill_h - cap_h) / 2;
-    let pad_l = px_at(14, dpi);
-    let gap = px_at(10, dpi);
+    let (size, font, with_cap) = match style {
+        Style::Badge => (CapsuleSize::Small, TAG_FONT, false),
+        Style::Preview => (CapsuleSize::Normal, OFFER_FONT, false),
+        _ => (CapsuleSize::Normal, OFFER_FONT, true),
+    };
+    let cap_w =
+        with_cap.then(|| crate::ui::text_width_at(CAP_LABEL, CAP_FONT, FONT_WEIGHT, dpi) + px_at(14, dpi));
+    // The widest text: the capsule's other parts come off the room.
+    let probe = offer_pill::capsule_layout(0, cap_w, size, dpi);
     let max_w = px_at(OFFER_MAX_W, dpi).min((wa.right - wa.left - 2 * px_at(MARGIN, dpi)).max(0));
-    let text_max = (max_w - pad_l - gap - cap_w - inset).max(px_at(40, dpi));
-    let text_w = crate::ui::text_width_at(text, OFFER_FONT, FONT_WEIGHT, dpi).min(text_max);
-    let pill_w = pad_l + text_w + gap + cap_w + inset;
+    let text_max = (max_w - (probe.geometry.pill.right - probe.geometry.pill.left)).max(px_at(40, dpi));
+    let text_w = crate::ui::text_width_at(text, font, FONT_WEIGHT, dpi).min(text_max);
+    let capsule = offer_pill::capsule_layout(text_w, cap_w, size, dpi);
+    let geometry = capsule.geometry;
+    let (pill_w, pill_h) = (
+        geometry.pill.right - geometry.pill.left,
+        geometry.pill.bottom - geometry.pill.top,
+    );
 
     // The text box's colour decides the lit edge; the app's theme stands in
     // when the screen cannot be read.
@@ -856,59 +989,47 @@ unsafe fn offer_layout(
     });
     let palette = offer_pill::palette(offer_style(), dark_box, accent, contrast);
 
-    let rc = |l: i32, t: i32, r: i32, b: i32| RECT {
-        left: l,
-        top: t,
-        right: r,
-        bottom: b,
+    let rc = |a: Area| RECT {
+        left: a.left,
+        top: a.top,
+        right: a.right,
+        bottom: a.bottom,
     };
-    let (w, h) = (pill_w + 2 * pad, pill_h + 2 * pad);
-    let cap_left = pad + pad_l + text_w + gap;
-    let cap_top = pad + inset;
     let layout = OfferLayout {
-        geometry: Geometry {
-            w,
-            h,
-            pill: Area {
-                left: pad,
-                top: pad,
-                right: pad + pill_w,
-                bottom: pad + pill_h,
-            },
-            cap: Area {
-                left: cap_left,
-                top: cap_top,
-                right: cap_left + cap_w,
-                bottom: cap_top + cap_h,
-            },
-            cap_radius: px_at(6, dpi),
-            shadow_dy: px_at(2, dpi),
-            shadow_blur: px_at(7, dpi),
-        },
+        geometry,
         palette,
-        text_rc: rc(pad + pad_l, pad, pad + pad_l + text_w, pad + pill_h),
-        cap_rc: rc(cap_left, cap_top, cap_left + cap_w, cap_top + cap_h),
+        text_rc: rc(capsule.text),
+        cap_rc: rc(geometry.cap),
+        font,
     };
 
     let work = area(wa);
     let at = match anchor {
+        // The word's start: the capsule's left edge is there.
         Anchor::WordStart(r) => {
-            offer_pill::offer_origin_on_line(r.left, r.top, r.bottom, (pill_w, pill_h), work)
+            let field = crate::caret::field_rect(r).map(area);
+            let p = offer_pill::place_pill_in(r.left, area(r), (pill_w, pill_h), work, dpi, field);
+            (p.left, p.top)
         }
-        // No word start known: the pill's right edge is at the cursor.
-        Anchor::Near(r) => offer_pill::offer_origin_on_line(
-            r.left - pill_w,
-            r.top,
-            r.bottom,
-            (pill_w, pill_h),
-            work,
-        ),
+        // No word start known: the capsule's right edge is at the cursor.
+        Anchor::Near(r) => {
+            let field = crate::caret::field_rect(r).map(area);
+            let p = offer_pill::place_pill_in(
+                r.left - pill_w,
+                area(r),
+                (pill_w, pill_h),
+                work,
+                dpi,
+                field,
+            );
+            (p.left, p.top)
+        }
         Anchor::Corner | Anchor::Caret => {
             let m = px_at(MARGIN, dpi);
             (wa.right - pill_w - m, wa.bottom - pill_h - m)
         }
     };
-    (layout, (at.0 - pad, at.1 - pad))
+    (layout, (at.0 - geometry.pill.left, at.1 - geometry.pill.top))
 }
 
 /// Paint an offer into the bitmap at `bits`: GDI draws the glyphs white on
@@ -935,17 +1056,19 @@ unsafe fn render_offer(hdc: HDC, layout: &OfferLayout, bits: *mut u8) {
     TEXT.with(|t| {
         draw(
             &t.borrow(),
-            OFFER_FONT,
+            layout.font,
             layout.text_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
         )
     });
-    draw(
-        CAP_LABEL,
-        CAP_FONT,
-        layout.cap_rc,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-    );
+    if layout.cap_rc.right > layout.cap_rc.left {
+        draw(
+            CAP_LABEL,
+            CAP_FONT,
+            layout.cap_rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
     let _ = GdiFlush();
     let mut mask: Vec<u8> = px
         .chunks_exact(4)

@@ -82,6 +82,336 @@ pub fn offer_origin(word_left: i32, caret_top: i32, pill: (i32, i32), work: Area
     offer_origin_on_line(word_left, caret_top, caret_top + pill.1, pill, work)
 }
 
+/// A rectangle in screen pixels, as the placement rules below use it.
+pub type Rect = Area;
+
+// ---------------------------------------------------------------------------
+// One look for everything that pops up (docs/superpowers/specs/
+// 2026-11-15-transient-feedback-design.md): the feedback level, the order in
+// which capsules replace one another, where a capsule sits relative to the
+// text cursor, and how long a capsule fades. All pure, so they are tested
+// without a screen and measured against real windows by the e2e capture.
+// ---------------------------------------------------------------------------
+
+/// How much RightType puts on the screen next to what is typed. One setting
+/// in place of a handful of switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum FeedbackLevel {
+    /// The correction effect and offers only.
+    Minimal,
+    /// Adds the language tag when RightType switches the layout.
+    #[default]
+    Normal,
+    /// Adds the preview of the word being typed.
+    Detailed,
+}
+
+/// The kinds of thing RightType puts at the text cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayKind {
+    /// The correction effect on the word.
+    Effect,
+    /// An offer Tab takes.
+    Offer,
+    /// The TH / EN tag after a layout switch.
+    LanguageTag,
+    /// The preview of the word being typed.
+    Preview,
+}
+
+impl FeedbackLevel {
+    /// Every level, in the order Settings steps through them.
+    pub const ALL: [FeedbackLevel; 3] = [
+        FeedbackLevel::Minimal,
+        FeedbackLevel::Normal,
+        FeedbackLevel::Detailed,
+    ];
+
+    /// The name kept in the settings file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            FeedbackLevel::Minimal => "minimal",
+            FeedbackLevel::Normal => "normal",
+            FeedbackLevel::Detailed => "detailed",
+        }
+    }
+
+    /// The level a settings file names; anything else is Normal.
+    pub fn parse(name: &str) -> FeedbackLevel {
+        Self::ALL
+            .into_iter()
+            .find(|l| l.name() == name.trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    }
+
+    /// The level the old "Hints at the text cursor" switch stood for: Normal
+    /// when it was on, Minimal when off.
+    pub const fn from_hints(on: bool) -> FeedbackLevel {
+        if on {
+            FeedbackLevel::Normal
+        } else {
+            FeedbackLevel::Minimal
+        }
+    }
+
+    /// The level for a settings file: its `feedback_level` when it names one,
+    /// else what its old `caret_hints` switch meant.
+    pub fn resolve(feedback_level: &str, caret_hints: bool) -> FeedbackLevel {
+        let named = feedback_level.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|l| l.name() == named)
+            .unwrap_or_else(|| Self::from_hints(caret_hints))
+    }
+
+    /// The level after this one, round and round.
+    pub fn next(self) -> FeedbackLevel {
+        let at = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
+
+    /// Whether this level shows `kind`.
+    pub const fn shows(self, kind: OverlayKind) -> bool {
+        match kind {
+            OverlayKind::Effect | OverlayKind::Offer => true,
+            OverlayKind::LanguageTag => !matches!(self, FeedbackLevel::Minimal),
+            OverlayKind::Preview => matches!(self, FeedbackLevel::Detailed),
+        }
+    }
+}
+
+/// What can ask for the one capsule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillKind {
+    Offer(crate::offers::OfferKind),
+    LanguageTag,
+    Preview,
+}
+
+/// Which of the capsules asking for the screen shows, as an index into
+/// `kinds`: one at a time, in the order snippet, symbol offer, wrong-layout
+/// suggestion, remembered line, long word, language tag, preview. The order
+/// among offers is [`crate::offers::winner`]'s, not a second copy of it; an
+/// offer is never replaced by a tag or a preview. The first of equals wins.
+pub fn overlay_priority(kinds: &[PillKind]) -> Option<usize> {
+    let offers: Vec<crate::offers::OfferKind> = kinds
+        .iter()
+        .filter_map(|k| match k {
+            PillKind::Offer(o) => Some(*o),
+            _ => None,
+        })
+        .collect();
+    if let Some(best) = crate::offers::winner(&offers) {
+        return kinds.iter().position(|k| *k == PillKind::Offer(best));
+    }
+    kinds
+        .iter()
+        .position(|k| *k == PillKind::LanguageTag)
+        .or_else(|| kinds.iter().position(|k| *k == PillKind::Preview))
+}
+
+/// How long a capsule fades in, and out (ms). The correction effect's own
+/// fade is the same.
+pub const FADE_MS: u32 = 120;
+/// The most a capsule moves while it appears (96-dpi pixels).
+pub const RISE_PX: i32 = 2;
+/// How long the language tag stays (ms).
+pub const TAG_MS: u32 = 450;
+/// The room kept between a capsule and the line it is about (96-dpi
+/// pixels): what the user asked for, "the Tab edge must not touch the caret".
+pub const CLEARANCE_PX: i32 = 8;
+/// The gap a capsule rests at: the clearance plus the [`RISE_PX`] it moves
+/// while appearing, so even the first frame keeps the clearance.
+pub const REST_GAP_PX: i32 = CLEARANCE_PX + RISE_PX;
+/// How far the cursor's rectangle is grown on every side before a capsule
+/// is kept off it (96-dpi pixels).
+pub const CARET_GROW_PX: i32 = 4;
+/// The key cap's distance from the capsule's edge, and from the text.
+pub const CAP_EDGE_PX: i32 = 6;
+pub const CAP_TEXT_PX: i32 = 4;
+/// A tag or a preview waits for this long without another key (ms).
+pub const QUIET_MS: u64 = 150;
+
+/// `px` 96-dpi pixels at `dpi`, rounded to the nearest pixel.
+pub fn scaled(px: i32, dpi: u32) -> i32 {
+    ((px as i64 * dpi.max(1) as i64 + 48) / 96) as i32
+}
+
+fn grown(rc: Rect, by: i32) -> Rect {
+    Rect {
+        left: rc.left - by,
+        top: rc.top - by,
+        right: rc.right + by,
+        bottom: rc.bottom + by,
+    }
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// Whether `pill` keeps the clearance from the text cursor `caret` at `dpi`:
+/// at least 8 px (scaled) between them vertically, and no overlap with the
+/// cursor's rectangle grown by 4 px (scaled) on every side.
+pub fn clearance_ok(pill: Rect, caret: Rect, dpi: u32) -> bool {
+    let gap = scaled(CLEARANCE_PX, dpi);
+    let vertical = pill.bottom + gap <= caret.top || pill.top >= caret.bottom + gap;
+    vertical && !overlaps(pill, grown(caret, scaled(CARET_GROW_PX, dpi)))
+}
+
+/// Where a capsule of `pill` (w, h) goes for a word starting at `word_left`
+/// on the line of `caret`: left edge at the word, above the line, below it
+/// with the same gap when there is no room above, always inside `work`, and
+/// never on the cursor (spec rule 2). When neither above nor below has room
+/// the capsule goes beside the cursor instead.
+pub fn place_pill(word_left: i32, caret: Rect, pill: (i32, i32), work: Rect, dpi: u32) -> Rect {
+    place_pill_in(word_left, caret, pill, work, dpi, None)
+}
+
+/// [`place_pill`] knowing the text field's rectangle: "above the line" must
+/// still be inside the field (a line at the very top of a page has the
+/// browser's toolbar above it, not text), so a capsule that would stick out
+/// above the field's top edge goes below the line with the same gap.
+pub fn place_pill_in(
+    word_left: i32,
+    caret: Rect,
+    pill: (i32, i32),
+    work: Rect,
+    dpi: u32,
+    field: Option<Rect>,
+) -> Rect {
+    let (w, h) = pill;
+    let gap = scaled(REST_GAP_PX, dpi);
+    let x = word_left.clamp(work.left, (work.right - w).max(work.left));
+    let at = |x: i32, y: i32| Rect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
+    let above = caret.top - gap - h;
+    let top_limit = field.map_or(work.top, |f| f.top.max(work.top));
+    if above >= top_limit {
+        return at(x, above);
+    }
+    let below = caret.bottom + gap;
+    if below + h <= work.bottom {
+        return at(x, below);
+    }
+    // No room above or below: beside the cursor, clear of its grown box.
+    let keep = scaled(CARET_GROW_PX, dpi) + scaled(CLEARANCE_PX, dpi);
+    let y = ((caret.top + caret.bottom - h) / 2).clamp(work.top, (work.bottom - h).max(work.top));
+    let left_of = caret.left - keep - w;
+    if left_of >= work.left {
+        return at(left_of, y);
+    }
+    let right_of = (caret.right + keep).min((work.right - w).max(work.left));
+    at(right_of, y)
+}
+
+/// The two sizes of the capsule family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapsuleSize {
+    /// The language tag.
+    Small,
+    /// The preview, and an offer with its key cap.
+    Normal,
+}
+
+/// A laid-out capsule: the bitmap geometry and where the text sits in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capsule {
+    pub geometry: Geometry,
+    pub text: Area,
+}
+
+/// Lay out a capsule for text `text_w` wide, with a key cap `cap_w` wide
+/// after it when there is one, at `dpi`. The bitmap is the capsule plus room
+/// for its shadow on every side. The key cap keeps [`CAP_EDGE_PX`] between
+/// its edge and the capsule's (right, top and bottom) and [`CAP_TEXT_PX`]
+/// or more between it and the text.
+pub fn capsule_layout(text_w: i32, cap_w: Option<i32>, size: CapsuleSize, dpi: u32) -> Capsule {
+    let s = |px: i32| scaled(px, dpi);
+    let shadow_pad = s(9);
+    let (pill_h, pad_l, pad_r) = match size {
+        CapsuleSize::Small => (s(24), s(10), s(10)),
+        CapsuleSize::Normal => (s(30), s(14), s(14)),
+    };
+    let inset = s(CAP_EDGE_PX);
+    let gap = s(10).max(s(CAP_TEXT_PX));
+    let pill_w = match cap_w {
+        Some(cw) => pad_l + text_w + gap + cw + inset,
+        None => pad_l + text_w + pad_r,
+    };
+    let (w, h) = (pill_w + 2 * shadow_pad, pill_h + 2 * shadow_pad);
+    let cap_area = match cap_w {
+        Some(cw) => {
+            let left = shadow_pad + pad_l + text_w + gap;
+            Area {
+                left,
+                top: shadow_pad + inset,
+                right: left + cw,
+                bottom: shadow_pad + pill_h - inset,
+            }
+        }
+        None => Area {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+    };
+    Capsule {
+        geometry: Geometry {
+            w,
+            h,
+            pill: Area {
+                left: shadow_pad,
+                top: shadow_pad,
+                right: shadow_pad + pill_w,
+                bottom: shadow_pad + pill_h,
+            },
+            cap: cap_area,
+            cap_radius: s(6),
+            shadow_dy: s(2),
+            shadow_blur: s(7),
+        },
+        text: Area {
+            left: shadow_pad + pad_l,
+            top: shadow_pad,
+            right: shadow_pad + pad_l + text_w,
+            bottom: shadow_pad + pill_h,
+        },
+    }
+}
+
+/// What to do with a tag or preview asked for after the key at
+/// `requested_key_ms` (all times in one clock, in ms).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quiet {
+    /// Not yet: look again after this many ms.
+    Wait(u64),
+    /// No key for [`QUIET_MS`]: show it.
+    Show,
+    /// Another key came first: do not show it.
+    Drop,
+}
+
+/// Rule 7, no pop while typing fast: a tag or preview is not shown when the
+/// next key arrives within 150 ms of the one that asked for it. Offers and
+/// the correction effect do not ask this.
+pub fn quiet_check(requested_key_ms: u64, latest_key_ms: u64, now_ms: u64) -> Quiet {
+    if latest_key_ms > requested_key_ms {
+        return Quiet::Drop;
+    }
+    let since = now_ms.saturating_sub(latest_key_ms);
+    if since >= QUIET_MS {
+        Quiet::Show
+    } else {
+        Quiet::Wait(QUIET_MS - since)
+    }
+}
+
 /// Colours of a pill: RGB and an opacity from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tint(pub (u8, u8, u8), pub f32);
@@ -225,7 +555,12 @@ pub fn compose(geometry: Geometry, palette: Palette, mask: &[u8]) -> Vec<u8> {
             if inside > 0.0 {
                 over(&mut px, palette.fill.0, palette.fill.1 * inside);
                 // The key cap.
-                let dc = sdf(fx, fy, geometry.cap, geometry.cap_radius as f32);
+                let has_cap = geometry.cap.right > geometry.cap.left;
+                let dc = if has_cap {
+                    sdf(fx, fy, geometry.cap, geometry.cap_radius as f32)
+                } else {
+                    1.0e6
+                };
                 let cap = cover(dc);
                 over(
                     &mut px,

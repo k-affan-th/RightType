@@ -42,8 +42,16 @@ pub struct Config {
     /// Per-app modes: executable name → `auto` / `suggest` / `manual` / `off`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub app_modes: BTreeMap<String, String>,
-    /// TH/EN tag and Suggest hints next to the text cursor.
+    /// The old switch for the TH/EN tag and hints next to the text cursor:
+    /// still read, and kept in step with `feedback_level` (on is Normal or
+    /// Detailed, off is Minimal) so an older RightType reads it too.
     pub caret_hints: bool,
+    /// How much RightType puts at the text cursor
+    /// (`righttype::offer_pill::FeedbackLevel` by name: `minimal`, `normal`,
+    /// `detailed`). Empty is Normal, or what `caret_hints` says when that is
+    /// off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub feedback_level: String,
     /// Switch to each field's usual language on focus (opt-in).
     pub predict_layout: bool,
     /// Keep two counts per day for the 7-day view (opt-in).
@@ -237,6 +245,7 @@ impl Default for Config {
             language: None,
             app_modes: BTreeMap::new(),
             caret_hints: true,
+            feedback_level: String::new(),
             predict_layout: false,
             keep_stats: false,
             keep_notices: true,
@@ -339,7 +348,10 @@ pub fn apply(cfg: &Config) {
     learn::set_enabled(cfg.learn);
     safety::set_custom_list(cfg.custom_blacklist.clone());
     set_language(cfg.language.as_deref().and_then(Lang::from_code));
-    crate::caret::set_enabled(cfg.caret_hints);
+    crate::caret::set_level(righttype::offer_pill::FeedbackLevel::resolve(
+        &cfg.feedback_level,
+        cfg.caret_hints,
+    ));
     crate::manual::set_clipboard_fallback(cfg.selection_via_clipboard);
     hook::set_caps_mode(cfg.caps_mode_effective());
     hook::set_caps_hold_ms(cfg.caps_hold_ms_effective());
@@ -451,6 +463,7 @@ struct Shared {
     hotkeys: BTreeMap<String, String>,
     snippets: Vec<SnippetConfig>,
     caret_hints: bool,
+    feedback_level: String,
     fix_spelling: bool,
     caps_mode: Option<String>,
     caps_hold_ms: Option<u32>,
@@ -471,6 +484,7 @@ impl Shared {
             hotkeys: cfg.hotkeys.clone(),
             snippets: cfg.snippets.clone(),
             caret_hints: cfg.caret_hints,
+            feedback_level: cfg.feedback_level.clone(),
             fix_spelling: cfg.fix_spelling,
             caps_mode: cfg.caps_mode.clone(),
             caps_hold_ms: cfg.caps_hold_ms,
@@ -488,6 +502,7 @@ impl Shared {
         cfg.hotkeys = self.hotkeys;
         cfg.snippets = self.snippets;
         cfg.caret_hints = self.caret_hints;
+        cfg.feedback_level = self.feedback_level;
         cfg.fix_spelling = self.fix_spelling;
         cfg.caps_mode = self.caps_mode;
         cfg.caps_hold_ms = self.caps_hold_ms;
@@ -641,7 +656,11 @@ pub fn snapshot() -> Config {
             .into_iter()
             .map(|(exe, mode)| (exe, mode.name().to_string()))
             .collect(),
-        caret_hints: crate::caret::is_enabled(),
+        caret_hints: crate::caret::level() != righttype::offer_pill::FeedbackLevel::Minimal,
+        feedback_level: match crate::caret::level() {
+            righttype::offer_pill::FeedbackLevel::Normal => String::new(),
+            other => other.name().to_string(),
+        },
         selection_via_clipboard: crate::manual::clipboard_fallback(),
         caps_mode: match hook::caps_mode() {
             CapsMode::Off => None,
