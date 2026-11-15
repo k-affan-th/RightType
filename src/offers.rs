@@ -201,6 +201,8 @@ pub struct WorkerTook {
     /// The window and focus generation the take was queued in.
     pub hwnd: isize,
     pub generation: u64,
+    /// Keys were held (and will be typed again) during this take.
+    pub keys_held: bool,
 }
 
 /// What of a finished take still applies where the hook is now.
@@ -211,38 +213,93 @@ pub struct ApplyPlan {
     /// The older offers' places, Undo and the keyboard language: only for the
     /// field the take was made in.
     pub here: bool,
+    /// Set Undo for it: only in the field it was made in, and only if no key
+    /// was typed again after it (the record would count from the wrong end).
+    pub undo: bool,
 }
 
 /// Decide what applies for `took`, given the window and focus generation now.
-pub fn apply_plan(took: &WorkerTook, now: (isize, u64)) -> ApplyPlan {
+pub fn apply_plan(took: &WorkerTook, now: (isize, u64), replayed: bool) -> ApplyPlan {
+    let here = (took.hwnd, took.generation) == now;
     ApplyPlan {
         count: true,
-        here: (took.hwnd, took.generation) == now,
+        here,
+        undo: here && !replayed && !took.keys_held,
     }
 }
 
 /// How long keys are held while an offer is being taken.
 pub const HOLD_LONGEST: Duration = Duration::from_millis(1600);
 
-/// How many keys are held.
+/// How many keys are held before the hold is given up (the take is abandoned
+/// and the keys are typed again while more may still arrive).
 pub const HOLD_KEYS: usize = 64;
+
+/// Most keys a hold keeps at all; past it a key goes straight on.
+pub const HOLD_HARD_CAP: usize = 256;
+
+/// Modifier state of a key event, as a bit set.
+pub const MOD_CTRL: u8 = 1;
+pub const MOD_ALT: u8 = 2;
+pub const MOD_SHIFT: u8 = 4;
+pub const MOD_WIN: u8 = 8;
 
 /// A key the typist pressed while an offer was being taken, kept to be typed
 /// after the edit, in the order it came.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeldKey {
-    /// A character, as the keyboard it was typed on made it (typed again as
-    /// that character, whatever keyboard is on then).
+    /// A character, resolved when it was pressed (with the Shift and CapsLock
+    /// it was pressed with, on the keyboard it was typed on): typed again as
+    /// that character, with no Shift events.
     Char(char),
-    /// A key event as it came: a key going down or up. `chord` is a
-    /// non-modifier key pressed with Ctrl, Alt or Win down.
+    /// A key event as it came (a chord, or a key that makes no character).
+    /// `mods` is what was held with it; typing it again presses them around
+    /// it. `chord`: pressed with Ctrl, Alt or Win.
     Raw {
         vk: u16,
         scan: u16,
         extended: bool,
         up: bool,
         chord: bool,
+        mods: u8,
     },
+}
+
+/// Shift, Ctrl, Alt and Win keys (either side). They are never held.
+pub fn is_modifier_vk(vk: u16) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
+}
+
+/// What to keep of a key event during a hold, if anything. A lone modifier
+/// passes (it is never held or typed again: a held Shift would not shape the
+/// characters pressed meanwhile, which are resolved when pressed). `ch` is
+/// the character the key makes now, when it makes one. The release of a key
+/// is kept only if its press was (the caller checks `has_down`).
+pub fn to_held(
+    vk: u16,
+    scan: u16,
+    extended: bool,
+    up: bool,
+    mods: u8,
+    ch: Option<char>,
+) -> Option<HeldKey> {
+    if is_modifier_vk(vk) {
+        return None;
+    }
+    let chord = mods & (MOD_CTRL | MOD_ALT | MOD_WIN) != 0;
+    if !up && !chord {
+        if let Some(c) = ch {
+            return Some(HeldKey::Char(c));
+        }
+    }
+    Some(HeldKey::Raw {
+        vk,
+        scan,
+        extended,
+        up,
+        chord: chord && !up,
+        mods,
+    })
 }
 
 /// What to do with the key just offered to a [`KeyHold`].
@@ -250,27 +307,40 @@ pub enum HeldKey {
 pub enum HoldVerdict {
     /// Kept: the hook swallows it.
     Held,
-    /// Not kept, and the hold is over: the keys held so far are typed, in
-    /// order, and then this key goes on to the app.
+    /// The hold is over (or full): the key goes on to the app.
     Release,
 }
 
 /// The keys held while an offer is being taken (pure: no clock of its own, no
-/// OS). The hook owns one at a time and never waits on it.
+/// OS). One hold is one take: its `id` is the take's, and only that take's
+/// guard, worker and replay act on it. The hook owns at most one and never
+/// waits on it.
 #[derive(Debug)]
 pub struct KeyHold {
+    id: u64,
     begun: Instant,
     held: Vec<HeldKey>,
     abandoned: bool,
+    had_keys: bool,
+    replaying: bool,
+    finished: bool,
 }
 
 impl KeyHold {
-    pub fn new(now: Instant) -> Self {
+    pub fn new(id: u64, now: Instant) -> Self {
         Self {
+            id,
             begun: now,
             held: Vec::new(),
             abandoned: false,
+            had_keys: false,
+            replaying: false,
+            finished: false,
         }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The hold has lasted [`HOLD_LONGEST`].
@@ -278,19 +348,23 @@ impl KeyHold {
         now.saturating_duration_since(self.begun) >= HOLD_LONGEST
     }
 
-    /// Offer a key. Past [`HOLD_LONGEST`], or with [`HOLD_KEYS`] held, the
-    /// hold is given up (the take is abandoned) and the key is not kept. A
-    /// chord is kept, in its place, and also abandons the take: the worker
-    /// stops at its next checkpoint.
+    /// Time is up, or [`HOLD_KEYS`] are held: the keys must be typed again now.
+    pub fn overdue(&self, now: Instant) -> bool {
+        self.expired(now) || self.held.len() >= HOLD_KEYS
+    }
+
+    /// Keep a key. A hold that is over (finished) or full gives it back
+    /// (`Release`). Past [`HOLD_LONGEST`] or [`HOLD_KEYS`], or for a chord,
+    /// the take is abandoned; the key is kept, in its place.
     pub fn push(&mut self, key: HeldKey, now: Instant) -> HoldVerdict {
-        if self.expired(now) || self.held.len() >= HOLD_KEYS {
-            self.abandoned = true;
+        if self.finished || self.held.len() >= HOLD_HARD_CAP {
             return HoldVerdict::Release;
         }
-        if matches!(key, HeldKey::Raw { chord: true, .. }) {
+        if self.overdue(now) || matches!(key, HeldKey::Raw { chord: true, .. }) {
             self.abandoned = true;
         }
         self.held.push(key);
+        self.had_keys = true;
         HoldVerdict::Held
     }
 
@@ -306,17 +380,60 @@ impl KeyHold {
             .unwrap_or(false)
     }
 
+    /// Give the take up (the worker stops at its next step).
+    pub fn abandon(&mut self) {
+        self.abandoned = true;
+    }
+
     pub fn is_abandoned(&self) -> bool {
         self.abandoned
+    }
+
+    /// Some key was held during this take (even if typed again already).
+    pub fn had_keys(&self) -> bool {
+        self.had_keys
     }
 
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
     }
 
+    /// Claim the typing again of the held keys: true once.
+    pub fn start_replay(&mut self) -> bool {
+        !std::mem::replace(&mut self.replaying, true)
+    }
+
+    pub fn is_replaying(&self) -> bool {
+        self.replaying
+    }
+
     /// The held keys, in the order they came; none are left.
     pub fn drain(&mut self) -> Vec<HeldKey> {
         std::mem::take(&mut self.held)
+    }
+
+    /// If nothing is held, end the hold, at once, so that a key can neither be
+    /// lost between the last drain and the end nor overtake a held one: true
+    /// when it ended. (Call with the hold's lock held, drop the hold after.)
+    pub fn finish_if_empty(&mut self) -> bool {
+        if self.held.is_empty() {
+            self.finished = true;
+        }
+        self.finished
+    }
+}
+
+/// A take's guard may act on `hold` only if it is that take's own hold.
+pub fn owns(hold: Option<&KeyHold>, id: u64) -> bool {
+    hold.is_some_and(|h| h.id() == id)
+}
+
+/// Whether the take `id` must stop: given up, or its hold is gone or another
+/// take's (the hook ended it, or a later take began).
+pub fn abandoned_for(hold: Option<&KeyHold>, id: u64) -> bool {
+    match hold {
+        Some(h) if h.id() == id => h.is_abandoned(),
+        _ => true,
     }
 }
 
@@ -349,20 +466,22 @@ mod tests {
             retyped_after: None,
             hwnd,
             generation,
+            keys_held: false,
         }
     }
 
     #[test]
     fn a_take_from_another_field_counts_but_does_not_touch_this_one() {
         let t = took(10, 3, "a");
-        assert_eq!(apply_plan(&t, (10, 3)), ApplyPlan { count: true, here: true });
-        assert_eq!(apply_plan(&t, (10, 4)), ApplyPlan { count: true, here: false });
-        assert_eq!(apply_plan(&t, (11, 3)), ApplyPlan { count: true, here: false });
+        let plan = |here| ApplyPlan { count: true, here, undo: here };
+        assert_eq!(apply_plan(&t, (10, 3), false), plan(true));
+        assert_eq!(apply_plan(&t, (10, 4), false), plan(false));
+        assert_eq!(apply_plan(&t, (11, 3), false), plan(false));
     }
 
     /// What the hook does with a finished take, as a list of effects.
     fn effects(took: &WorkerTook, now: (isize, u64)) -> Vec<String> {
-        let plan = apply_plan(took, now);
+        let plan = apply_plan(took, now, false);
         let mut out = Vec::new();
         if plan.count {
             out.push(format!("count {}", *took.original));
@@ -397,41 +516,58 @@ mod tests {
             extended: false,
             up,
             chord,
+            mods: 0,
         }
+    }
+
+    fn hold(t0: Instant) -> KeyHold {
+        KeyHold::new(1, t0)
     }
 
     #[test]
     fn a_hold_keeps_keys_in_order_and_drains_them() {
         let t0 = Instant::now();
-        let mut hold = KeyHold::new(t0);
+        let mut hold = hold(t0);
         assert!(hold.is_empty());
         for c in ['a', 'b', 'c'] {
             assert_eq!(hold.push(ch(c), t0), HoldVerdict::Held);
         }
         assert_eq!(hold.drain(), vec![ch('a'), ch('b'), ch('c')]);
-        assert!(hold.is_empty() && !hold.is_abandoned());
+        assert!(hold.is_empty() && !hold.is_abandoned() && hold.had_keys());
     }
 
     #[test]
-    fn the_65th_key_releases_and_the_first_64_come_out_in_order() {
+    fn the_65th_key_is_kept_in_order_and_the_take_is_abandoned() {
         let t0 = Instant::now();
-        let mut hold = KeyHold::new(t0);
+        let mut hold = hold(t0);
         for i in 0..HOLD_KEYS {
             let c = char::from_u32('A' as u32 + i as u32).unwrap();
             assert_eq!(hold.push(ch(c), t0), HoldVerdict::Held, "key {i}");
         }
-        assert_eq!(hold.push(ch('z'), t0), HoldVerdict::Release);
+        assert!(!hold.is_abandoned());
+        assert!(hold.overdue(t0), "64 held: type them again now");
+        assert_eq!(hold.push(ch('z'), t0), HoldVerdict::Held);
         assert!(hold.is_abandoned());
         let out = hold.drain();
-        assert_eq!(out.len(), HOLD_KEYS);
+        assert_eq!(out.len(), HOLD_KEYS + 1);
         assert_eq!(out[0], ch('A'));
-        assert_eq!(out[HOLD_KEYS - 1], ch(char::from_u32('A' as u32 + 63).unwrap()));
+        assert_eq!(out[HOLD_KEYS], ch('z'), "the 65th is last, never first");
+    }
+
+    #[test]
+    fn the_hard_cap_gives_a_key_back() {
+        let t0 = Instant::now();
+        let mut hold = hold(t0);
+        for _ in 0..HOLD_HARD_CAP {
+            assert_eq!(hold.push(ch('x'), t0), HoldVerdict::Held);
+        }
+        assert_eq!(hold.push(ch('y'), t0), HoldVerdict::Release);
     }
 
     #[test]
     fn expired_is_exactly_1_6_seconds() {
         let t0 = Instant::now();
-        let hold = KeyHold::new(t0);
+        let hold = hold(t0);
         assert!(!hold.expired(t0 + Duration::from_millis(1599)));
         assert!(hold.expired(t0 + Duration::from_millis(1600)));
         assert!(hold.expired(t0 + Duration::from_secs(5)));
@@ -440,49 +576,150 @@ mod tests {
     #[test]
     fn a_chord_abandons_the_take_and_is_queued_after_the_keys_before_it() {
         let t0 = Instant::now();
-        let mut hold = KeyHold::new(t0);
+        let mut hold = hold(t0);
         assert_eq!(hold.push(ch('x'), t0), HoldVerdict::Held);
-        assert_eq!(hold.push(raw(0x11, false, false), t0), HoldVerdict::Held); // Ctrl down
-        assert!(!hold.is_abandoned(), "Ctrl alone is not a chord");
-        assert_eq!(hold.push(raw(0x41, false, true), t0), HoldVerdict::Held); // Ctrl+A
+        let ctrl_a = HeldKey::Raw {
+            vk: 0x41,
+            scan: 0,
+            extended: false,
+            up: false,
+            chord: true,
+            mods: MOD_CTRL,
+        };
+        assert_eq!(hold.push(ctrl_a.clone(), t0), HoldVerdict::Held);
         assert!(hold.is_abandoned());
         assert_eq!(hold.push(ch('y'), t0), HoldVerdict::Held);
-        assert_eq!(
-            hold.drain(),
-            vec![ch('x'), raw(0x11, false, false), raw(0x41, false, true), ch('y')]
-        );
+        assert_eq!(hold.drain(), vec![ch('x'), ctrl_a, ch('y')]);
     }
 
     #[test]
     fn key_ups_ride_in_order_when_their_down_is_held() {
         let t0 = Instant::now();
-        let mut hold = KeyHold::new(t0);
-        assert!(!hold.has_down(0x10));
-        hold.push(raw(0x10, false, false), t0); // Shift down
-        assert!(hold.has_down(0x10));
-        assert!(!hold.has_down(0x41));
-        hold.push(ch('A'), t0);
-        hold.push(raw(0x10, true, false), t0); // Shift up
-        assert!(!hold.has_down(0x10), "released");
+        let mut hold = hold(t0);
+        assert!(!hold.has_down(0x0D));
+        hold.push(raw(0x0D, false, false), t0); // Enter down
+        assert!(hold.has_down(0x0D));
+        hold.push(ch('a'), t0);
+        hold.push(raw(0x0D, true, false), t0); // Enter up
+        assert!(!hold.has_down(0x0D), "released");
         assert_eq!(
             hold.drain(),
-            vec![raw(0x10, false, false), ch('A'), raw(0x10, true, false)]
+            vec![raw(0x0D, false, false), ch('a'), raw(0x0D, true, false)]
         );
+    }
+
+    #[test]
+    fn a_capital_typed_during_a_hold_is_kept_as_the_capital() {
+        // The hook resolves the character when the key goes down, with the
+        // live Shift: Shift+a is 'A'. Shift itself is not held.
+        let a = to_held(0x41, 30, false, false, MOD_SHIFT, Some('A'));
+        assert_eq!(a, Some(HeldKey::Char('A')));
+        let t0 = Instant::now();
+        let mut hold = hold(t0);
+        hold.push(a.unwrap(), t0);
+        assert_eq!(hold.drain(), vec![ch('A')]);
+    }
+
+    #[test]
+    fn a_lone_modifier_passes_unheld() {
+        for vk in [0x10u16, 0xA0, 0xA1, 0x11, 0xA2, 0x12, 0xA4, 0xA5, 0x5B] {
+            assert_eq!(to_held(vk, 0, false, false, 0, None), None, "{vk:#x} down");
+            assert_eq!(to_held(vk, 0, false, true, 0, None), None, "{vk:#x} up");
+        }
+    }
+
+    #[test]
+    fn chords_and_keys_without_a_character_are_held_as_key_events() {
+        let ctrl_a = to_held(0x41, 30, false, false, MOD_CTRL, Some('a')).unwrap();
+        assert!(matches!(ctrl_a, HeldKey::Raw { chord: true, mods: MOD_CTRL, .. }));
+        let enter = to_held(0x0D, 28, false, false, 0, None).unwrap();
+        assert!(matches!(enter, HeldKey::Raw { chord: false, up: false, .. }));
+        let shift_left = to_held(0x25, 75, true, false, MOD_SHIFT, None).unwrap();
+        assert!(matches!(shift_left, HeldKey::Raw { chord: false, mods: MOD_SHIFT, .. }));
+        let up = to_held(0x41, 30, false, true, MOD_CTRL, Some('a')).unwrap();
+        assert!(matches!(up, HeldKey::Raw { up: true, chord: false, .. }));
     }
 
     #[test]
     fn a_hung_worker_cannot_hold_keys_past_1_6_seconds() {
         // Nobody drains: the worker never answers.
         let t0 = Instant::now();
-        let mut hold = KeyHold::new(t0);
+        let mut hold = hold(t0);
         hold.push(ch('a'), t0 + Duration::from_millis(100));
         hold.push(ch('b'), t0 + Duration::from_millis(900));
         let later = t0 + Duration::from_millis(1700);
         assert!(hold.expired(later), "the hook asks this first on every key");
-        assert_eq!(hold.push(ch('c'), later), HoldVerdict::Release);
+        // The hook keeps the key too (it joins the list) and types them all.
+        assert_eq!(hold.push(ch('c'), later), HoldVerdict::Held);
         assert!(hold.is_abandoned());
-        // The held keys come out first, in order, then 'c' goes on.
-        assert_eq!(hold.drain(), vec![ch('a'), ch('b')]);
+        assert_eq!(hold.drain(), vec![ch('a'), ch('b'), ch('c')]);
+    }
+
+    #[test]
+    fn the_hold_ends_only_when_nothing_is_left_and_then_keys_go_on() {
+        let t0 = Instant::now();
+        let mut hold = hold(t0);
+        hold.push(ch('a'), t0);
+        assert!(!hold.finish_if_empty(), "a key is still held");
+        // A key arrives while the last batch is being typed.
+        assert_eq!(hold.drain(), vec![ch('a')]);
+        hold.push(ch('b'), t0);
+        assert!(!hold.finish_if_empty(), "b came in after the drain: not lost");
+        assert_eq!(hold.drain(), vec![ch('b')]);
+        assert!(hold.finish_if_empty());
+        // Over: the next key is not kept, it goes on (after everything held).
+        assert_eq!(hold.push(ch('c'), t0), HoldVerdict::Release);
+    }
+
+    #[test]
+    fn typing_again_is_claimed_once() {
+        let mut hold = hold(Instant::now());
+        assert!(hold.start_replay());
+        assert!(!hold.start_replay());
+        assert!(hold.is_replaying());
+    }
+
+    #[test]
+    fn one_takes_abandon_does_not_leak_into_the_next() {
+        // The hook starts a take only when no hold exists; each has its own
+        // state and id.
+        let t0 = Instant::now();
+        let mut old = KeyHold::new(7, t0);
+        old.push(raw(0x41, false, true), t0);
+        assert!(old.is_abandoned());
+        let fresh = KeyHold::new(8, t0);
+        assert!(!fresh.is_abandoned());
+        assert_ne!(old.id(), fresh.id());
+    }
+
+    #[test]
+    fn a_guard_acts_only_on_its_own_hold() {
+        // The rule the hook applies (`take_owns`): same id, nothing else.
+        let hold = KeyHold::new(8, Instant::now());
+        assert!(owns(Some(&hold), 8));
+        assert!(!owns(Some(&hold), 7), "an old guard cannot end a new take");
+        assert!(!owns(None, 8));
+    }
+
+    #[test]
+    fn a_take_whose_hold_is_gone_or_is_not_its_own_counts_as_abandoned() {
+        let mut hold = KeyHold::new(8, Instant::now());
+        assert!(!abandoned_for(Some(&hold), 8));
+        hold.abandon();
+        assert!(abandoned_for(Some(&hold), 8));
+        assert!(abandoned_for(Some(&hold), 9), "a later take's hold is not mine");
+        assert!(abandoned_for(None, 8), "the hook already ended it");
+    }
+
+    #[test]
+    fn keys_replayed_after_a_take_mean_no_undo() {
+        let mut t = took(1, 1, "w");
+        let here = (1, 1);
+        assert!(apply_plan(&t, here, false).undo);
+        assert!(!apply_plan(&t, here, true).undo, "keys were typed again");
+        t.keys_held = true;
+        assert!(!apply_plan(&t, here, false).undo, "carried in the result");
+        assert!(apply_plan(&t, here, false).count && apply_plan(&t, here, false).here);
     }
 
     #[test]

@@ -75,6 +75,13 @@ def cases(t):
         lenient(t, f"offer: 3 keys typed while it is taken ({n} more)", f"{WORD} {more}",
                 [f"{FIXED} {more}{tail}" for tail in ("abc", "abแ", "aิแ", "ฟิแ")],
                 [lambda: (accept(), fs.type_keys("abc"))])
+    # A capital typed while it is taken keeps its case (Shift itself is not
+    # held; the character is resolved when the key goes down). If the key
+    # comes after the take is done it meets the Thai keyboard: Shift+a is ฤ.
+    more = "x" * 10
+    lenient(t, "offer: a capital typed while it is taken", f"{WORD} {more}",
+            [f"{FIXED} {more}A", f"{FIXED} {more}ฤ"],
+            [lambda: (accept(), fs.tap(ord("A"), fs.SHIFT))])
     # A chord typed while it is taken: held in its place (Ctrl down, A, Ctrl up),
     # the take stops, and the chord then acts on the whole field: x replaces all.
     lenient(t, "offer: Ctrl+A typed while it is taken", f"{WORD} " + "x" * 10, ["x", "ป"],

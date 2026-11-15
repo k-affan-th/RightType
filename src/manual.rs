@@ -475,7 +475,7 @@ unsafe fn take_offer(
         }
         // First, what the hook still has before the caret: the word and what
         // followed are deleted and written again, after the screen is checked.
-        if crate::hook::take_abandoned() {
+        if guard.abandoned() {
             return None;
         }
         if let Some(rest) = typed_after.as_ref() {
@@ -484,7 +484,7 @@ unsafe fn take_offer(
                 rest,
             ) {
                 let text = zeroize::Zeroizing::new(text);
-                if crate::hook::take_abandoned() {
+                if guard.abandoned() {
                     return None;
                 }
                 let on_screen = zeroize::Zeroizing::new(format!("{}{}", *original, **rest));
@@ -514,12 +514,12 @@ unsafe fn take_offer(
             if attempt > 0 {
                 thread::sleep(Duration::from_millis(150));
             }
-            !crate::hook::take_abandoned() && focus::select_in_field(&original, nth) && selection_is(&original)
+            !guard.abandoned() && focus::select_in_field(&original, nth) && selection_is(&original)
         });
-        if !selected || !same_context(hwnd, focus_generation) || crate::hook::take_abandoned() {
+        if !selected || !same_context(hwnd, focus_generation) || guard.abandoned() {
             return None;
         }
-        if crate::hook::take_abandoned() || !crate::inject::apply(0, &corrected, None) {
+        if guard.abandoned() || !crate::inject::apply(0, &corrected, None) {
             return None;
         }
         // The caret is after the new word now; the text typed after it is
@@ -557,6 +557,7 @@ unsafe fn take_offer(
             retyped_after: if retyped { typed_after.clone() } else { None },
             hwnd,
             generation: focus_generation,
+            keys_held: guard.had_keys(),
         });
     } else {
         crate::hook::trace_note("offer: dropped, the word could not be taken");
@@ -565,11 +566,16 @@ unsafe fn take_offer(
     drop(guard);
 }
 
-/// Type again the keys the hook held during a take, in order: a character as
-/// that character (Unicode, whatever keyboard is on now), a key event as the
-/// key event, tagged so the hook handles it as the typist's own.
+/// Most events in one `SendInput`.
+const REPLAY_BATCH: usize = 16;
+
+/// Type again the keys the hook held during a take, in order, in batches of at
+/// most [`REPLAY_BATCH`] events (on the replay thread): a character as that
+/// character (Unicode, whatever keyboard is on now, no Shift events), a key
+/// event as the key event with the modifiers it was pressed with, tagged so
+/// the hook handles it as the typist's own.
 pub unsafe fn type_held(keys: &[righttype::offers::HeldKey]) {
-    use righttype::offers::HeldKey;
+    use righttype::offers::{HeldKey, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
     use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
     let mut i = 0;
     while i < keys.len() {
@@ -601,26 +607,59 @@ pub unsafe fn type_held(keys: &[righttype::offers::HeldKey]) {
                         });
                     }
                 }
-                INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
-                SendInput(&inputs, size_of::<INPUT>() as i32);
-                INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
                 text.zeroize();
-            }
-            HeldKey::Raw {
-                vk,
-                scan,
-                extended,
-                up,
-                ..
-            } => {
-                let mut input = key(*vk, *up);
-                input.Anonymous.ki.wScan = *scan;
-                input.Anonymous.ki.dwExtraInfo = crate::hook::HOLD_REPLAY_TAG;
-                if *extended {
-                    input.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+                for batch in inputs.chunks(REPLAY_BATCH) {
+                    INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
+                    SendInput(batch, size_of::<INPUT>() as i32);
+                    INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
                 }
-                SendInput(&[input], size_of::<INPUT>() as i32);
-                i += 1;
+            }
+            HeldKey::Raw { .. } => {
+                let mut inputs: Vec<INPUT> = Vec::new();
+                while let Some(HeldKey::Raw {
+                    vk,
+                    scan,
+                    extended,
+                    up,
+                    mods,
+                    ..
+                }) = keys.get(i)
+                {
+                    let held: Vec<u16> = [
+                        (MOD_CTRL, 0x11u16),
+                        (MOD_ALT, 0x12),
+                        (MOD_SHIFT, 0x10),
+                        (MOD_WIN, 0x5B),
+                    ]
+                    .iter()
+                    .filter(|(bit, _)| mods & bit != 0)
+                    .map(|(_, v)| *v)
+                    .collect();
+                    let event = |vk: u16, scan: u16, up: bool, extended: bool| {
+                        let mut input = key(vk, up);
+                        input.Anonymous.ki.wScan = scan;
+                        input.Anonymous.ki.dwExtraInfo = crate::hook::HOLD_REPLAY_TAG;
+                        if extended {
+                            input.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+                        }
+                        input
+                    };
+                    if *up {
+                        inputs.push(event(*vk, *scan, true, *extended));
+                        for m in held.iter().rev() {
+                            inputs.push(event(*m, 0, true, false));
+                        }
+                    } else {
+                        for m in &held {
+                            inputs.push(event(*m, 0, false, false));
+                        }
+                        inputs.push(event(*vk, *scan, false, *extended));
+                    }
+                    i += 1;
+                }
+                for batch in inputs.chunks(REPLAY_BATCH) {
+                    SendInput(batch, size_of::<INPUT>() as i32);
+                }
             }
         }
     }
