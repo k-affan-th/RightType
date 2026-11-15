@@ -557,7 +557,6 @@ unsafe fn take_offer(
             retyped_after: if retyped { typed_after.clone() } else { None },
             hwnd,
             generation: focus_generation,
-            keys_held: guard.had_keys(),
         });
     } else {
         crate::hook::trace_note("offer: dropped, the word could not be taken");
@@ -569,33 +568,71 @@ unsafe fn take_offer(
 /// Most events in one `SendInput`.
 const REPLAY_BATCH: usize = 16;
 
-/// Type again the keys the hook held during a take, in order, in batches of at
-/// most [`REPLAY_BATCH`] events (on the replay thread): a character as that
-/// character (Unicode, whatever keyboard is on now, no Shift events), a key
-/// event as the key event with the modifiers it was pressed with, tagged so
-/// the hook handles it as the typist's own.
+/// The modifiers (bits of `offers::MOD_*`) the replay has pressed and not yet
+/// released, so that a stopped replay can let them go.
+static REPLAY_PRESSED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn mod_bit(vk: u16) -> u8 {
+    use righttype::offers::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
+    match vk {
+        0x11 => MOD_CTRL,
+        0x12 => MOD_ALT,
+        0x10 => MOD_SHIFT,
+        0x5B => MOD_WIN,
+        _ => 0,
+    }
+}
+
+/// Release every modifier the replay pressed and has not released (a replay
+/// that panicked or stopped half way). Never presses anything.
+pub fn release_replay_modifiers() {
+    use std::sync::atomic::Ordering;
+    let pressed = REPLAY_PRESSED.swap(0, Ordering::SeqCst);
+    if pressed == 0 {
+        return;
+    }
+    let mut inputs: Vec<INPUT> = Vec::new();
+    for vk in [0x11u16, 0x12, 0x10, 0x5B] {
+        if pressed & mod_bit(vk) != 0 {
+            let mut input = key(vk, true);
+            input.Anonymous.ki.dwExtraInfo = righttype::offers::HOLD_REPLAY_TAG;
+            inputs.push(input);
+        }
+    }
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+/// Type again the keys the hook held during a take (on the replay thread):
+/// the events come from `offers::replay_events` (balanced: every modifier the
+/// replay presses it releases), sent in batches of at most [`REPLAY_BATCH`].
+/// A character is typed as that character (Unicode, whatever keyboard is on
+/// now, no Shift events); key events carry the replay tag so the hook handles
+/// them as the typist's own.
 pub unsafe fn type_held(keys: &[righttype::offers::HeldKey]) {
-    use righttype::offers::{HeldKey, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
+    use righttype::offers::ReplayEvent;
+    use std::sync::atomic::Ordering;
     use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
+    let events = righttype::offers::replay_events(keys);
     let mut i = 0;
-    while i < keys.len() {
-        match &keys[i] {
-            HeldKey::Char(_) => {
-                let mut text = String::new();
-                while let Some(HeldKey::Char(c)) = keys.get(i) {
-                    text.push(*c);
-                    i += 1;
-                }
-                let mut inputs: Vec<INPUT> = Vec::with_capacity(text.len() * 4);
-                for unit in text.encode_utf16() {
-                    for up in [false, true] {
+    while i < events.len() {
+        let unicode = matches!(events[i], ReplayEvent::Unicode { .. });
+        let mut inputs: Vec<INPUT> = Vec::new();
+        while let Some(event) = events.get(i) {
+            if matches!(event, ReplayEvent::Unicode { .. }) != unicode {
+                break;
+            }
+            i += 1;
+            match event {
+                ReplayEvent::Unicode { ch, up } => {
+                    let mut units = [0u16; 2];
+                    for unit in ch.encode_utf16(&mut units).iter() {
                         inputs.push(INPUT {
                             r#type: INPUT_KEYBOARD,
                             Anonymous: INPUT_0 {
                                 ki: KEYBDINPUT {
                                     wVk: VIRTUAL_KEY(0),
-                                    wScan: unit,
-                                    dwFlags: if up {
+                                    wScan: *unit,
+                                    dwFlags: if *up {
                                         KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
                                     } else {
                                         KEYEVENTF_UNICODE
@@ -607,59 +644,40 @@ pub unsafe fn type_held(keys: &[righttype::offers::HeldKey]) {
                         });
                     }
                 }
-                text.zeroize();
-                for batch in inputs.chunks(REPLAY_BATCH) {
-                    INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
-                    SendInput(batch, size_of::<INPUT>() as i32);
-                    INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            HeldKey::Raw { .. } => {
-                let mut inputs: Vec<INPUT> = Vec::new();
-                while let Some(HeldKey::Raw {
+                ReplayEvent::Key {
                     vk,
                     scan,
                     extended,
                     up,
-                    mods,
-                    ..
-                }) = keys.get(i)
-                {
-                    let held: Vec<u16> = [
-                        (MOD_CTRL, 0x11u16),
-                        (MOD_ALT, 0x12),
-                        (MOD_SHIFT, 0x10),
-                        (MOD_WIN, 0x5B),
-                    ]
-                    .iter()
-                    .filter(|(bit, _)| mods & bit != 0)
-                    .map(|(_, v)| *v)
-                    .collect();
-                    let event = |vk: u16, scan: u16, up: bool, extended: bool| {
-                        let mut input = key(vk, up);
-                        input.Anonymous.ki.wScan = scan;
-                        input.Anonymous.ki.dwExtraInfo = crate::hook::HOLD_REPLAY_TAG;
-                        if extended {
-                            input.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-                        }
-                        input
-                    };
-                    if *up {
-                        inputs.push(event(*vk, *scan, true, *extended));
-                        for m in held.iter().rev() {
-                            inputs.push(event(*m, 0, true, false));
-                        }
-                    } else {
-                        for m in &held {
-                            inputs.push(event(*m, 0, false, false));
-                        }
-                        inputs.push(event(*vk, *scan, false, *extended));
+                } => {
+                    let mut input = key(*vk, *up);
+                    input.Anonymous.ki.wScan = *scan;
+                    input.Anonymous.ki.dwExtraInfo = righttype::offers::HOLD_REPLAY_TAG;
+                    if *extended {
+                        input.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
                     }
-                    i += 1;
+                    inputs.push(input);
                 }
-                for batch in inputs.chunks(REPLAY_BATCH) {
-                    SendInput(batch, size_of::<INPUT>() as i32);
+                ReplayEvent::Mod { vk, up } => {
+                    // Noted before it is sent, so a stop in between releases it.
+                    if *up {
+                        REPLAY_PRESSED.fetch_and(!mod_bit(*vk), Ordering::SeqCst);
+                    } else {
+                        REPLAY_PRESSED.fetch_or(mod_bit(*vk), Ordering::SeqCst);
+                    }
+                    let mut input = key(*vk, *up);
+                    input.Anonymous.ki.dwExtraInfo = righttype::offers::HOLD_REPLAY_TAG;
+                    inputs.push(input);
                 }
+            }
+        }
+        for batch in inputs.chunks(REPLAY_BATCH) {
+            if unicode {
+                INJECTING.store(true, Ordering::SeqCst);
+            }
+            SendInput(batch, size_of::<INPUT>() as i32);
+            if unicode {
+                INJECTING.store(false, Ordering::SeqCst);
             }
         }
     }

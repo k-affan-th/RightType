@@ -201,8 +201,6 @@ pub struct WorkerTook {
     /// The window and focus generation the take was queued in.
     pub hwnd: isize,
     pub generation: u64,
-    /// Keys were held (and will be typed again) during this take.
-    pub keys_held: bool,
 }
 
 /// What of a finished take still applies where the hook is now.
@@ -219,12 +217,12 @@ pub struct ApplyPlan {
 }
 
 /// Decide what applies for `took`, given the window and focus generation now.
-pub fn apply_plan(took: &WorkerTook, now: (isize, u64), replayed: bool) -> ApplyPlan {
+pub fn apply_plan(took: &WorkerTook, now: (isize, u64), keys_in_play: bool) -> ApplyPlan {
     let here = (took.hwnd, took.generation) == now;
     ApplyPlan {
         count: true,
         here,
-        undo: here && !replayed && !took.keys_held,
+        undo: here && !keys_in_play,
     }
 }
 
@@ -348,6 +346,12 @@ impl KeyHold {
         now.saturating_duration_since(self.begun) >= HOLD_LONGEST
     }
 
+    /// The keys have been typed again for twice [`HOLD_LONGEST`] and it is not
+    /// over: the typing again is stuck (the hook ends the hold).
+    pub fn stuck(&self, now: Instant) -> bool {
+        self.replaying && now.saturating_duration_since(self.begun) >= HOLD_LONGEST * 2
+    }
+
     /// Time is up, or [`HOLD_KEYS`] are held: the keys must be typed again now.
     pub fn overdue(&self, now: Instant) -> bool {
         self.expired(now) || self.held.len() >= HOLD_KEYS
@@ -423,6 +427,242 @@ impl KeyHold {
     }
 }
 
+/// Tags the key events the replay types again (not Unicode packets, which
+/// carry the hook's own tag): the hook handles them like the typist's own.
+pub const HOLD_REPLAY_TAG: usize = 0x5254_5951;
+
+/// Whether a key event was typed by RightType itself (`inject_tag` is the
+/// hook's tag): never held again, so a replay cannot be held and typed twice.
+pub fn is_own_replay(tag: usize, inject_tag: usize) -> bool {
+    tag == inject_tag || tag == HOLD_REPLAY_TAG
+}
+
+/// One event of the typing again of held keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplayEvent {
+    /// A character as that character (Unicode), down or up.
+    Unicode { ch: char, up: bool },
+    /// A key event.
+    Key {
+        vk: u16,
+        scan: u16,
+        extended: bool,
+        up: bool,
+    },
+    /// A modifier the replay itself presses or releases.
+    Mod { vk: u16, up: bool },
+}
+
+fn mod_vks(mods: u8) -> impl Iterator<Item = u16> {
+    [
+        (MOD_CTRL, 0x11u16),
+        (MOD_ALT, 0x12),
+        (MOD_SHIFT, 0x10),
+        (MOD_WIN, 0x5B),
+    ]
+    .into_iter()
+    .filter(move |(bit, _)| mods & bit != 0)
+    .map(|(_, vk)| vk)
+}
+
+/// The events that type `held` again, in order. Balanced by construction: a
+/// modifier is pressed (if the replay has not pressed it) before a key that was
+/// pressed with it, and every modifier the replay pressed is released, once,
+/// right after the release of the last key down it was pressed for, or at the
+/// end if that key never came up (the typist still holds it: its release
+/// arrives live). A modifier release the replay did not press is never sent
+/// (the typist's own releases pass live).
+pub fn replay_events(held: &[HeldKey]) -> Vec<ReplayEvent> {
+    let mut out = Vec::new();
+    let mut pressed: Vec<u16> = Vec::new();
+    let mut open: Vec<u16> = Vec::new();
+    let release = |pressed: &mut Vec<u16>, out: &mut Vec<ReplayEvent>| {
+        for vk in pressed.drain(..).rev() {
+            out.push(ReplayEvent::Mod { vk, up: true });
+        }
+    };
+    for key in held {
+        match key {
+            HeldKey::Char(c) => {
+                out.push(ReplayEvent::Unicode { ch: *c, up: false });
+                out.push(ReplayEvent::Unicode { ch: *c, up: true });
+            }
+            HeldKey::Raw {
+                vk,
+                scan,
+                extended,
+                up: false,
+                mods,
+                ..
+            } => {
+                for m in mod_vks(*mods) {
+                    if !pressed.contains(&m) {
+                        pressed.push(m);
+                        out.push(ReplayEvent::Mod { vk: m, up: false });
+                    }
+                }
+                open.push(*vk);
+                out.push(ReplayEvent::Key {
+                    vk: *vk,
+                    scan: *scan,
+                    extended: *extended,
+                    up: false,
+                });
+            }
+            HeldKey::Raw {
+                vk,
+                scan,
+                extended,
+                up: true,
+                ..
+            } => {
+                out.push(ReplayEvent::Key {
+                    vk: *vk,
+                    scan: *scan,
+                    extended: *extended,
+                    up: true,
+                });
+                if let Some(at) = open.iter().rposition(|v| v == vk) {
+                    open.remove(at);
+                }
+                if open.is_empty() {
+                    release(&mut pressed, &mut out);
+                }
+            }
+        }
+    }
+    release(&mut pressed, &mut out);
+    out
+}
+
+/// What the hook knows of the hold when it decides about Undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldState {
+    Off,
+    On { had_keys: bool },
+    /// The lock was busy: the safe answer is "keys are in play".
+    Busy,
+}
+
+/// Whether keys were (or are being) typed again around a take: no Undo then.
+pub fn keys_in_play(replayed: bool, hold: HoldState) -> bool {
+    replayed
+        || match hold {
+            HoldState::Off => false,
+            HoldState::On { had_keys } => had_keys,
+            HoldState::Busy => true,
+        }
+}
+
+/// What dropping a take's guard calls for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardDrop {
+    /// Not this take's hold (it ended, or a later take's): nothing.
+    Nothing,
+    /// Nothing was held: the hold is simply over.
+    Ended,
+    /// Keys are held: start typing them again (once).
+    Replay,
+}
+
+/// The one hold of the hook, with the take ids: pure, so the rules a stale
+/// guard, worker or replay must keep are tested without any OS.
+#[derive(Debug)]
+pub struct HoldSlot {
+    hold: Option<KeyHold>,
+    next_id: u64,
+}
+
+impl HoldSlot {
+    pub const fn new() -> Self {
+        Self {
+            hold: None,
+            next_id: 1,
+        }
+    }
+
+    /// Start a take's hold; its id. `None` while a hold exists (a take is in
+    /// flight, or its keys are still being typed again).
+    pub fn begin(&mut self, now: Instant) -> Option<u64> {
+        if self.hold.is_some() {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.hold = Some(KeyHold::new(id, now));
+        Some(id)
+    }
+
+    pub fn hold(&self) -> Option<&KeyHold> {
+        self.hold.as_ref()
+    }
+
+    pub fn hold_mut(&mut self) -> Option<&mut KeyHold> {
+        self.hold.as_mut()
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// Take `id` must stop (given up, its hold ended, or another take's).
+    pub fn abandoned(&self, id: u64) -> bool {
+        abandoned_for(self.hold.as_ref(), id)
+    }
+
+    pub fn state(&self) -> HoldState {
+        match &self.hold {
+            None => HoldState::Off,
+            Some(h) => HoldState::On {
+                had_keys: h.had_keys(),
+            },
+        }
+    }
+
+    /// The guard of take `id` was dropped.
+    pub fn guard_dropped(&mut self, id: u64) -> GuardDrop {
+        let Some(hold) = self.hold.as_mut().filter(|h| h.id() == id) else {
+            return GuardDrop::Nothing;
+        };
+        if hold.is_empty() && !hold.is_replaying() {
+            hold.finish_if_empty();
+            self.hold = None;
+            GuardDrop::Ended
+        } else if hold.start_replay() {
+            GuardDrop::Replay
+        } else {
+            GuardDrop::Nothing
+        }
+    }
+
+    /// The replay of `id` asks for what to type: the held keys, or `None` when
+    /// the hold is over (it ended just now, nothing being left, or it is not
+    /// `id`'s).
+    pub fn next_to_type(&mut self, id: u64) -> Option<Vec<HeldKey>> {
+        let hold = self.hold.as_mut().filter(|h| h.id() == id)?;
+        let keys = hold.drain();
+        if keys.is_empty() && hold.finish_if_empty() {
+            self.hold = None;
+            return None;
+        }
+        Some(keys)
+    }
+
+    /// End `id`'s hold, whatever is left (a replay that stopped, a hold that
+    /// has been replaying far too long). Another take's hold is left alone.
+    pub fn end(&mut self, id: u64) {
+        if self.hold.as_ref().is_some_and(|h| h.id() == id) {
+            self.hold = None;
+        }
+    }
+}
+
+impl Default for HoldSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A take's guard may act on `hold` only if it is that take's own hold.
 pub fn owns(hold: Option<&KeyHold>, id: u64) -> bool {
     hold.is_some_and(|h| h.id() == id)
@@ -466,7 +706,6 @@ mod tests {
             retyped_after: None,
             hwnd,
             generation,
-            keys_held: false,
         }
     }
 
@@ -680,28 +919,6 @@ mod tests {
     }
 
     #[test]
-    fn one_takes_abandon_does_not_leak_into_the_next() {
-        // The hook starts a take only when no hold exists; each has its own
-        // state and id.
-        let t0 = Instant::now();
-        let mut old = KeyHold::new(7, t0);
-        old.push(raw(0x41, false, true), t0);
-        assert!(old.is_abandoned());
-        let fresh = KeyHold::new(8, t0);
-        assert!(!fresh.is_abandoned());
-        assert_ne!(old.id(), fresh.id());
-    }
-
-    #[test]
-    fn a_guard_acts_only_on_its_own_hold() {
-        // The rule the hook applies (`take_owns`): same id, nothing else.
-        let hold = KeyHold::new(8, Instant::now());
-        assert!(owns(Some(&hold), 8));
-        assert!(!owns(Some(&hold), 7), "an old guard cannot end a new take");
-        assert!(!owns(None, 8));
-    }
-
-    #[test]
     fn a_take_whose_hold_is_gone_or_is_not_its_own_counts_as_abandoned() {
         let mut hold = KeyHold::new(8, Instant::now());
         assert!(!abandoned_for(Some(&hold), 8));
@@ -713,13 +930,191 @@ mod tests {
 
     #[test]
     fn keys_replayed_after_a_take_mean_no_undo() {
-        let mut t = took(1, 1, "w");
+        let t = took(1, 1, "w");
         let here = (1, 1);
         assert!(apply_plan(&t, here, false).undo);
         assert!(!apply_plan(&t, here, true).undo, "keys were typed again");
-        t.keys_held = true;
-        assert!(!apply_plan(&t, here, false).undo, "carried in the result");
         assert!(apply_plan(&t, here, false).count && apply_plan(&t, here, false).here);
+    }
+
+    #[test]
+    fn keys_in_play_is_decided_when_the_result_is_applied() {
+        assert!(!keys_in_play(false, HoldState::Off));
+        assert!(!keys_in_play(false, HoldState::On { had_keys: false }));
+        assert!(keys_in_play(false, HoldState::On { had_keys: true }), "held after the take");
+        assert!(keys_in_play(true, HoldState::Off), "already typed again");
+        assert!(keys_in_play(false, HoldState::Busy), "lock busy: the safe side");
+    }
+
+    #[test]
+    fn two_takes_through_the_same_slot_do_not_leak_into_each_other() {
+        let t0 = Instant::now();
+        let mut slot = HoldSlot::new();
+        let a = slot.begin(t0).unwrap();
+        assert!(slot.begin(t0).is_none(), "one hold at a time");
+        // A chord abandons take A; its keys are typed again; the hold ends.
+        slot.hold_mut().unwrap().push(raw(0x41, false, true), t0);
+        assert!(slot.abandoned(a));
+        assert_eq!(slot.guard_dropped(a), GuardDrop::Replay);
+        assert!(slot.begin(t0).is_none(), "not while A is being typed again");
+        assert_eq!(slot.next_to_type(a).map(|k| k.len()), Some(1));
+        assert_eq!(slot.next_to_type(a), None, "empty: the hold ends");
+        // Take B: its own state, not A's abandon.
+        let b = slot.begin(t0).unwrap();
+        assert_ne!(a, b);
+        assert!(!slot.abandoned(b));
+        assert!(slot.abandoned(a), "A's worker still sees itself as over");
+        // A's stale guard, replay and end do nothing to B.
+        assert_eq!(slot.guard_dropped(a), GuardDrop::Nothing);
+        assert_eq!(slot.next_to_type(a), None);
+        slot.end(a);
+        assert!(slot.is_on() && !slot.abandoned(b));
+        assert_eq!(slot.guard_dropped(b), GuardDrop::Ended);
+        assert!(!slot.is_on());
+    }
+
+    #[test]
+    fn a_hung_take_is_cleared_and_its_late_guard_cannot_touch_the_next() {
+        let t0 = Instant::now();
+        let mut slot = HoldSlot::new();
+        let a = slot.begin(t0).unwrap();
+        slot.hold_mut().unwrap().push(ch('k'), t0);
+        // The worker never answers; the replay started and then got stuck.
+        assert!(slot.hold_mut().unwrap().start_replay());
+        let late = t0 + HOLD_LONGEST * 2;
+        assert!(slot.hold().unwrap().stuck(late));
+        slot.end(a);
+        let b = slot.begin(late).unwrap();
+        // The hung worker finally returns.
+        assert!(slot.abandoned(a));
+        assert_eq!(slot.guard_dropped(a), GuardDrop::Nothing);
+        assert!(slot.is_on() && !slot.abandoned(b));
+    }
+
+    #[test]
+    fn a_hold_is_stuck_only_when_replaying_for_twice_the_limit() {
+        let t0 = Instant::now();
+        let mut hold = KeyHold::new(1, t0);
+        assert!(!hold.stuck(t0 + HOLD_LONGEST * 3), "not replaying: the watchdog does it");
+        hold.start_replay();
+        assert!(!hold.stuck(t0 + HOLD_LONGEST * 2 - Duration::from_millis(1)));
+        assert!(hold.stuck(t0 + HOLD_LONGEST * 2));
+    }
+
+    #[test]
+    fn our_own_keys_are_never_held_again() {
+        let inject = 0x5254_5950;
+        assert!(is_own_replay(inject, inject));
+        assert!(is_own_replay(HOLD_REPLAY_TAG, inject));
+        assert!(!is_own_replay(0, inject), "the typist's keys");
+    }
+
+    fn mod_events(events: &[ReplayEvent]) -> Vec<(u16, bool)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                ReplayEvent::Mod { vk, up } => Some((*vk, *up)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn key_raw(vk: u16, up: bool, mods: u8) -> HeldKey {
+        HeldKey::Raw {
+            vk,
+            scan: 0,
+            extended: false,
+            up,
+            chord: mods & (MOD_CTRL | MOD_ALT | MOD_WIN) != 0 && !up,
+            mods,
+        }
+    }
+
+    fn key_ev(vk: u16, up: bool) -> ReplayEvent {
+        ReplayEvent::Key {
+            vk,
+            scan: 0,
+            extended: false,
+            up,
+        }
+    }
+
+    #[test]
+    fn shift_left_with_shift_lifted_first_ends_with_shift_released_once() {
+        // Shift down (passed live), Left down (held, mods Shift), Shift up
+        // (passed live), Left up (held, mods none).
+        let held = [key_raw(0x25, false, MOD_SHIFT), key_raw(0x25, true, 0)];
+        let events = replay_events(&held);
+        assert_eq!(
+            events,
+            vec![
+                ReplayEvent::Mod { vk: 0x10, up: false },
+                key_ev(0x25, false),
+                key_ev(0x25, true),
+                ReplayEvent::Mod { vk: 0x10, up: true },
+            ]
+        );
+        assert_eq!(mod_events(&events), vec![(0x10, false), (0x10, true)]);
+    }
+
+    #[test]
+    fn ctrl_a_with_ctrl_lifted_before_a_comes_up_releases_ctrl_once() {
+        let held = [key_raw(0x41, false, MOD_CTRL), key_raw(0x41, true, 0)];
+        let events = replay_events(&held);
+        assert_eq!(mod_events(&events), vec![(0x11, false), (0x11, true)]);
+        assert_eq!(events.last(), Some(&ReplayEvent::Mod { vk: 0x11, up: true }));
+    }
+
+    #[test]
+    fn a_chord_with_no_key_up_releases_its_modifier_at_the_end() {
+        let held = [key_raw(0x41, false, MOD_CTRL | MOD_SHIFT)];
+        let events = replay_events(&held);
+        assert_eq!(
+            events,
+            vec![
+                ReplayEvent::Mod { vk: 0x11, up: false },
+                ReplayEvent::Mod { vk: 0x10, up: false },
+                key_ev(0x41, false),
+                // The key is still down (its release arrives live); only the
+                // modifiers the replay pressed are released, last pressed first.
+                ReplayEvent::Mod { vk: 0x10, up: true },
+                ReplayEvent::Mod { vk: 0x11, up: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_characters_make_no_modifier_events_and_order_is_kept() {
+        let events = replay_events(&[ch('a'), ch('B'), ch('c')]);
+        assert!(mod_events(&events).is_empty());
+        let order: Vec<char> = events
+            .iter()
+            .filter_map(|e| match e {
+                ReplayEvent::Unicode { ch, up: false } => Some(*ch),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ['a', 'B', 'c']);
+        // A mixed list keeps its order and a bare key-up releases nothing.
+        let mixed = replay_events(&[ch('x'), key_raw(0x0D, false, 0), key_raw(0x0D, true, 0), ch('y')]);
+        assert!(mod_events(&mixed).is_empty());
+        assert_eq!(mixed[0], ReplayEvent::Unicode { ch: 'x', up: false });
+        assert_eq!(mixed.last(), Some(&ReplayEvent::Unicode { ch: 'y', up: true }));
+        let lone_up = replay_events(&[key_raw(0x25, true, MOD_SHIFT)]);
+        assert!(mod_events(&lone_up).is_empty(), "never releases what it did not press");
+    }
+
+    #[test]
+    fn a_modifier_pressed_for_two_keys_is_released_after_the_last() {
+        let held = [
+            key_raw(0x41, false, MOD_CTRL),
+            key_raw(0x42, false, MOD_CTRL),
+            key_raw(0x41, true, 0),
+            key_raw(0x42, true, 0),
+        ];
+        let events = replay_events(&held);
+        assert_eq!(mod_events(&events), vec![(0x11, false), (0x11, true)], "once each");
+        assert_eq!(events.last(), Some(&ReplayEvent::Mod { vk: 0x11, up: true }));
     }
 
     #[test]

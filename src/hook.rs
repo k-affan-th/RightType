@@ -2788,7 +2788,7 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
         // wanted (see `injected_wanted`).
         let injected_ignored = externally_injected
             && kb.dwExtraInfo != INJECT_TAG
-            && kb.dwExtraInfo != HOLD_REPLAY_TAG
+            && kb.dwExtraInfo != righttype::offers::HOLD_REPLAY_TAG
             && !replayed
             && !debug_e2e_accepts_injected()
             && !injected_wanted(kb);
@@ -2806,8 +2806,7 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
         // A key the typist presses while an offer is being taken would land
         // in the middle of the edit: it is held and typed after it (see
         // `hold_intercept`). The hold asks the clock first, on every key.
-        if kb.dwExtraInfo != INJECT_TAG
-            && kb.dwExtraInfo != HOLD_REPLAY_TAG
+        if !righttype::offers::is_own_replay(kb.dwExtraInfo, INJECT_TAG)
             && !injected_ignored
             && !replayed
             && hold_intercept(kb, wparam.0 as u32)
@@ -6004,8 +6003,10 @@ fn offer_taken_by_worker_apply() {
         unsafe { GetForegroundWindow() }.0 as isize,
         crate::focus::generation(),
     );
+    // Decided now, not when the take ended: a key may have been held since.
+    let in_play = righttype::offers::keys_in_play(replayed, hold_state());
     for took in finished {
-        let plan = righttype::offers::apply_plan(&took, now, replayed);
+        let plan = righttype::offers::apply_plan(&took, now, in_play);
         if plan.count {
             crate::stats::record_manual();
             habit_correction(has_thai(&took.original), has_thai(&took.corrected));
@@ -6035,20 +6036,14 @@ fn offer_taken_by_worker_apply() {
     }
 }
 
-use righttype::offers::{HoldVerdict, KeyHold};
+use righttype::offers::{GuardDrop, HoldSlot, HoldState, HoldVerdict};
 
-/// Tags the key events the replay types again (not Unicode packets, which
-/// carry `INJECT_TAG`): the hook handles them like the typist's own, so a
-/// hotkey or a chord pressed during the take works when it is typed again.
-pub const HOLD_REPLAY_TAG: usize = 0x5254_5951;
-
-/// The keys held while an offer is being taken (`righttype::offers::KeyHold`):
-/// at most one, one per take (its id is the take's). The hook swallows the
-/// typist's keys while this is `Some`; a replay thread types them again, in
-/// order, and ends the hold only when nothing is left. The hook only ever
-/// `try_lock`s it, and never injects.
-static HOLD: Mutex<Option<KeyHold>> = Mutex::new(None);
-static NEXT_TAKE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// The hold of the keys typed while an offer is being taken
+/// (`righttype::offers::HoldSlot`: at most one, one per take, its rules are
+/// tested without the OS). The hook swallows the typist's keys while it is
+/// on; a replay thread types them again, in order, and ends it only when
+/// nothing is left. The hook only ever `try_lock`s it, and never injects.
+static HOLD: Mutex<HoldSlot> = Mutex::new(HoldSlot::new());
 /// Keys were typed again after a take: what the hook follows per word
 /// (recent words, the text kept before the caret, older offers) is no longer
 /// in step. The rule: all of it is forgotten, and that take sets no Undo (the
@@ -6065,16 +6060,9 @@ impl TakeGuard {
     /// is another take's.
     pub fn abandoned(&self) -> bool {
         match HOLD.lock() {
-            Ok(slot) => righttype::offers::abandoned_for(slot.as_ref(), self.0),
+            Ok(slot) => slot.abandoned(self.0),
             Err(_) => true,
         }
-    }
-
-    /// A key was held during this take.
-    pub fn had_keys(&self) -> bool {
-        HOLD.lock()
-            .map(|slot| slot.as_ref().is_some_and(|h| h.id() == self.0 && h.had_keys()))
-            .unwrap_or(false)
     }
 }
 
@@ -6082,12 +6070,7 @@ impl TakeGuard {
 /// is in flight, or its keys are still being typed again): that Accept does
 /// nothing.
 pub fn take_hold_begin() -> Option<TakeGuard> {
-    let mut slot = HOLD.lock().ok()?;
-    if slot.is_some() {
-        return None;
-    }
-    let id = NEXT_TAKE.fetch_add(1, Ordering::SeqCst);
-    *slot = Some(KeyHold::new(id, Instant::now()));
+    let id = HOLD.lock().ok()?.begin(Instant::now())?;
     Some(TakeGuard(id))
 }
 
@@ -6100,10 +6083,21 @@ fn spawn_replay(id: u64) {
     if started.is_err() {
         // No thread: the keyboard must not stay held. The keys are lost.
         if let Ok(mut slot) = HOLD.lock() {
-            if righttype::offers::owns(slot.as_ref(), id) {
-                *slot = None;
-            }
+            slot.end(id);
         }
+    }
+}
+
+/// However the replay thread ends (also by a panic): its own hold is ended
+/// and any modifier it had pressed is released, so the keyboard is never left
+/// held or with a key stuck down.
+struct ReplayEnd(u64);
+
+impl Drop for ReplayEnd {
+    fn drop(&mut self) {
+        crate::manual::release_replay_modifiers();
+        let mut slot = HOLD.lock().unwrap_or_else(|e| e.into_inner());
+        slot.end(self.0);
     }
 }
 
@@ -6111,20 +6105,16 @@ fn spawn_replay(id: u64) {
 /// hold ends under the same lock that saw it empty, so no key is lost between
 /// the last drain and the end, and none overtakes a held one.
 fn replay_loop(id: u64) {
+    let _end = ReplayEnd(id);
     loop {
         let keys = {
             let Ok(mut slot) = HOLD.lock() else {
                 return;
             };
-            let Some(hold) = slot.as_mut().filter(|h| h.id() == id) else {
-                return;
-            };
-            let keys = hold.drain();
-            if keys.is_empty() && hold.finish_if_empty() {
-                *slot = None;
-                return;
+            match slot.next_to_type(id) {
+                Some(keys) => keys,
+                None => return,
             }
-            keys
         };
         // Set first: the first key typed again is handled with this in mind.
         HELD_REPLAYED.store(true, Ordering::SeqCst);
@@ -6134,26 +6124,11 @@ fn replay_loop(id: u64) {
 
 impl Drop for TakeGuard {
     fn drop(&mut self) {
-        let start = {
-            let Ok(mut slot) = HOLD.lock() else {
-                return;
-            };
-            match slot.as_mut() {
-                Some(hold) if hold.id() == self.0 => {
-                    if hold.is_empty() && !hold.is_replaying() {
-                        // Nothing was held: the hold is simply over.
-                        hold.finish_if_empty();
-                        *slot = None;
-                        false
-                    } else {
-                        hold.start_replay()
-                    }
-                }
-                // Not this take's hold (it was ended, or a later take's).
-                _ => false,
-            }
+        let step = match HOLD.lock() {
+            Ok(mut slot) => slot.guard_dropped(self.0),
+            Err(_) => GuardDrop::Nothing,
         };
-        if start {
+        if step == GuardDrop::Replay {
             spawn_replay(self.0);
         }
     }
@@ -6161,26 +6136,39 @@ impl Drop for TakeGuard {
 
 /// Whether keys are being held.
 fn hold_on() -> bool {
-    HOLD.try_lock().map(|slot| slot.is_some()).unwrap_or(false)
+    HOLD.try_lock().map(|slot| slot.is_on()).unwrap_or(false)
+}
+
+/// What the hold looks like to the code deciding about Undo, without waiting.
+fn hold_state() -> HoldState {
+    HOLD.try_lock()
+        .map(|slot| slot.state())
+        .unwrap_or(HoldState::Busy)
 }
 
 /// Hook thread, for every key of the typist's while a take may be in flight:
 /// first the clock (a hung worker cannot keep the keyboard past
-/// `HOLD_LONGEST`: the take is abandoned and the replay starts), then the key
-/// is kept in order. A lone modifier passes. A character is resolved now (with
-/// the Shift and CapsLock it is pressed with) and kept as the character; a
-/// chord or a key with no character is kept as the key event. Returns whether
-/// to swallow it. Never waits, never injects.
+/// `HOLD_LONGEST`: the take is abandoned and the replay starts; a replay that
+/// has been going twice as long is ended), then the key is kept in order. A
+/// lone modifier passes. A character is resolved now (with the Shift and
+/// CapsLock it is pressed with) and kept as the character; a chord or a key
+/// with no character is kept as the key event. Returns whether to swallow it.
+/// Never waits, never injects.
 unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
     use righttype::offers::{to_held, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
     let Ok(mut slot) = HOLD.try_lock() else {
         return false;
     };
     let now = Instant::now();
-    let Some(hold) = slot.as_mut() else {
+    let Some(hold) = slot.hold_mut() else {
         return false;
     };
     let id = hold.id();
+    if hold.stuck(now) {
+        // The typing again does not end: let the keyboard go.
+        slot.end(id);
+        return false;
+    }
     let mut replay = false;
     if hold.expired(now) {
         hold.abandon();
