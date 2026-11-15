@@ -172,6 +172,22 @@ fn kept_by_typist(word: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A developer short form (`assets/dev_short_forms.txt`: `id`, `url`, `cfg`,
+/// `btn`...), any casing: a part of a name that every developer reads as a word.
+pub fn is_dev_short_form(part: &str) -> bool {
+    static FORMS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    let forms = FORMS.get_or_init(|| dict::dev_short_forms().collect());
+    let mut buf = [0u8; 16];
+    let bytes = part.as_bytes();
+    if bytes.is_empty() || bytes.len() > buf.len() || !part.is_ascii() {
+        return false;
+    }
+    for (slot, b) in buf.iter_mut().zip(bytes) {
+        *slot = b.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).is_ok_and(|key| forms.contains(key))
+}
+
 /// Case-sensitive notation. Recognise the keys without changing units,
 /// interpreting the value or normalising the user's spelling.
 pub(crate) fn is_measurement_notation(token: &str) -> bool {

@@ -91,6 +91,9 @@ pub struct Engine<'d> {
     word_layout: InputLayout,
     /// The focused text box.
     pub screen: String,
+    /// Names the engine would have offered instead of writing (Tab takes
+    /// one): the English, as typed.
+    pub offered: Vec<String>,
     pub counters: Counters,
     /// What became of each rewrite, by cause (no text).
     pub ledger: crate::ledger::Ledger,
@@ -142,6 +145,7 @@ impl<'d> Engine<'d> {
             after_number: false,
             word_layout: layout,
             screen: String::new(),
+            offered: Vec::new(),
             counters: Counters::default(),
             ledger: crate::ledger::Ledger::new(),
             caps: false,
@@ -470,6 +474,22 @@ impl<'d> Engine<'d> {
         if seed_run {
             detection = None;
         }
+        // A name typed on the Thai keyboard (`user_profile_id`): put back as
+        // English when sure, offered when not (`hook::name_verdict`).
+        if detection.is_none() && !seed_run && !converted && self.names_apply(&word, boundary, mark)
+        {
+            match policy::name_reading(&word, self.en, self.th) {
+                policy::NameVerdict::Fix(english) => {
+                    detection = Some(crate::detect::Detection {
+                        corrected: english,
+                        confidence: crate::detect::Confidence::High,
+                        evidence: crate::detect::Evidence::ExactDictionary,
+                    });
+                }
+                policy::NameVerdict::Offer(english) => self.offered.push(english),
+                policy::NameVerdict::No => {}
+            }
+        }
         if let Some(d) = detection.as_mut() {
             d.corrected = policy::shown_with_caps(&d.corrected, self.caps);
         }
@@ -595,6 +615,21 @@ impl<'d> Engine<'d> {
                 self.screen.push(boundary);
             }
         }
+    }
+
+    /// Whether a name may be read (`policy::name_reading`) in the word ending
+    /// now: only at a Space, typed whole on the Thai layout and left as typed,
+    /// not under CapsLock or the seed guard, not in a field that completes
+    /// inline.
+    fn names_apply(&self, word: &str, boundary: char, mark: Mark) -> bool {
+        boundary == ' '
+            && mark == Mark::Plain
+            && !self.caps
+            && !self.seed.guarding()
+            && self.word_layout == InputLayout::ThaiKedmanee
+            && self.layout == InputLayout::ThaiKedmanee
+            && self.field != Field::Address
+            && self.screen.ends_with(word)
     }
 
     /// The reading after a number (`policy::after_number_reading`) for the
@@ -1522,5 +1557,32 @@ xu ", "อายุ 30  xu "] {
                 assert_eq!(screen, shell, "{text:?} (live {live})");
             }
         }
+    }
+
+    fn typed_on_thai(text: &str) -> Engine<'static> {
+        let mut engine = Engine::new(
+            crate::dict::english(),
+            crate::dict::thai(),
+            InputLayout::ThaiKedmanee,
+        );
+        for key in text.chars() {
+            engine.key(key);
+        }
+        engine.boundary(' ');
+        engine
+    }
+
+    #[test]
+    fn a_name_typed_on_the_thai_keyboard_comes_back_as_english() {
+        let engine = typed_on_thai("user_profile_id");
+        assert_eq!(engine.screen, "user_profile_id ");
+        assert!(engine.offered.is_empty());
+    }
+
+    #[test]
+    fn an_unsure_name_is_offered_not_written() {
+        let engine = typed_on_thai("cfg_xyz2");
+        assert_eq!(engine.screen, en_to_th("cfg_xyz2") + " ");
+        assert_eq!(engine.offered, ["cfg_xyz2"]);
     }
 }

@@ -4883,6 +4883,57 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
 
+    // A name typed on the Thai keyboard outside a code editor
+    // (`user_profile_id` came out as `ีหำพ๘ยพนดรสำ๘รก`): put back as English
+    // when every part is a word (Auto), offered when a part is unknown or in
+    // Suggest. Only at a Space (never Enter or Tab: a message may send before
+    // anyone sees the change).
+    let mut name_offer = false;
+    if detection.is_none()
+        && !seed_run
+        && !converted
+        && mark == TokenMark::Plain
+        && vk == VK_SPACE.0
+        && matches!(mode_now, Mode::Auto | Mode::Suggest)
+        && active_layout == Some(policy::InputLayout::ThaiKedmanee)
+        && !caps_on()
+        && !crate::focus::completes_inline()
+        && !current_app().is_some_and(|e| righttype::code::is_code_editor(&e))
+        && ENGINE.with(|engine| {
+            engine.borrow().domain.current_domain() & righttype::domain::DOMAIN_TERMINAL == 0
+        })
+    {
+        let verdict = policy::name_reading(&word, dict::english(), dict::thai());
+        diag::note(
+            "name read",
+            &[(
+                "verdict",
+                match &verdict {
+                    policy::NameVerdict::Fix(_) => "fix",
+                    policy::NameVerdict::Offer(_) => "offer",
+                    policy::NameVerdict::No => "no",
+                }
+                .into(),
+            )],
+        );
+        let english = match verdict {
+            policy::NameVerdict::Fix(english) => {
+                name_offer = mode_now == Mode::Suggest;
+                Some(english)
+            }
+            policy::NameVerdict::Offer(english) => {
+                name_offer = true;
+                Some(english)
+            }
+            policy::NameVerdict::No => None,
+        };
+        detection = english.map(|corrected| righttype::detect::Detection {
+            corrected,
+            confidence: righttype::detect::Confidence::High,
+            evidence: righttype::detect::Evidence::ExactDictionary,
+        });
+    }
+
     // CapsLock left on by accident (`hELLO`, or Thai typed with every key
     // shifted): in Auto the word is put as meant and CapsLock turned off.
     // Thai typed in a wrong order that looks right (เเ for แ, ํา for ำ, a
@@ -5018,6 +5069,8 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         } else {
             Mode::Auto
         }
+    } else if name_offer {
+        Mode::Suggest
     } else {
         mode_now
     };

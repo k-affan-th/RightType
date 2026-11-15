@@ -1015,6 +1015,207 @@ pub fn after_number_reading(word: &str, en: &Dictionary, th: &Dictionary) -> Opt
     (known && english_form_allows_thai(word, &reading, en, period)).then_some(reading)
 }
 
+/// What a name typed on the Thai keyboard becomes ([`name_reading`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameVerdict {
+    /// Sure: put it back as English, exactly as the keys typed it.
+    Fix(String),
+    /// The shape of a name, but a part is unknown: offer it, do not write it.
+    Offer(String),
+    No,
+}
+
+/// How much of a name's Thai may be Thai words of three letters or more, in
+/// percent: keys that spell a name seldom spell more than a short one.
+pub const NAME_MAX_THAI_WORD_PERCENT: usize = 30;
+
+/// Longest word (in keys) read as a name.
+pub const NAME_MAX_KEYS: usize = 48;
+
+/// A name typed on the Thai keyboard outside a code editor (`user_profile_id`
+/// is `ีหำพ๘ยพนดรสำ๘รก`), at a word boundary. `word` is the Thai as typed.
+///
+/// A name candidate has a clear shape (a `_` or `-` between letter parts, a
+/// lower-to-upper step, or a `.` between two parts), at least two letter
+/// parts, and Thai that is not Thai text ([`segment::is_fully_known`]). Digits
+/// end a part (`usr_cfg2`).
+///
+/// * [`NameVerdict::Fix`] when every letter part is an English word
+///   ([`english::is_word`], three letters or more; two letters only when one
+///   of the 1,000 most frequent words) or a developer short form
+///   (`assets/dev_short_forms.txt`), and no part is a single letter, except in
+///   `a.b.c`: letters joined by dots, three or more;
+/// * [`NameVerdict::Offer`] when the shape holds and at least one part is
+///   known, but another is not (`usr_cfg2`), the unknown ones two letters or
+///   more. A shape whose parts are all unknown, or with a lone unknown letter,
+///   is never offered: Thai typos have that shape by chance.
+///
+/// Capitals and separators come out exactly as the keys typed them. The shape
+/// is tested on the stack before any dictionary is asked, so a Thai word that
+/// is no name costs one pass over its characters and no allocation.
+pub fn name_reading(word: &str, en: &Dictionary, th: &Dictionary) -> NameVerdict {
+    let mut keys = [0u8; NAME_MAX_KEYS];
+    let Some(len) = name_keys(word, &mut keys) else {
+        return NameVerdict::No;
+    };
+    let keys = &keys[..len];
+    if !name_has_shape(keys) || segment::is_fully_known(word, th) {
+        return NameVerdict::No;
+    }
+    // Thai text with a typo has this shape by chance (`ditCud` is `กระฉีก`
+    // with one letter wrong): most of a name's Thai is no Thai word at all.
+    let in_words: usize = segment::segment(word, th)
+        .iter()
+        .filter(|seg| seg.known && seg.text.chars().count() >= 3)
+        .map(|seg| seg.text.chars().count())
+        .sum();
+    if in_words * 100 > word.chars().count() * NAME_MAX_THAI_WORD_PERCENT {
+        return NameVerdict::No;
+    }
+    // Letter parts: split at everything that is not a letter and at each
+    // lower-to-upper step.
+    let (mut parts, mut known, mut unknown, mut short_unknown) = (0, 0, 0, 0);
+    let separated = keys.iter().any(|k| matches!(k, b'_' | b'-' | b'.'));
+    // A long name has room for a part of two letters (`setIsLoading`).
+    let roomy = keys.len() >= 9;
+    let mut start = 0;
+    for i in 0..=keys.len() {
+        let ends = i == keys.len()
+            || !keys[i].is_ascii_alphabetic()
+            || (i > start && keys[i - 1].is_ascii_lowercase() && keys[i].is_ascii_uppercase());
+        if !ends {
+            continue;
+        }
+        if i > start {
+            let part = std::str::from_utf8(&keys[start..i]).unwrap_or("");
+            parts += 1;
+            if name_part_is_known(part, en, separated, roomy, parts == 1) {
+                known += 1;
+            } else {
+                unknown += 1;
+                short_unknown += usize::from(part.len() < 2);
+            }
+        }
+        // The key that ended the part starts the next one when it is a letter.
+        start = if i < keys.len() && keys[i].is_ascii_alphabetic() {
+            i
+        } else {
+            i + 1
+        };
+    }
+    // Only a capital marks the parts (`getUserName`): Thai typos have that by
+    // chance, so a short part is too little (`dbUm` is `กิ๊ท`).
+    if parts < 2 || (!separated && keys.len() < 6) {
+        return NameVerdict::No;
+    }
+    let english = || String::from_utf8_lossy(keys).into_owned();
+    if unknown == 0 {
+        NameVerdict::Fix(english())
+    } else if known >= 1 && short_unknown == 0 {
+        NameVerdict::Offer(english())
+    } else if short_unknown == unknown
+        && parts >= 3
+        && keys.iter().all(|&k| k.is_ascii_alphabetic() || k == b'.')
+        && keys.split(|&k| k == b'.').all(|p| p.len() == 1)
+    {
+        // `a.b.c`: single letters joined by dots are a member path.
+        NameVerdict::Fix(english())
+    } else {
+        NameVerdict::No
+    }
+}
+
+/// Is `part`, a run of letters of a name, a word to a developer: a developer
+/// short form, a frequent English word of three letters or more (the 30,000
+/// most frequent, a compound of them, or a technical term), or one of the
+/// thousand most frequent English words when it has two (`is`, `to`, `on`).
+/// A single letter is never one. (The long tail of the bundled English list is
+/// full of fragments that Thai typos spell by chance.)
+fn name_part_is_known(
+    part: &str,
+    en: &Dictionary,
+    separated: bool,
+    roomy: bool,
+    first: bool,
+) -> bool {
+    let lower = part.to_ascii_lowercase();
+    match part.len() {
+        0 | 1 => false,
+        // Parts of two letters need a separator, a long name or the first place.
+        2 => {
+            (separated || roomy || first)
+                && (english::is_dev_short_form(&lower) || english::is_top_word(&lower))
+        }
+        _ => {
+            english::is_dev_short_form(&lower)
+                || english::is_common(&lower)
+                || english::is_compound(part)
+                || english::is_tech_term(part)
+                || (part.len() >= 5 && en.contains(part))
+                || (separated && (english::is_affixed(part, en) || english::is_derived(part, en)))
+        }
+    }
+}
+
+/// The English keys of Thai `word` into `out`, or `None` when they are not all
+/// the characters a name is made of (letters, digits, `_ - .`), or too many.
+fn name_keys(word: &str, out: &mut [u8; NAME_MAX_KEYS]) -> Option<usize> {
+    use crate::layout::{english_table, thai_table, thai_variant};
+    let (thai, english) = (thai_table(thai_variant()), english_table());
+    let mut n = 0;
+    let mut any_thai = false;
+    for c in word.chars() {
+        any_thai |= is_thai_letter(c);
+        let key = thai.key_of(c).and_then(|k| english.char_of(k))?;
+        if !(key.is_ascii_alphanumeric() || matches!(key, '_' | '-' | '.')) || n == out.len() {
+            return None;
+        }
+        out[n] = key as u8;
+        n += 1;
+    }
+    (any_thai && n >= 3).then_some(n)
+}
+
+/// The cheap test of a name: it starts with a letter or `_`, `-` and `.` only
+/// sit between a letter or digit and a letter, and one of them holds: a `_`
+/// or `-` between letter parts, a lower-to-upper step, a `.` between two parts.
+fn name_has_shape(keys: &[u8]) -> bool {
+    let first = keys[0];
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    let mut shape = false;
+    for (i, &k) in keys.iter().enumerate() {
+        match k {
+            b'-' | b'.' => {
+                let before = i.checked_sub(1).map(|j| keys[j]);
+                let after = keys.get(i + 1).copied();
+                if !before.is_some_and(|b| b.is_ascii_alphanumeric())
+                    || !after.is_some_and(|a| a.is_ascii_alphabetic())
+                {
+                    return false;
+                }
+                shape = true;
+            }
+            b'_' => {
+                if keys.get(i + 1).is_some_and(|a| a.is_ascii_alphabetic())
+                    && i > 0
+                    && keys[i - 1].is_ascii_alphanumeric()
+                {
+                    shape = true;
+                }
+            }
+            b'A'..=b'Z' => {
+                if i > 0 && keys[i - 1].is_ascii_lowercase() {
+                    shape = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    shape
+}
+
 /// Read a complete two-word expression or a three-token statistical expression.
 /// Prior tokens are in reverse order and must have a single Space between them.
 pub fn contextual_reading(
@@ -2954,5 +3155,75 @@ mod tests {
         for no in ["", "-", "30-", "-3", ":30", "3x", "a30", "30 ", "ๅ", "%"] {
             assert!(!is_number_text(no), "{no}");
         }
+    }
+
+    /// The Thai as typed for English `keys` on Kedmanee.
+    fn on_thai_keys(keys: &str) -> String {
+        en_to_th(keys)
+    }
+
+    fn name(keys: &str) -> NameVerdict {
+        name_reading(&on_thai_keys(keys), crate::dict::english(), crate::dict::thai())
+    }
+
+    #[test]
+    fn name_reading_fixes_snake_camel_kebab_screaming_and_dotted() {
+        for keys in [
+            "user_profile_id",
+            "getUserName",
+            "max-width",
+            "MAX_RETRIES",
+            "os.path.join",
+            "a.b.c",
+            "isValidEmail",
+            "btn-primary",
+            "tmp_dir",
+            "request.body",
+        ] {
+            assert_eq!(name(keys), NameVerdict::Fix(keys.to_string()), "{keys}");
+        }
+    }
+
+    #[test]
+    fn name_reading_offers_when_a_part_is_unknown() {
+        assert_eq!(name("usr_cfg2"), NameVerdict::Offer("usr_cfg2".into()));
+        assert_eq!(name("getUsrNme"), NameVerdict::Offer("getUsrNme".into()));
+        // A shape of parts nobody knows is not offered.
+        assert_eq!(name("xqz_vkw"), NameVerdict::No);
+    }
+
+    #[test]
+    fn name_reading_is_no_for_thai_prose() {
+        let (en, th) = (crate::dict::english(), crate::dict::thai());
+        // Thai words, and Thai words run together, whatever their keys spell.
+        for prose in ["ไปใน", "เขาไป", "ขอบคุณ", "ปณิธาน", "ไปทำงาน", "สวัสดี", "ทำข้าวไปใน"] {
+            assert_eq!(name_reading(prose, en, th), NameVerdict::No, "{prose}");
+        }
+        // No shape, one part, a symbol the keys of a name never spell.
+        for keys in ["getusername", "user", "Hello", "a_", "_a", "user__", "a--b", "a.", "x.1", "2fa-ab"] {
+            assert_eq!(name(keys), NameVerdict::No, "{keys}");
+        }
+        // Not Thai at all.
+        assert_eq!(name_reading("user_name", en, th), NameVerdict::No);
+        assert_eq!(name_reading("", en, th), NameVerdict::No);
+    }
+
+    #[test]
+    fn capitals_and_separators_are_kept_exactly() {
+        for keys in ["Get_USER-id", "HTTP_Server", "fooBar_baz", "ID_user", "user.Name_id"] {
+            match name(keys) {
+                NameVerdict::Fix(got) | NameVerdict::Offer(got) => assert_eq!(got, keys),
+                NameVerdict::No => panic!("{keys} is a name"),
+            }
+        }
+    }
+
+    #[test]
+    fn name_reading_stays_on_the_stack_for_long_words() {
+        let long = on_thai_keys(&"abc_".repeat(30));
+        assert_eq!(
+            name_reading(&long, crate::dict::english(), crate::dict::thai()),
+            NameVerdict::No
+        );
     }
 }

@@ -422,3 +422,134 @@ after-number	an-052	th	ได้ 30 if
 after-number	an-053	th	ใช้เวลา 30 min ทำงานเสร็จแล้ว	
 after-number	an-054	th	ราคา 50 usd เท่านั้นสำหรับสมาชิก	
 after-number	an-055	th	ได้ 100 points จากการสะสมแต้มทุกเดือน	
+#
+# names-anywhere: a name typed on the Thai keyboard outside a code editor
+# (`user_profile_id`, `getUserName`, `max-width`, `MAX_RETRIES`, `a.b.c`): the typist's
+# keys are the English name itself (start layout th, so they come out as Thai), and it must
+# come back as English with its capitals and separators exactly as the keys typed them.
+# Every part is an English word or a developer short form, so RightType is sure.
+# names-guard: Thai prose that has a hyphen (the key 3 types a Thai-layout hyphen, written 3
+# here), an underscore (the key left of 1, written `), digits, decimals, Thai words with digits
+# (ม.๖, ป.๓), quotes (Shift+W), shifted Thai letters, and capitalised English words inside Thai
+# typed on the English layout. None of it may be read as a name: 100% category.
+names-anywhere	name-001	th	user_profile_id	
+names-anywhere	name-002	th	getUserName	
+names-anywhere	name-003	th	max-width	
+names-anywhere	name-004	th	MAX_RETRIES	
+names-anywhere	name-005	th	a.b.c	
+names-anywhere	name-006	th	os.path.join	
+names-anywhere	name-007	th	isValidEmail	
+names-anywhere	name-008	th	btn-primary	
+names-anywhere	name-009	th	tmp_dir	
+names-anywhere	name-010	th	request.body	
+names-anywhere	name-011	th	get_user_by_id	
+names-anywhere	name-012	th	fetchUserData	
+names-anywhere	name-013	th	min-height	
+names-anywhere	name-014	th	DEFAULT_TIMEOUT	
+names-anywhere	name-015	th	config.json_path	
+names-anywhere	name-016	th	user.name	
+names-anywhere	name-017	th	setIsLoading	
+names-anywhere	name-018	th	on-click-handler	
+names-anywhere	name-019	th	API_BASE_URL	
+names-anywhere	name-020	th	img_src	
+names-anywhere	name-021	th	list_of_items	
+names-anywhere	name-022	th	handleSubmitForm	
+names-anywhere	name-023	th	data-user-id	
+names-anywhere	name-024	th	file_name	
+names-anywhere	name-025	th	HTTP_STATUS_OK	
+names-anywhere	name-026	th	next_page_token	
+names-anywhere	name-027	th	parseJsonString	
+names-anywhere	name-028	th	text-align	
+names-anywhere	name-029	th	IS_ENABLED	
+names-anywhere	name-030	th	user_id2	
+names-anywhere	name-031	th	loadMoreItems	
+names-anywhere	name-032	th	console.log_level	
+names-anywhere	name-033	th	page.title	
+names-anywhere	name-034	th	render_all_children	
+names-anywhere	name-035	th	background-color	
+names-anywhere	name-036	th	set_max_size	
+names-anywhere	name-037	th	total_count	
+names-anywhere	name-038	th	has_next_page	
+names-anywhere	name-039	th	create_new_user	
+names-anywhere	name-040	th	error_message	
+names-anywhere	name-041	th	SESSION_TIMEOUT	
+names-guard	ng-001	th	ไป3กลับ	ไป-กลับ
+names-guard	ng-002	th	กรุงเทพ3เชียงใหม่	กรุงเทพ-เชียงใหม่
+names-guard	ng-003	th	เสาร์3อาทิตย์	เสาร์-อาทิตย์
+names-guard	ng-004	th	ตอบ3ถาม	ตอบ-ถาม
+names-guard	ng-005	th	ชื่อ3นามสกุล	ชื่อ-นามสกุล
+names-guard	ng-006	th	ซื้อ3ขาย	ซื้อ-ขาย
+names-guard	ng-007	th	เช้า3เย็น	เช้า-เย็น
+names-guard	ng-008	th	เปิด3ปิด	เปิด-ปิด
+names-guard	ng-009	th	ขึ้น3ลง	ขึ้น-ลง
+names-guard	ng-010	th	รถไฟ3รถเมล์	รถไฟ-รถเมล์
+names-guard	ng-011	th	พี่3น้อง	พี่-น้อง
+names-guard	ng-012	th	ข้อดี3ข้อเสีย	ข้อดี-ข้อเสีย
+names-guard	ng-013	th	ฉัน3เธอ3เขา	ฉัน-เธอ-เขา
+names-guard	ng-014	th	ขอบคุณ3ขออภัย	ขอบคุณ-ขออภัย
+names-guard	ng-015	th	ชื่อ`ไฟล์	ชื่อ_ไฟล์
+names-guard	ng-016	th	ข้อมูล`ผู้ใช้	ข้อมูล_ผู้ใช้
+names-guard	ng-017	th	คำ`ค้นหา	คำ_ค้นหา
+names-guard	ng-018	th	ทดสอบ`ระบบ	ทดสอบ_ระบบ
+names-guard	ng-019	th	ตัวแปร`ใหม่	ตัวแปร_ใหม่
+names-guard	ng-020	th	ขนาด`ใหญ่	ขนาด_ใหญ่
+names-guard	ng-021	th	ญี่ปุ่น	
+names-guard	ng-022	th	ฉันไปโรงเรียน	
+names-guard	ng-023	th	ฆ่าเวลา	
+names-guard	ng-024	th	ศาลากลาง	
+names-guard	ng-025	th	ธนาคาร	
+names-guard	ng-026	th	ณ ที่นี้	
+names-guard	ng-027	th	โรงพยาบาล	
+names-guard	ng-028	th	ฮ่องกง	
+names-guard	ng-029	th	ฎีกา	
+names-guard	ng-030	th	ฐานข้อมูล	
+names-guard	ng-031	th	เฌอ	
+names-guard	ng-032	th	ฬ่อ	
+names-guard	ng-033	th	ราคา 49.50 บาท	
+names-guard	ng-034	th	น้ำหนัก 62.5 กิโลกรัม	
+names-guard	ng-035	th	เกรด 3.75 เทอมนี้	
+names-guard	ng-036	th	ยาว 1.5 เมตร	
+names-guard	ng-037	th	พ"ศ" 2569	พ.ศ. 2569
+names-guard	ng-038	th	Wสวัสดีครับ	"สวัสดีครับ
+names-guard	ng-039	th	เขาบอกว่าWไม่เป็นไรW	เขาบอกว่า"ไม่เป็นไร"
+names-guard	ng-040	th	คำว่าWรักWแปลว่าอะไร	คำว่า"รัก"แปลว่าอะไร
+names-guard	ng-041	en	ฉันใช้ Python เขียนโปรแกรม	
+names-guard	ng-042	en	เปิด YouTube ดูคลิป	
+names-guard	ng-043	en	ส่งไฟล์ผ่าน GitHub	
+names-guard	ng-044	en	ซื้อ iPhone เครื่องใหม่	
+names-guard	ng-045	en	ใช้ VS Code แก้โค้ด	
+names-guard	ng-046	en	คุยกันใน Discord	
+names-guard	ng-047	en	ค้นหาด้วย Google	
+names-guard	ng-048	en	เขียนด้วย JavaScript	
+names-guard	ng-049	en	เปิด Microsoft Word	
+names-guard	ng-050	th	วันนี้ฝนตกหนัก3แต่เรายังต้องไปทำงาน	วันนี้ฝนตกหนัก-แต่เรายังต้องไปทำงาน
+names-guard	ng-051	th	ร้านนี้เปิด 9:00-18:00 ทุกวัน	
+names-guard	ng-052	th	โทร 081-234-5678 ได้ตลอด	
+names-guard	ng-053	th	ตั้งชื่อไฟล์ว่า`รายงาน`ฉบับสุดท้าย	ตั้งชื่อไฟล์ว่า_รายงาน_ฉบับสุดท้าย
+names-guard	ng-054	th	สั่งซื้อ3ชำระเงิน3จัดส่ง	สั่งซื้อ-ชำระเงิน-จัดส่ง
+names-guard	ng-055	th	เขตบางกะปิ3ห้วยขวาง	เขตบางกะปิ-ห้วยขวาง
+names-guard	ng-056	th	ข้าวผัด3ต้มยำ3ส้มตำ	ข้าวผัด-ต้มยำ-ส้มตำ
+names-guard	ng-057	th	ปีการศึกษา 2569 เริ่มเดือนพฤษภาคม	
+names-guard	ng-058	th	ค่าไฟเดือนนี้ 1,250.50 บาท	
+names-guard	ng-059	th	อุณหภูมิ 36.8 องศา	
+names-guard	ng-060	th	ฝากเรื่อง`ด่วน`ไว้ก่อน	ฝากเรื่อง_ด่วน_ไว้ก่อน
+names-guard	ng-061	th	คุณสมชาย3คุณสมหญิง	คุณสมชาย-คุณสมหญิง
+names-guard	ng-062	th	ชื่อเล่น3ชื่อจริง	ชื่อเล่น-ชื่อจริง
+names-guard	ng-063	th	อ่านหน้า 12-15 ก่อนสอบ	
+names-guard	ng-064	th	ต่างจังหวัด3ต่างประเทศ	ต่างจังหวัด-ต่างประเทศ
+names-guard	ng-065	th	สถานะ`รอดำเนินการ	สถานะ_รอดำเนินการ
+names-guard	ng-066	th	ญี่ปุ่น3เกาหลี3จีน	ญี่ปุ่น-เกาหลี-จีน
+names-guard	ng-067	th	ฉันกับเธอ3เราสองคน	ฉันกับเธอ-เราสองคน
+names-guard	ng-068	th	ม"๖	ม.๖
+names-guard	ng-069	th	ป"๓	ป.๓
+names-guard	ng-070	th	ชั้น ป"๖ ห้อง ๒	ชั้น ป.๖ ห้อง ๒
+names-guard	ng-071	th	ม"๔2๒	ม.๔/๒
+names-guard	ng-072	th	ไป3กลับ ใช้เวลา ๒ ชั่วโมง	ไป-กลับ ใช้เวลา ๒ ชั่วโมง
+names-guard	ng-073	th	เมนูวันนี้ ๓ อย่าง	
+names-guard	ng-074	th	ซื้อของ ๓ ชิ้น ราคา 120.75 บาท	
+names-guard	ng-075	th	สอบ ม"๖ ปีหน้า	สอบ ม.๖ ปีหน้า
+names-guard	ng-076	th	ลูกเรียน ป"๓ แล้ว	ลูกเรียน ป.๓ แล้ว
+names-guard	ng-077	th	นักเรียนชั้น ม"๒2๑ มา 35 คน	นักเรียนชั้น ม.๒/๑ มา 35 คน
+names-guard	ng-078	th	ได้คะแนน 18.5 จาก 20 คะแนน	
+names-guard	ng-079	th	ส่วนสูง 165.5 เซนติเมตร	
+names-guard	ng-080	th	ราคาลดเหลือ 1,299.00 บาท	

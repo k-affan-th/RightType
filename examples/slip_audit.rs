@@ -19,6 +19,8 @@ const MUST_BE_PERFECT: &[&str] = &[
     "english-then-thai",
     "abbrev-then-thai",
     "after-number",
+    "names-anywhere",
+    "names-guard",
 ];
 
 const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/slip_baseline.tsv");

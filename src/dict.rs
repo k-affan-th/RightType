@@ -232,6 +232,15 @@ pub fn en_short_keep() -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
+/// Developer short forms (`assets/dev_short_forms.txt`: `id`, `url`, `cfg`,
+/// `btn`...) that count as words in a name; see [`crate::english::is_dev_short_form`].
+pub fn dev_short_forms() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/dev_short_forms.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
 /// The everyday Thai words (`assets/th_common.txt`), most useful first.
 pub fn th_common() -> impl Iterator<Item = &'static str> {
     include_str!("../assets/th_common.txt")
