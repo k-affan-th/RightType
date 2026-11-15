@@ -75,6 +75,21 @@ Tasks that touch the hook or Settings add their own real-app case to a script an
 - [ ] **Step 3b:** `e2e/offer_repro.py`: type a Suggest-mode hint word, keep typing 1, 10 and 40 more characters, press the Accept hotkey; the field must hold the corrected word and the later text unchanged. Run it in a Chrome text box and Notepad 11; a case where it cannot work must end with the text untouched.
 - [ ] **Step 4:** Run the Gate; commit `feat(hook): offers stay takeable after more typing`.
 
+### Task 2b: One look for everything that pops up
+
+**Spec:** `docs/superpowers/specs/2026-11-15-transient-feedback-design.md` (binding; read it all).
+
+**Files:** Modify `src/overlay.rs`, `src/offer_pill.rs`, `src/liquid_ink.rs`, `src/caret.rs`, `src/hook.rs` (feedback thread, `layout_switched`, `show_preview`), `src/config.rs`, `src/settings.rs`, `src/i18n.rs`; Test `tests/test_feedback_look.rs` (new, pure); real app `e2e/overlay_capture.py` (new).
+
+**Interfaces:**
+- Produces: `pub enum FeedbackLevel { Minimal, Normal, Detailed }` (`parse`, `name`, default Normal) with `pub fn shows(self, kind: OverlayKind) -> bool` and `pub enum OverlayKind { Effect, Offer, LanguageTag, Preview }`; `pub fn clearance_ok(pill: Rect, caret: Rect, dpi: u32) -> bool` and `pub fn place_pill(word_left: i32, caret: Rect, pill: (i32, i32), work: Rect, dpi: u32) -> Rect` (pure, in `offer_pill.rs`, enforcing spec rule 2: 8 px vertical gap at 96 dpi, no overlap with the caret grown by 4 px, key cap padding 6 px/4 px); `pub fn overlay_priority(kinds: &[PillKind]) -> Option<usize>` (the order of spec rule 3; `offers::` priority function from Task 2 is reused, not duplicated); `caret::overlay_anchor() -> Option<RECT>` (system caret, then `focus::uia_caret_rect_within(Duration::from_millis(60))`, off the hook thread).
+
+- [ ] **Step 1:** Tests: `clearance_keeps_eight_pixels_above_the_line`, `pill_never_overlaps_the_caret_grown_by_four`, `pill_moves_below_with_the_same_gap_when_no_room_above`, `gap_scales_with_dpi`, `key_cap_keeps_its_padding`, `level_minimal_shows_only_effect_and_offer`, `level_normal_adds_the_language_tag`, `level_detailed_adds_the_preview`, `old_hint_setting_maps_to_normal_and_minimal`, `a_tag_is_not_shown_when_the_next_key_comes_within_150_ms`.
+- [ ] **Step 2:** Implement the pure functions; the pill and the language tag both go through `place_pill`; the tag becomes the small capsule; the preview the normal one; `liquid_ink`'s accent and timing come from the same constants.
+- [ ] **Step 3:** The feedback thread and the tag/preview use `caret::overlay_anchor()`; a missing cursor draws nothing. Add `feedback_level` to config and a Settings row ("Feedback level", a button stepping Minimal / Normal / Detailed) replacing the "Hints at the text cursor" switch's role for tags and previews (keep the stored key readable). Respect Windows' "Show animations" (`SystemParametersInfo(SPI_GETCLIENTAREAANIMATION)`).
+- [ ] **Step 4:** `e2e/overlay_capture.py`: type a session in Chrome (and, if the Claude desktop app is installed, in it; else any Electron app available, say which) with Detailed level and Glow, capture frames, read each overlay window's rectangle (EnumWindows by RightType's overlay class names) against the cursor's rectangle (UIA), assert gap and no overlap, and count overlay windows shown per 100 keys by kind; run it for Minimal, Normal, Detailed. Send two representative frames per app with `SendUserFile`-style paths in the report for the controller to view.
+- [ ] **Step 5:** Run the Gate; commit `feat(overlay): one capsule look, feedback levels, cursor found in Chrome and Electron`.
+
 ### Task 3: Names typed on the Thai keyboard, anywhere
 
 **Files:** Modify `src/policy.rs`, `src/sim.rs`, `src/hook.rs` (boundary path for apps that are not code editors), `src/dict.rs`; Create `assets/dev_short_forms.txt` (about 100 forms: id, url, api, cfg, tmp, btn, src, img, db, ui, ...); corpus `examples/data/slip_cases.tsv` + `examples/slip_audit.rs`; Test unit tests in `policy.rs`.
