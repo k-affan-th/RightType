@@ -31,7 +31,7 @@ use zeroize::Zeroize;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_RIGHT, VK_Z,
+    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_RIGHT, VK_Z,
 };
 
 use crate::hook::{held_modifiers, INJECTING, INJECT_TAG};
@@ -90,7 +90,9 @@ pub enum Command {
         caps: bool,
         /// What was typed after the word, when the hook still has it before
         /// the caret: retyped with the corrected word.
-        typed_after: Option<String>,
+        typed_after: Option<zeroize::Zeroizing<String>>,
+        /// Keys typed meanwhile are held until this is dropped.
+        guard: crate::hook::TakeGuard,
         requested_at: Instant,
     },
     /// Run a macro's steps in `hwnd` (a snippet with steps; 2.4).
@@ -176,12 +178,15 @@ pub fn request_take_offer(
     corrected: String,
     after: usize,
     caps: bool,
-    typed_after: Option<String>,
-) -> bool {
+    typed_after: Option<zeroize::Zeroizing<String>>,
+    guard: crate::hook::TakeGuard,
+) {
+    // No worker, a full queue or an old request: the command is dropped, and
+    // its guard lets the held keys go.
     let Some(tx) = SENDER.get() else {
-        return false;
+        return;
     };
-    tx.try_send(Command::TakeOffer {
+    let _ = tx.try_send(Command::TakeOffer {
         hwnd,
         focus_generation,
         original,
@@ -189,9 +194,9 @@ pub fn request_take_offer(
         after,
         caps,
         typed_after,
+        guard,
         requested_at: Instant::now(),
-    })
-    .is_ok()
+    });
 }
 
 /// Ask the worker to fix the whole focused field of `hwnd` (the palette's
@@ -453,11 +458,11 @@ unsafe fn take_offer(
     corrected: String,
     after: usize,
     caps: bool,
-    typed_after: Option<String>,
+    typed_after: Option<zeroize::Zeroizing<String>>,
+    guard: crate::hook::TakeGuard,
 ) {
     let original = zeroize::Zeroizing::new(original);
     let corrected = zeroize::Zeroizing::new(corrected);
-    let typed_after = typed_after.map(zeroize::Zeroizing::new);
     // Some(true): rewritten with what followed it; Some(false): typed over
     // the word found in the field; None: not taken.
     let done = (|| {
@@ -470,6 +475,9 @@ unsafe fn take_offer(
         }
         // First, what the hook still has before the caret: the word and what
         // followed are deleted and written again, after the screen is checked.
+        if crate::hook::take_abandoned() {
+            return None;
+        }
         if let Some(rest) = typed_after.as_ref() {
             if let Some((_, text)) = righttype::offers::retype_plan(
                 &righttype::offers::Offer::new(original.as_str(), corrected.as_str(), 0, 0),
@@ -503,9 +511,9 @@ unsafe fn take_offer(
             if attempt > 0 {
                 thread::sleep(Duration::from_millis(150));
             }
-            focus::select_in_field(&original, nth) && selection_is(&original)
+            !crate::hook::take_abandoned() && focus::select_in_field(&original, nth) && selection_is(&original)
         });
-        if !selected || !same_context(hwnd, focus_generation) {
+        if !selected || !same_context(hwnd, focus_generation) || crate::hook::take_abandoned() {
             return None;
         }
         if !crate::inject::apply(0, &corrected, None) {
@@ -540,13 +548,64 @@ unsafe fn take_offer(
         }
         // Learning, the count and the places of the older offers are the
         // hook thread's: handed back, once.
-        crate::hook::offer_taken_by_worker(crate::hook::WorkerTook {
-            original: original.to_string(),
-            corrected: corrected.to_string(),
-            retyped_after: retyped.then(|| typed_after.as_ref().map(|r| r.to_string())).flatten(),
+        crate::hook::offer_taken_by_worker(righttype::offers::WorkerTook {
+            original: original.clone(),
+            corrected: corrected.clone(),
+            retyped_after: if retyped { typed_after.clone() } else { None },
+            hwnd,
+            generation: focus_generation,
         });
     } else {
         crate::hook::trace_note("offer: dropped, the word could not be taken");
+    }
+    // The keys typed meanwhile go in now, in order.
+    drop(guard);
+}
+
+/// Type keys the hook held during a take, in order: characters as Unicode
+/// (whatever the keyboard was), other keys as the key.
+pub unsafe fn type_held(keys: &[crate::hook::HeldKey]) {
+    use crate::hook::HeldKey;
+    let mut i = 0;
+    while i < keys.len() {
+        match &keys[i] {
+            HeldKey::Char(_) => {
+                let mut text = String::new();
+                while let Some(HeldKey::Char(c)) = keys.get(i) {
+                    text.push(*c);
+                    i += 1;
+                }
+                let mut inputs: Vec<INPUT> = Vec::with_capacity(text.len() * 4);
+                for unit in text.encode_utf16() {
+                    for up in [false, true] {
+                        inputs.push(INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(0),
+                                    wScan: unit,
+                                    dwFlags: if up {
+                                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                                    } else {
+                                        KEYEVENTF_UNICODE
+                                    },
+                                    time: 0,
+                                    dwExtraInfo: INJECT_TAG,
+                                },
+                            },
+                        });
+                    }
+                }
+                INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
+                SendInput(&inputs, size_of::<INPUT>() as i32);
+                INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                text.zeroize();
+            }
+            HeldKey::Vk(vk) => {
+                crate::inject::replay_key(*vk);
+                i += 1;
+            }
+        }
     }
 }
 
@@ -851,9 +910,10 @@ fn run(rx: Receiver<Command>) {
                 after,
                 caps,
                 typed_after,
+                guard,
                 requested_at,
             } if requested_at.elapsed() <= Duration::from_secs(3) => unsafe {
-                take_offer(hwnd, focus_generation, original, corrected, after, caps, typed_after)
+                take_offer(hwnd, focus_generation, original, corrected, after, caps, typed_after, guard)
             },
             Command::Transform {
                 hwnd,

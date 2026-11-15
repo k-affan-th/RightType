@@ -191,6 +191,36 @@ pub fn find_place(text: &str, word: &str, after: usize) -> Option<usize> {
         .map(|(nth, _)| nth)
 }
 
+/// What the manual worker did when it took an offer, handed back to the hook
+/// thread together with where it was queued. Wiped when dropped.
+pub struct WorkerTook {
+    pub original: zeroize::Zeroizing<String>,
+    pub corrected: zeroize::Zeroizing<String>,
+    /// The text after the word, when it was rewritten with it (Undo).
+    pub retyped_after: Option<zeroize::Zeroizing<String>>,
+    /// The window and focus generation the take was queued in.
+    pub hwnd: isize,
+    pub generation: u64,
+}
+
+/// What of a finished take still applies where the hook is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApplyPlan {
+    /// The count and learning: they happened, wherever the focus is now.
+    pub count: bool,
+    /// The older offers' places, Undo and the keyboard language: only for the
+    /// field the take was made in.
+    pub here: bool,
+}
+
+/// Decide what applies for `took`, given the window and focus generation now.
+pub fn apply_plan(took: &WorkerTook, now: (isize, u64)) -> ApplyPlan {
+    ApplyPlan {
+        count: true,
+        here: (took.hwnd, took.generation) == now,
+    }
+}
+
 /// The kinds of offer that can ask for the one pill, most important first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OfferKind {
@@ -212,6 +242,31 @@ pub fn winner(asking: &[OfferKind]) -> Option<OfferKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn took(hwnd: isize, generation: u64, tag: &str) -> WorkerTook {
+        WorkerTook {
+            original: zeroize::Zeroizing::new(tag.into()),
+            corrected: zeroize::Zeroizing::new("c".into()),
+            retyped_after: None,
+            hwnd,
+            generation,
+        }
+    }
+
+    #[test]
+    fn a_take_from_another_field_counts_but_does_not_touch_this_one() {
+        let t = took(10, 3, "a");
+        assert_eq!(apply_plan(&t, (10, 3)), ApplyPlan { count: true, here: true });
+        assert_eq!(apply_plan(&t, (10, 4)), ApplyPlan { count: true, here: false });
+        assert_eq!(apply_plan(&t, (11, 3)), ApplyPlan { count: true, here: false });
+    }
+
+    #[test]
+    fn finished_takes_are_applied_in_the_order_they_finished() {
+        let mut queue: Vec<WorkerTook> = vec![took(1, 1, "first"), took(1, 1, "second")];
+        let order: Vec<String> = queue.drain(..).map(|t| t.original.to_string()).collect();
+        assert_eq!(order, ["first", "second"]);
+    }
 
     #[test]
     fn find_place_wants_a_whole_word() {

@@ -2802,6 +2802,31 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
             || injected_ignored
             || unrecognized_replay
             || (!replayed && INJECTING.load(Ordering::Relaxed));
+        // A key the typist presses while a take is typing (our batch is being
+        // sent): it would land inside the edit. Held, and typed after it.
+        if ours
+            && wparam.0 as u32 == WM_KEYDOWN
+            && kb.dwExtraInfo != INJECT_TAG
+            && !injected_ignored
+            && !replayed
+            && INJECTING.load(Ordering::Relaxed)
+            && !is_modifier(kb.vkCode as u16)
+            && hold_on()
+        {
+            let vk = kb.vkCode as u16;
+            let chord = is_down(VK_CONTROL) || is_down(VK_MENU);
+            let held = match classify(vk, kb.scanCode as u16, effective_layout()) {
+                _ if chord => None,
+                Some(Key::Char(c)) => Some(HeldKey::Char(c)),
+                Some(Key::Boundary) if vk == VK_SPACE.0 => Some(HeldKey::Char(' ')),
+                _ => Some(HeldKey::Vk(vk)),
+            };
+            let kept = hold_key(held);
+            e2e_trace(format!("key vk={vk:#x} typed during a take: held={kept}"));
+            if kept {
+                return LRESULT(1);
+            }
+        }
         if ours {
             let msg = wparam.0 as u32;
             let up = msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN;
@@ -3508,6 +3533,9 @@ unsafe fn is_layout_switch_trigger(vk: u16) -> bool {
 /// hotkey or corrected a word and re-injected its boundary), `false` to let it
 /// pass through normally.
 unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
+    // An offer the manual worker took since the last key: counted, learned,
+    // Undo set: before any hotkey (Undo) is looked at.
+    offer_taken_by_worker_apply();
     let vk = kb.vkCode as u16;
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     #[cfg(feature = "hook-timing")]
@@ -3716,8 +3744,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // focused field (a Tab that ended the word may have moved focus, so a
     // hint made at a Tab boundary is never taken by Tab), and not a password
     // field.
-    // An offer the manual worker took since the last key: counted, learned.
-    offer_taken_by_worker_apply();
     let is_terminal_or_code = {
         let domain = ENGINE.with(|e| e.borrow().domain.current_domain());
         (domain & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)) != 0
@@ -4247,6 +4273,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
 
     let Some(key) = classify(vk, kb.scanCode as u16, layout) else {
         e2e_trace(format!("key vk={vk:#x} not classified"));
+        if down && !is_modifier(vk) && hold_on() && hold_key(Some(HeldKey::Vk(vk))) {
+            return true;
+        }
         // Something we cannot follow (a dead key, a function key): the text
         // before the caret may not be what we recorded. A modifier pressed on
         // its own types nothing — and Shift is how Shift+Backspace starts, so
@@ -4262,6 +4291,19 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
         return false;
     };
+    if down && hold_on() {
+        // A take is editing the field: this key is typed after it.
+        let chord = is_down(VK_CONTROL) || is_down(VK_MENU);
+        let held = match key {
+            _ if chord => None,
+            Key::Char(c) => Some(HeldKey::Char(c)),
+            Key::Boundary if vk == VK_SPACE.0 => Some(HeldKey::Char(' ')),
+            _ => Some(HeldKey::Vk(vk)),
+        };
+        if hold_key(held) {
+            return true;
+        }
+    }
     ghost_track(key, vk);
     offers_track(key);
 
@@ -5849,6 +5891,10 @@ unsafe fn request_hkl(hkl: HKL) -> bool {
 /// field; else the offer is dropped, silently.
 unsafe fn accept_suggestion() {
     offer_taken_by_worker_apply();
+    if hold_on() {
+        // The one before is still being taken.
+        return;
+    }
     let taken = STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.offers.expire(Instant::now());
@@ -5922,9 +5968,12 @@ unsafe fn accept_held(offer: righttype::offers::Offer) {
         tail.match_indices(offer.original.as_str())
             .map(|(i, m)| &tail[i + m.len()..])
             .find(|rest| rest.chars().count() == offer.after)
-            .map(|rest| rest.to_string())
+            .map(|rest| zeroize::Zeroizing::new(rest.to_string()))
     });
     let typed_after = rest.filter(|r| righttype::offers::retype_plan(&offer, r).is_some());
+    let Some(guard) = take_hold_begin() else {
+        return;
+    };
     // 2. Otherwise (or when the screen does not show it) the worker looks for
     //    the last place the word is in the field and types over it.
     // 3. If it cannot, nothing is changed. What taking it leaves behind (the
@@ -5938,66 +5987,172 @@ unsafe fn accept_held(offer: righttype::offers::Offer) {
         offer.after,
         offer.caps,
         typed_after,
+        guard,
     );
 }
 
-/// What the manual worker did when it took an offer, handed to the hook thread.
-pub struct WorkerTook {
-    pub original: String,
-    pub corrected: String,
-    /// The text after the word, when it was rewritten with it (Undo).
-    pub retyped_after: Option<String>,
-}
+use righttype::offers::WorkerTook;
 
-impl Drop for WorkerTook {
-    fn drop(&mut self) {
-        self.original.zeroize();
-        self.corrected.zeroize();
-        if let Some(a) = self.retyped_after.as_mut() {
-            a.zeroize();
-        }
-    }
-}
-
-static WORKER_TOOK: Mutex<Option<WorkerTook>> = Mutex::new(None);
+/// Takes the manual worker finished, in order, for the hook thread.
+static WORKER_TOOK: Mutex<Vec<WorkerTook>> = Mutex::new(Vec::new());
 
 /// Any thread: an offer was taken by the manual worker. Applied once, on the
-/// hook thread, at the next key or Accept (`offer_taken_by_worker_apply`).
+/// hook thread, before the next key is handled (`offer_taken_by_worker_apply`).
 pub fn offer_taken_by_worker(took: WorkerTook) {
-    if let Ok(mut slot) = WORKER_TOOK.lock() {
-        *slot = Some(took);
+    if let Ok(mut queue) = WORKER_TOOK.lock() {
+        queue.push(took);
     }
 }
 
-/// Hook thread: count and learn from an offer the worker took, set Undo,
-/// forget the text kept before the caret (the worker changed it), move the
-/// older offers' places by what the edit changed, and switch to the language
-/// of the word.
+/// Hook thread: count and learn from the offers the worker took; for the
+/// field they were taken in, also set Undo, forget the text kept before the
+/// caret (the worker changed it), move the older offers' places by what the
+/// edit changed, and switch to the language of the word.
 fn offer_taken_by_worker_apply() {
-    let took = WORKER_TOOK.try_lock().ok().and_then(|mut s| s.take());
-    let Some(took) = took else {
-        return;
+    // Never waits: a key is being handled.
+    let finished: Vec<WorkerTook> = match WORKER_TOOK.try_lock() {
+        Ok(mut queue) if !queue.is_empty() => queue.drain(..).collect(),
+        _ => return,
     };
-    crate::stats::record_manual();
-    habit_correction(has_thai(&took.original), has_thai(&took.corrected));
-    let delta = took.corrected.chars().count() as isize - took.original.chars().count() as isize;
-    ghost_tail_forget();
-    if let Some(after) = took.retyped_after.as_deref() {
-        let restore = zeroize::Zeroizing::new(format!("{}{}", took.original, after));
-        let now = zeroize::Zeroizing::new(format!("{}{}", took.corrected, after));
-        set_undo(now.chars().count(), &restore, UndoKind::Manual);
+    let now = (
+        unsafe { GetForegroundWindow() }.0 as isize,
+        crate::focus::generation(),
+    );
+    for took in finished {
+        let plan = righttype::offers::apply_plan(&took, now);
+        if plan.count {
+            crate::stats::record_manual();
+            habit_correction(has_thai(&took.original), has_thai(&took.corrected));
+        }
+        if !plan.here {
+            continue;
+        }
+        let delta =
+            took.corrected.chars().count() as isize - took.original.chars().count() as isize;
+        ghost_tail_forget();
+        if let Some(after) = took.retyped_after.as_deref() {
+            let restore = zeroize::Zeroizing::new(format!("{}{}", took.original.as_str(), after.as_str()));
+            let shown = zeroize::Zeroizing::new(format!("{}{}", took.corrected.as_str(), after.as_str()));
+            set_undo(shown.chars().count(), &restore, UndoKind::Manual);
+            STATE.with(|s| {
+                if let Some(undo) = s.borrow_mut().undo.as_mut() {
+                    undo.verified_suffix = Some(shown);
+                }
+            });
+        }
         STATE.with(|s| {
-            if let Some(undo) = s.borrow_mut().undo.as_mut() {
-                undo.verified_suffix = Some(now);
+            if let Ok(mut st) = s.try_borrow_mut() {
+                st.offers.shift_after(delta);
             }
         });
+        unsafe { activate_layout(layout_of(&took.corrected)) };
     }
-    STATE.with(|s| {
-        if let Ok(mut st) = s.try_borrow_mut() {
-            st.offers.shift_after(delta);
+}
+
+/// A key typed while the manual worker edits the field, kept to be typed
+/// after the edit.
+pub enum HeldKey {
+    Char(char),
+    Vk(u16),
+}
+
+struct Hold {
+    active: bool,
+    since: Option<Instant>,
+    abandon: bool,
+    keys: Vec<HeldKey>,
+}
+
+/// Keys typed while a take is in flight. The worker's edit (a selection, then
+/// typing over it, or a retype of the word and what followed) must not meet a
+/// physical key halfway, and a keyboard hook may not wait for it (Windows lets
+/// the key through after 300 ms): so the hook swallows the keys, keeps them
+/// here in order, and `TakeGuard` types them after the edit, whichever way it
+/// ends. At most [`HOLD_KEYS`] keys; after [`HOLD_LONGEST`] the take is
+/// abandoned (`take_abandoned`) and the keys are typed as soon as it stops.
+static HOLD: Mutex<Hold> = Mutex::new(Hold {
+    active: false,
+    since: None,
+    abandon: false,
+    keys: Vec::new(),
+});
+const HOLD_KEYS: usize = 64;
+const HOLD_LONGEST: Duration = Duration::from_millis(1600);
+
+/// Held for as long as a take is in flight; dropping it (the worker is done,
+/// failed, timed out or never ran) types the held keys in order and lets keys
+/// through again.
+pub struct TakeGuard(());
+
+/// Start holding keys: a take was queued. `None` when one is already in
+/// flight (that Accept does nothing).
+pub fn take_hold_begin() -> Option<TakeGuard> {
+    let mut hold = HOLD.lock().ok()?;
+    if hold.active {
+        return None;
+    }
+    hold.active = true;
+    hold.since = Some(Instant::now());
+    hold.abandon = false;
+    hold.keys.clear();
+    Some(TakeGuard(()))
+}
+
+impl Drop for TakeGuard {
+    fn drop(&mut self) {
+        loop {
+            let keys = {
+                let Ok(mut hold) = HOLD.lock() else {
+                    return;
+                };
+                if hold.keys.is_empty() {
+                    hold.active = false;
+                    hold.abandon = false;
+                    hold.since = None;
+                    return;
+                }
+                std::mem::take(&mut hold.keys)
+            };
+            // Typed with the hold still on: keys typed meanwhile queue behind.
+            unsafe { crate::manual::type_held(&keys) };
         }
-    });
-    unsafe { activate_layout(layout_of(&took.corrected)) };
+    }
+}
+
+/// The take has gone on too long: the worker stops before its next step.
+pub fn take_abandoned() -> bool {
+    HOLD.lock().map(|h| h.abandon).unwrap_or(false)
+}
+
+/// Hook thread: a key went down while a take may be in flight. Returns
+/// whether it was kept (swallow it).
+fn hold_key(key: Option<HeldKey>) -> bool {
+    let Ok(mut hold) = HOLD.try_lock() else {
+        // The worker is just now handing back: nothing to wait for.
+        return false;
+    };
+    if !hold.active {
+        return false;
+    }
+    if hold.since.is_some_and(|s| s.elapsed() > HOLD_LONGEST) {
+        hold.abandon = true;
+    }
+    match key {
+        Some(k) if hold.keys.len() < HOLD_KEYS => {
+            hold.keys.push(k);
+            true
+        }
+        // A chord, or too many keys: the take is given up, the key goes on.
+        _ => {
+            hold.abandon = true;
+            false
+        }
+    }
+}
+
+/// Whether keys are being held (cheap check for the hook).
+fn hold_on() -> bool {
+    HOLD.try_lock().map(|h| h.active).unwrap_or(false)
 }
 
 /// CapsLock is on now (for the manual worker).
@@ -6007,7 +6162,6 @@ pub fn caps_is_on() -> bool {
 
 /// Follows what a key did to the text after each held word.
 fn offers_track(key: Key) {
-    offer_taken_by_worker_apply();
     STATE.with(|s| {
         if let Ok(mut st) = s.try_borrow_mut() {
             // Offers end after two minutes, at the next key at the latest.

@@ -44,7 +44,7 @@ def lenient(t, name, keys, allowed, then):
     got = t.read().strip()
     ok = got in allowed
     fs.RESULTS.append((t.name, name, ok, got, " | ".join(allowed)))
-    which = "taken" if ok and got == allowed[0] else "untouched"
+    which = f"outcome {allowed.index(got)} of {len(allowed)}" if ok else ""
     print(f"[{'PASS' if ok else 'FAIL'}] {t.name:9} {name}: {which if ok else repr(got)}", flush=True)
     # The caret must be where it was: a key typed now goes after the last
     # character, whichever way the case ended.
@@ -66,6 +66,15 @@ def cases(t):
     more = "x" * 60
     lenient(t, "offer: after 60 more characters (past the tail)", f"{WORD} {more}",
             [f"{FIXED} {more}", f"{WORD} {more}"], [accept])
+    # Keys typed while the offer is being taken are held and typed after it:
+    # none lost, none inside the retyped word.
+    # (A key typed after the take is done meets the Thai keyboard it switched
+    # to: a, b, c are ฟ, ิ, แ there. Any of those, in this order.)
+    for n in (10, 60):
+        more = "x" * n
+        lenient(t, f"offer: 3 keys typed while it is taken ({n} more)", f"{WORD} {more}",
+                [f"{FIXED} {more}{tail}" for tail in ("abc", "abแ", "aิแ", "ฟิแ")],
+                [lambda: (accept(), fs.type_keys("abc"))])
     # More than one held: the newest first, then the one before it.
     fs.run(t, "offer: the newest is taken first", f"{WORD} {WORD} ", f"{WORD} {FIXED}",
            then=[accept])
@@ -82,6 +91,10 @@ def cases(t):
     # Shift+Backspace flips the word: the offer for it ends.
     fs.run(t, "offer: ended by flipping the word", f"xx {WORD} ", f"xx {FIXED}",
            then=[cs.flip, accept])
+    # Home (and the mouse, PgUp/PgDn/End/Delete: hook.rs `ends_offers`,
+    # `mouse_proc` -> `caret_may_have_moved`) end it too.
+    fs.run(t, "offer: ended by Home", f"{WORD} xxx", f"{WORD} xxx",
+           then=[lambda: fs.tap(fs.HOME), accept])
     # Nothing offered: Accept does nothing.
     fs.run(t, "offer: nothing held, nothing changes", "the dog ", "the dog", then=[accept])
 
