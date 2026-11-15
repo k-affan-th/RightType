@@ -945,4 +945,55 @@ thai_layout = \"pattachote\"
         let decoded: Config = toml::from_str(&encoded).unwrap();
         assert!(decoded.enable_liquid_ink && decoded.enable_audio_click);
     }
+
+    fn level_of(cfg: &Config) -> righttype::offer_pill::FeedbackLevel {
+        righttype::offer_pill::FeedbackLevel::resolve(&cfg.feedback_level, cfg.caret_hints)
+    }
+
+    #[test]
+    fn feedback_level_absent_comes_from_the_old_hints_switch() {
+        use righttype::offer_pill::FeedbackLevel::*;
+        assert_eq!(level_of(&parse("")), Normal);
+        assert_eq!(level_of(&parse("caret_hints = true
+")), Normal);
+        assert_eq!(level_of(&parse("caret_hints = false
+")), Minimal);
+    }
+
+    #[test]
+    fn a_named_feedback_level_wins_over_the_old_switch() {
+        use righttype::offer_pill::FeedbackLevel::*;
+        let cfg = parse("caret_hints = false
+feedback_level = \"detailed\"
+");
+        assert_eq!(level_of(&cfg), Detailed);
+        let cfg = parse("caret_hints = true
+feedback_level = \"minimal\"
+");
+        assert_eq!(level_of(&cfg), Minimal);
+        // A name nobody knows falls back to the switch.
+        let cfg = parse("caret_hints = false
+feedback_level = \"loud\"
+");
+        assert_eq!(level_of(&cfg), Minimal);
+    }
+
+    #[test]
+    fn the_feedback_level_is_written_back_with_both_keys_in_step() {
+        use righttype::offer_pill::FeedbackLevel;
+        for level in FeedbackLevel::ALL {
+            crate::caret::set_level(level);
+            let cfg = snapshot();
+            assert_eq!(
+                cfg.caret_hints,
+                level != FeedbackLevel::Minimal,
+                "{level:?}: the old switch stays in step"
+            );
+            let text = toml::to_string_pretty(&cfg).unwrap();
+            let back: Config = toml::from_str(&text).unwrap();
+            assert_eq!(level_of(&back), level, "{level:?} survives the round trip");
+            assert_eq!(back.caret_hints, cfg.caret_hints);
+        }
+        crate::caret::set_level(FeedbackLevel::Normal);
+    }
 }

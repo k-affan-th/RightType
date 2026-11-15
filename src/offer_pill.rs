@@ -117,6 +117,39 @@ pub enum OverlayKind {
     LanguageTag,
     /// The preview of the word being typed.
     Preview,
+    /// A notice that a state changed what the keys do (CapsLock, NumLock, a
+    /// keypad with NumLock off): shown at every level, never held back by
+    /// the quiet rule.
+    Notice,
+}
+
+impl OverlayKind {
+    /// The capsule this kind is, for the order capsules replace one another
+    /// in (`None` for the correction effect, which is not a capsule).
+    pub fn pill(self) -> Option<PillKind> {
+        match self {
+            OverlayKind::Effect => None,
+            OverlayKind::Offer => Some(PillKind::Offer(crate::offers::OfferKind::WrongLayout)),
+            OverlayKind::Notice => Some(PillKind::Notice),
+            OverlayKind::LanguageTag => Some(PillKind::LanguageTag),
+            OverlayKind::Preview => Some(PillKind::Preview),
+        }
+    }
+}
+
+/// Whether a waiting `pending` request is kept when `new` is asked for: a
+/// request that outranks the new one is not replaced by it.
+pub fn keeps_pending(pending: OverlayKind, new: OverlayKind) -> bool {
+    match (pending.pill(), new.pill()) {
+        (Some(p), Some(n)) if p != n => overlay_priority(&[p, n]) == Some(0),
+        _ => false,
+    }
+}
+
+/// Whether a request of `kind` waits for a pause in typing (rule 7): tags and
+/// previews do; a notice, an offer and the effect do not.
+pub const fn waits_for_quiet(kind: OverlayKind) -> bool {
+    matches!(kind, OverlayKind::LanguageTag | OverlayKind::Preview)
 }
 
 impl FeedbackLevel {
@@ -173,7 +206,7 @@ impl FeedbackLevel {
     /// Whether this level shows `kind`.
     pub const fn shows(self, kind: OverlayKind) -> bool {
         match kind {
-            OverlayKind::Effect | OverlayKind::Offer => true,
+            OverlayKind::Effect | OverlayKind::Offer | OverlayKind::Notice => true,
             OverlayKind::LanguageTag => !matches!(self, FeedbackLevel::Minimal),
             OverlayKind::Preview => matches!(self, FeedbackLevel::Detailed),
         }
@@ -184,13 +217,15 @@ impl FeedbackLevel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PillKind {
     Offer(crate::offers::OfferKind),
+    /// CapsLock, NumLock and the like: outranks a tag and a preview.
+    Notice,
     LanguageTag,
     Preview,
 }
 
 /// Which of the capsules asking for the screen shows, as an index into
 /// `kinds`: one at a time, in the order snippet, symbol offer, wrong-layout
-/// suggestion, remembered line, long word, language tag, preview. The order
+/// suggestion, remembered line, long word, notice, language tag, preview. The order
 /// among offers is [`crate::offers::winner`]'s, not a second copy of it; an
 /// offer is never replaced by a tag or a preview. The first of equals wins.
 pub fn overlay_priority(kinds: &[PillKind]) -> Option<usize> {
@@ -206,8 +241,17 @@ pub fn overlay_priority(kinds: &[PillKind]) -> Option<usize> {
     }
     kinds
         .iter()
-        .position(|k| *k == PillKind::LanguageTag)
+        .position(|k| *k == PillKind::Notice)
+        .or_else(|| kinds.iter().position(|k| *k == PillKind::LanguageTag))
         .or_else(|| kinds.iter().position(|k| *k == PillKind::Preview))
+}
+
+/// Whether a request for a tag or a preview, stamped with the generation
+/// `request_gen` when it was asked for, is out of date when the UI thread
+/// pumps it at `current_gen` (a key or a dismissal bumped the generation in
+/// between): it is dropped, not shown late.
+pub const fn is_stale(request_gen: u64, current_gen: u64) -> bool {
+    request_gen < current_gen
 }
 
 /// How long a capsule fades in, and out (ms). The correction effect's own

@@ -269,7 +269,19 @@ impl InkStyle {
     /// The moment of the style that is shown as one still frame when
     /// animation is off: where it shows most.
     pub const fn still_ms(self) -> u64 {
-        self.duration_ms() * 2 / 5
+        match self {
+            // The chip's one frame is the fully morphed chip.
+            InkStyle::Chip => MORPH_DURATION_MS,
+            _ => self.duration_ms() * 2 / 5,
+        }
+    }
+
+    /// How long the one still frame stays before the effect is gone.
+    pub const fn still_hold_ms(self) -> u64 {
+        match self {
+            InkStyle::Chip => LINGER_MS,
+            _ => self.duration_ms(),
+        }
     }
 
     /// How long the style plays, in milliseconds (the chip has its own clock).
@@ -283,6 +295,18 @@ impl InkStyle {
             InkStyle::Grain => VEIL_COVER_MS + VEIL_HOLD_MS + VEIL_REVEAL_MS,
             InkStyle::Chip => MORPH_DURATION_MS + LINGER_MS,
         }
+    }
+}
+
+/// The moment of `style` to draw when it is `elapsed_ms` old, or `None` once
+/// it is over. With `still` (Windows' "Show animations" off) the first and
+/// only frame is [`InkStyle::still_ms`], held for [`InkStyle::still_hold_ms`]:
+/// nothing before it is drawn, nothing between, and no fade.
+pub fn frame_time(style: InkStyle, elapsed_ms: u64, still: bool) -> Option<u64> {
+    if still {
+        (elapsed_ms < style.still_hold_ms()).then(|| style.still_ms())
+    } else {
+        (elapsed_ms < style.duration_ms()).then_some(elapsed_ms)
     }
 }
 
@@ -668,26 +692,38 @@ impl LiquidInkController {
     /// Rapid consecutive calls collapse atomically to the latest text and metrics.
     pub fn trigger_morph(&self, old_text: &str, new_text: &str, metrics: MorphMetrics) {
         let clamped = self.clamp_metrics(metrics);
+        let still = self.inner.still.load(Ordering::Relaxed);
         if let Ok(mut state) = self.inner.state.lock() {
             state.old_text.clear();
             state.old_text.push_str(old_text);
             state.new_text.clear();
             state.new_text.push_str(new_text);
             state.metrics = Some(clamped);
-            state.status = MorphStatus::Active;
-            state.start_time = Some(std::time::Instant::now());
-            state.linger_until = None;
             state.veil = None;
+            if still {
+                // No animation: the finished chip, for its linger time.
+                state.status = MorphStatus::Idle;
+                state.start_time = None;
+                state.linger_until = Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(LINGER_MS),
+                );
+            } else {
+                state.status = MorphStatus::Active;
+                state.start_time = Some(std::time::Instant::now());
+                state.linger_until = None;
+            }
         }
 
         // The first frame at once: the chip is up before the next tick.
         let hwnd = self.inner.ensure_window();
+        let first = frame_time(InkStyle::Chip, 0, still)
+            .map_or(0.0, |ms| ms as f32 / MORPH_DURATION_MS as f32);
         platform::render_layers(
             hwnd,
             old_text,
             new_text,
             clamped,
-            morph_animation_frame(0.0),
+            morph_animation_frame(first),
         );
     }
 
@@ -886,7 +922,11 @@ impl LiquidInkController {
             state.veil = Some(veil);
         }
         let hwnd = self.inner.ensure_window();
-        self.show_veil(hwnd, veil, 0);
+        // With animation off the first frame is the still one, not t=0.
+        let still = self.inner.still.load(Ordering::Relaxed);
+        if let Some(ms) = frame_time(veil.style, 0, still) {
+            self.show_veil(hwnd, veil, ms);
+        }
     }
 
     /// Draw the veil as it is `elapsed_ms` in. `false` once it is over.
@@ -966,12 +1006,12 @@ impl LiquidInkController {
         platform::pump_messages(hwnd);
         let veil = self.inner.state.lock().ok().and_then(|s| s.veil);
         if let Some(veil) = veil {
-            let mut elapsed = veil.started.elapsed().as_millis() as u64;
-            if self.inner.still.load(Ordering::Relaxed) && elapsed < veil.style.duration_ms() {
-                elapsed = veil.style.still_ms();
-            }
-            if self.show_veil(hwnd, veil, elapsed) {
-                return true;
+            let elapsed = veil.started.elapsed().as_millis() as u64;
+            let still = self.inner.still.load(Ordering::Relaxed);
+            if let Some(ms) = frame_time(veil.style, elapsed, still) {
+                if self.show_veil(hwnd, veil, ms) {
+                    return true;
+                }
             }
             if let Ok(mut state) = self.inner.state.lock() {
                 state.veil = None;
@@ -1001,7 +1041,8 @@ impl LiquidInkController {
             return false;
         }
         let left_ms = left.as_millis() as u64;
-        if left_ms < FADE_OUT_MS {
+        // With animation off the chip stays as it is and goes: no fade.
+        if left_ms < FADE_OUT_MS && !self.inner.still.load(Ordering::Relaxed) {
             platform::set_window_alpha(hwnd, (left_ms * 255 / FADE_OUT_MS) as u8);
         }
         true

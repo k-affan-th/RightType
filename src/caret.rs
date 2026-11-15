@@ -28,7 +28,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
 };
 
-use righttype::offer_pill::{quiet_check, FeedbackLevel, OverlayKind, Quiet};
+use righttype::offer_pill::{
+    keeps_pending, quiet_check, waits_for_quiet, FeedbackLevel, OverlayKind, Quiet,
+};
 use righttype::policy::InputLayout;
 
 use crate::overlay::{self, Anchor};
@@ -76,6 +78,7 @@ static LAST_KEY_MS: AtomicU64 = AtomicU64::new(0);
 #[inline]
 pub fn note_key() {
     LAST_KEY_MS.store(now_ms(), Ordering::Relaxed);
+    overlay::note_key();
 }
 
 /// When the typist's last key went down, on the [`now_ms`] clock.
@@ -169,7 +172,7 @@ const OVERLAY_UIA_WAIT: Duration = Duration::from_millis(60);
 /// overlay worker and the effect's thread call this.
 pub fn overlay_anchor() -> Option<RECT> {
     let started = Instant::now();
-    let found = caret_rect().or_else(|| crate::focus::uia_caret_rect_within(OVERLAY_UIA_WAIT));
+    let found = caret_rect().or_else(|| crate::focus::overlay_caret_rect_within(OVERLAY_UIA_WAIT));
     crate::hook::e2e_trace(format!(
         "overlay anchor in {} ms (found={})",
         started.elapsed().as_millis(),
@@ -204,7 +207,7 @@ fn uia_poller() -> &'static SyncSender<()> {
             .spawn(move || {
                 while rx.recv().is_ok() {
                     let asked = Instant::now();
-                    let at = crate::focus::uia_caret_rect_within(OVERLAY_UIA_WAIT);
+                    let at = crate::focus::overlay_caret_rect_within(OVERLAY_UIA_WAIT);
                     if let Ok(mut seen) = UIA_SEEN.lock() {
                         *seen = Some((asked, at));
                     }
@@ -276,7 +279,16 @@ fn overlay_worker(rx: std::sync::mpsc::Receiver<Ask>) {
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match got {
-            Ok(a) if a.soft.is_some() => soft = Some(a),
+            Ok(a) if a.soft.is_some_and(waits_for_quiet) => {
+                // A request that outranks the waiting one does not replace it.
+                let keep = match (&soft, a.soft) {
+                    (Some(p), Some(new)) => p.soft.is_some_and(|k| keeps_pending(k, new)),
+                    _ => false,
+                };
+                if !keep {
+                    soft = Some(a);
+                }
+            }
             Ok(a) => resolve(a),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,

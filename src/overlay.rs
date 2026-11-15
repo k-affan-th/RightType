@@ -78,7 +78,53 @@ static PREVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
-static PENDING: Mutex<Option<(String, Anchor, Style)>> = Mutex::new(None);
+static PENDING: Mutex<Option<(String, Anchor, Style, Stamp)>> = Mutex::new(None);
+
+/// Bumped by every key and every full dismissal: a tag or preview asked for
+/// before is out of date (see [`offer_pill::is_stale`]).
+static SOFT_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// A key of the typist's went down: tags and previews asked for earlier and
+/// not yet drawn are out of date.
+#[inline]
+pub fn note_key() {
+    SOFT_GEN.fetch_add(1, Ordering::AcqRel);
+}
+
+/// What a tag or preview request was asked at: dropped by the UI thread when
+/// older than the current generations. Offers, notices and messages carry
+/// none (they are shown even if a key came since).
+#[derive(Clone, Copy, Debug, Default)]
+struct Stamp {
+    soft: Option<u64>,
+    preview: Option<u64>,
+}
+
+impl Stamp {
+    /// The stamp for a request of `style` asked now.
+    fn now(style: Style) -> Stamp {
+        match style {
+            Style::Badge => Stamp {
+                soft: Some(SOFT_GEN.load(Ordering::Acquire)),
+                preview: None,
+            },
+            Style::Preview => Stamp {
+                soft: Some(SOFT_GEN.load(Ordering::Acquire)),
+                preview: Some(PREVIEW_GENERATION.load(Ordering::Acquire)),
+            },
+            _ => Stamp::default(),
+        }
+    }
+
+    /// Out of date now.
+    fn stale(self) -> bool {
+        self.soft
+            .is_some_and(|g| offer_pill::is_stale(g, SOFT_GEN.load(Ordering::Acquire)))
+            || self
+                .preview
+                .is_some_and(|g| offer_pill::is_stale(g, PREVIEW_GENERATION.load(Ordering::Acquire)))
+    }
+}
 /// Whether the pill shows a tag (TH / EN / CAPS), for its colour.
 static STYLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The DPI of the monitor the pill is on, for painting.
@@ -127,6 +173,9 @@ enum Style {
     /// A short tag (`TH` / `EN`) at the caret: the small capsule, gone
     /// quickly, so it never sits over what is being typed.
     Badge,
+    /// A short notice that a state changed what the keys do (`CAPS`, `NUM`):
+    /// the small capsule like [`Style::Badge`], but shown at every level.
+    Notice,
     /// The preview of the word being typed (`→ สวัสดี`): the normal capsule
     /// without a key cap, gone with the word.
     Preview,
@@ -300,8 +349,12 @@ fn ensure_created() -> bool {
                 Some(0)
             }
             WM_SHOW_TOAST => {
-                if let Some((mut text, anchor, style)) = PENDING.lock().unwrap().take() {
-                    unsafe { show_on_ui(hwnd, &text, anchor, style) };
+                if let Some((mut text, anchor, style, stamp)) = PENDING.lock().unwrap().take() {
+                    if stamp.stale() {
+                        crate::hook::e2e_trace(format!("overlay request dropped stale: {style:?}"));
+                    } else {
+                        unsafe { show_on_ui(hwnd, &text, anchor, style) };
+                    }
                     text.zeroize();
                 }
                 Some(0)
@@ -346,6 +399,13 @@ pub fn badge_at(text: &str, caret: RECT) {
     show_styled(text, Anchor::Near(caret), Style::Badge, true);
 }
 
+/// Say at the text cursor that a state changed what the keys do (`CAPS`,
+/// `NUM`): shown at every feedback level and never held back for a pause in
+/// typing; found on a worker like [`badge_at_caret`].
+pub fn notice_at_caret(text: &str) {
+    show_styled(text, Anchor::Caret, Style::Notice, true);
+}
+
 /// Flash a short tag at the text cursor, wherever it turns out to be: found
 /// on a worker, shown after a pause in typing, and not at all where there
 /// is no cursor.
@@ -385,8 +445,10 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
         let owned = zeroize::Zeroizing::new(text.to_string());
         let generation = GENERATION.load(Ordering::Acquire);
         let preview_generation = PREVIEW_GENERATION.load(Ordering::Acquire);
+        let stamp = Stamp::now(style);
         let soft = match style {
             Style::Badge => Some(OverlayKind::LanguageTag),
+            Style::Notice => Some(OverlayKind::Notice),
             Style::Preview => Some(OverlayKind::Preview),
             _ => None,
         };
@@ -406,23 +468,25 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
                     None if soft.is_some() => return,
                     None => Anchor::Corner,
                 };
-                dispatch(raw, &owned, anchor, style, true);
+                dispatch(raw, &owned, anchor, style, true, stamp);
             }),
         });
         return;
     }
-    dispatch(raw, text, anchor, style, defer);
+    // A request with an anchor already in hand is not a soft one: shown even
+    // if a key came since.
+    dispatch(raw, text, anchor, style, defer, Stamp::default());
 }
 
 /// Show now when on the UI thread (and not told to wait), else post the
 /// request to it.
-fn dispatch(raw: isize, text: &str, anchor: Anchor, style: Style, defer: bool) {
+fn dispatch(raw: isize, text: &str, anchor: Anchor, style: Style, defer: bool, stamp: Stamp) {
     let hwnd = HWND(raw as *mut c_void);
     if !defer && unsafe { GetCurrentThreadId() } == UI_THREAD_ID.load(Ordering::Acquire) {
         unsafe { show_on_ui(hwnd, text, anchor, style) };
     } else {
-        let pending = (text.to_string(), anchor, style);
-        if let Some((mut old, _, _)) = PENDING.lock().unwrap().replace(pending) {
+        let pending = (text.to_string(), anchor, style, stamp);
+        if let Some((mut old, _, _, _)) = PENDING.lock().unwrap().replace(pending) {
             old.zeroize();
         }
         unsafe {
@@ -447,7 +511,8 @@ pub fn announce(text: &str) {
 /// sensitive (a Suggest hint made just before a seed phrase was recognised).
 pub fn dismiss() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
-    if let Some((mut text, _, _)) = PENDING.lock().unwrap().take() {
+    SOFT_GEN.fetch_add(1, Ordering::AcqRel);
+    if let Some((mut text, _, _, _)) = PENDING.lock().unwrap().take() {
         text.zeroize();
     }
     let raw = TOAST_HWND.load(Ordering::Acquire);
@@ -500,6 +565,7 @@ fn pill_kind(style: Style) -> Option<PillKind> {
     match style {
         Style::Pill => None,
         Style::Badge => Some(PillKind::LanguageTag),
+        Style::Notice => Some(PillKind::Notice),
         Style::Preview => Some(PillKind::Preview),
         // Which offer it is does not matter here: all of them outrank a
         // tag and a preview, and the newest of two offers wins.
@@ -629,7 +695,7 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
     let dpi = crate::ui::monitor_dpi(monitor);
     DPI.store(dpi, Ordering::Relaxed);
     let min_w = px_at(
-        if style == Style::Badge {
+        if matches!(style, Style::Badge | Style::Notice) {
             BADGE_MIN_W
         } else {
             W
@@ -647,7 +713,7 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         notice::record(&n);
         n
     });
-    let capsule = matches!(style, Style::Offer | Style::Badge | Style::Preview);
+    let capsule = matches!(style, Style::Offer | Style::Badge | Style::Notice | Style::Preview);
     let offer = capsule.then(|| offer_layout(text, style, anchor, wa, dpi));
     OFFER.with(|o| o.set(offer.map(|(layout, _)| layout)));
     let (w, h, corner, wrapped) = if let Some((layout, _)) = &offer {
@@ -691,7 +757,7 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
     ));
     let hold = match style {
         Style::Pill => rich.as_ref().map_or(SHOW_MS_BASE, notice::hold_ms),
-        Style::Badge => BADGE_MS,
+        Style::Badge | Style::Notice => BADGE_MS,
         // The preview goes with the word (it is taken down), or after a
         // moment if nothing takes it down.
         Style::Preview => OFFER_MS,
@@ -939,7 +1005,7 @@ unsafe fn offer_layout(
     dpi: u32,
 ) -> (OfferLayout, (i32, i32)) {
     let (size, font, with_cap) = match style {
-        Style::Badge => (CapsuleSize::Small, TAG_FONT, false),
+        Style::Badge | Style::Notice => (CapsuleSize::Small, TAG_FONT, false),
         Style::Preview => (CapsuleSize::Normal, OFFER_FONT, false),
         _ => (CapsuleSize::Normal, OFFER_FONT, true),
     };

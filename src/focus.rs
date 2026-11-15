@@ -1271,6 +1271,61 @@ pub fn uia_caret_rect_within(max: std::time::Duration) -> Option<windows::Win32:
     reply_rx.recv_timeout(max).ok().flatten()
 }
 
+/// A question for the overlay's own UI Automation thread.
+enum OverlayAsk {
+    /// Where the text cursor is.
+    Caret(std::sync::mpsc::SyncSender<Option<windows::Win32::Foundation::RECT>>),
+    /// Keep the lane busy for this many ms (tests: a slow app).
+    #[allow(dead_code)]
+    Stall(u64),
+}
+
+static OVERLAY_LANE: std::sync::OnceLock<std::sync::mpsc::SyncSender<OverlayAsk>> =
+    std::sync::OnceLock::new();
+
+/// The thread the overlay (the tag, preview, offer and the correction
+/// effect) asks UI Automation on. It is not the context worker: that one
+/// answers the keyboard hook's look-backs, selections and offers, and must
+/// never wait behind something drawn on screen (a busy browser can take
+/// much longer than the 60 ms the overlay waits).
+fn overlay_lane() -> &'static std::sync::mpsc::SyncSender<OverlayAsk> {
+    OVERLAY_LANE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<OverlayAsk>(1);
+        let _ = std::thread::Builder::new()
+            .name("overlay-uia".into())
+            .spawn(move || {
+                let _ = uia_here();
+                while let Ok(ask) = rx.recv() {
+                    match ask {
+                        OverlayAsk::Caret(reply) => {
+                            let _ = reply.try_send(uia_caret_rect());
+                        }
+                        OverlayAsk::Stall(ms) => {
+                            std::thread::sleep(std::time::Duration::from_millis(ms))
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+/// [`uia_caret_rect_within`] for the overlay: asked of the overlay's own
+/// thread, never the context worker's.
+pub fn overlay_caret_rect_within(
+    max: std::time::Duration,
+) -> Option<windows::Win32::Foundation::RECT> {
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    overlay_lane().try_send(OverlayAsk::Caret(reply_tx)).ok()?;
+    reply_rx.recv_timeout(max).ok().flatten()
+}
+
+/// Test hook: the overlay's thread is busy for `ms`.
+#[cfg(test)]
+pub fn stall_overlay_lane(ms: u64) {
+    let _ = overlay_lane().try_send(OverlayAsk::Stall(ms));
+}
+
 pub fn text_before_caret_within(
     n: usize,
     max: std::time::Duration,
@@ -1515,10 +1570,6 @@ fn edit_text_before_caret(n: usize) -> Option<zeroize::Zeroizing<String>> {
     text
 }
 
-/// The text cursor of the focused element, from UI Automation, in screen
-/// pixels — for apps that draw their own cursor and keep no system caret
-/// (many Chromium/Electron editors). Slow (a cross-process call), so never
-/// called from inside the keyboard hook.
 /// The focused field's rectangle as UI Automation last said, and when.
 static UIA_FIELD: std::sync::Mutex<
     Option<(std::time::Instant, windows::Win32::Foundation::RECT)>,
@@ -1531,6 +1582,20 @@ pub fn uia_field_rect() -> Option<windows::Win32::Foundation::RECT> {
     (at.elapsed() < std::time::Duration::from_secs(2)).then_some(rc)
 }
 
+/// Whether a rectangle from an app can be the text cursor: a line or a
+/// letter (not a whole text box), and not the empty (0,0)-ish rectangle an app
+/// answers with when it does not know, which would put a capsule at the
+/// screen's top-left corner.
+pub(crate) fn plausible_cursor(left: i32, top: i32, right: i32, bottom: i32) -> bool {
+    let (w, h) = (right - left, bottom - top);
+    let unknown = left.abs() <= 2 && top.abs() <= 2 && w <= 2 && h <= 2;
+    h > 0 && h <= 160 && w <= 100 && !unknown
+}
+
+/// The text cursor of the focused element, from UI Automation, in screen
+/// pixels — for apps that draw their own cursor and keep no system caret
+/// (many Chromium/Electron editors). Slow (a cross-process call), so never
+/// called from inside the keyboard hook.
 fn uia_caret_rect() -> Option<windows::Win32::Foundation::RECT> {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationTextPattern, IUIAutomationTextRange, TextUnit_Character, UIA_TextPatternId,
@@ -1555,9 +1620,7 @@ fn uia_caret_rect() -> Option<windows::Win32::Foundation::RECT> {
             let _ = windows::Win32::System::Ole::SafeArrayDestroy(array);
             // A cursor is a line or a letter; a whole text box (what an empty
             // field answers with) is no cursor.
-            rect.filter(|r| {
-                r.bottom > r.top && (r.bottom - r.top) <= 160 && (r.right - r.left) <= 100
-            })
+            rect.filter(|r| plausible_cursor(r.left, r.top, r.right, r.bottom))
         }
     }
     UIA.with(|u| {
@@ -1593,6 +1656,43 @@ fn uia_caret_rect() -> Option<windows::Win32::Foundation::RECT> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_rectangle_at_the_screen_corner_is_no_cursor() {
+        assert!(!plausible_cursor(0, 0, 1, 1), "(0,0,1,1)");
+        assert!(!plausible_cursor(0, 0, 0, 0), "empty");
+        assert!(!plausible_cursor(2, 1, 3, 2), "near the corner, 1 px");
+        // A real cursor, even near the left edge or top of the screen.
+        assert!(plausible_cursor(0, 40, 2, 62), "a tall thin line at the left edge");
+        assert!(plausible_cursor(300, 0, 302, 20), "a line at the top");
+        assert!(plausible_cursor(194, 131, 195, 159), "Chrome's");
+        // A whole text box is no cursor either.
+        assert!(!plausible_cursor(100, 100, 900, 700));
+    }
+
+    #[test]
+    fn a_busy_overlay_thread_does_not_delay_the_hooks_context_worker() {
+        use std::time::{Duration, Instant};
+        // The overlay's UI Automation thread is held for a second, as a busy
+        // browser would hold it.
+        stall_overlay_lane(1000);
+        std::thread::sleep(Duration::from_millis(30));
+        // Its queue is full: an overlay question gives up at once.
+        let started = Instant::now();
+        let _ = overlay_caret_rect_within(Duration::from_millis(60));
+        assert!(started.elapsed() < Duration::from_millis(300));
+        // The context worker answers a look-back while that goes on.
+        let started = Instant::now();
+        let _ = text_before_caret_within(5, Duration::from_millis(500));
+        let _ = uia_caret_rect_within(Duration::from_millis(500));
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "the context worker waited behind the overlay's thread: {:?}",
+            started.elapsed()
+        );
+    }
+
     use super::{
         classify_field, is_inline_completing, is_list_row, status_is_protected, FIELD_PASSWORD,
         FIELD_SAFE, FIELD_UNKNOWN,

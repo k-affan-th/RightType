@@ -396,6 +396,26 @@ def round_preview(app, level, t, rec):
     return seen
 
 
+def round_quick_word(app, level, t, rec):
+    """A word of three keys 40 ms apart, then the space that ends it: no
+    preview may be left on screen after the word ends (a request posted to
+    the UI thread before the word ended must be dropped, not shown late)."""
+    for attempt in range(3):
+        t.clear()
+        t.layout(fs.HKL_EN)
+        t.focus()
+        settle(0.4)
+        mark = len(rec.samples)
+        Keys.type("the", gap=0.04)
+        Keys.type(" ", gap=0.04)
+        last = time.perf_counter()
+        settle(1.2)
+        late = [tt for tt, wins in rec.samples[mark:]
+                if tt > last + 0.5 and any(kind_of_class(w[1]) in ("Toast",) for w in wins)]
+        check(app, level, f"no preview left after a quick word ends (try {attempt + 1})",
+              not late, f"{len(late)} samples with a capsule 0.5 s after the word ended")
+
+
 def round_fast(app, level, t, rec):
     """Typing at a normal pace, words and corrections: the counts per 100 keys."""
     t.clear()
@@ -430,6 +450,7 @@ def session(app, level, t, mode="auto"):
         if mode == "auto":
             round_fix(app, level, t, rec, None)
             round_preview(app, level, t, rec)
+            round_quick_word(app, level, t, rec)
             round_fast(app, level, t, rec)
         else:
             round_offer(app, level, t, rec)

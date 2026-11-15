@@ -2,9 +2,11 @@
 //! levels and the priority of capsules (pure; no screen).
 
 use righttype::offer_pill::{
-    capsule_layout, clearance_ok, overlay_priority, place_pill, place_pill_in, quiet_check, scaled, CapsuleSize,
-    FeedbackLevel, OverlayKind, PillKind, Quiet, Rect,
+    capsule_layout, clearance_ok, is_stale, keeps_pending, overlay_priority, place_pill,
+    place_pill_in, quiet_check, scaled, waits_for_quiet, CapsuleSize, FeedbackLevel, OverlayKind,
+    PillKind, Quiet, Rect,
 };
+use righttype::liquid_ink::{frame_time, InkStyle, LINGER_MS, MORPH_DURATION_MS};
 use righttype::offers::OfferKind;
 
 fn work() -> Rect {
@@ -236,4 +238,106 @@ fn capsules_replace_one_another_in_the_order_of_the_spec() {
         p(&[PillKind::Offer(WrongLayout), PillKind::Offer(RememberedLine)]),
         Some(0)
     );
+}
+
+#[test]
+fn notices_show_at_every_level() {
+    for level in FeedbackLevel::ALL {
+        assert!(level.shows(OverlayKind::Notice), "{level:?}");
+        assert!(level.shows(OverlayKind::Effect), "{level:?}");
+    }
+    // The tag still follows the level; a notice is not a tag.
+    assert!(!FeedbackLevel::Minimal.shows(OverlayKind::LanguageTag));
+}
+
+#[test]
+fn a_notice_is_not_dropped_by_the_150_ms_rule() {
+    // Tags and previews wait for a pause in typing; a notice does not, so
+    // fast keypad typing still gets its NUM / CAPS notice.
+    assert!(waits_for_quiet(OverlayKind::LanguageTag));
+    assert!(waits_for_quiet(OverlayKind::Preview));
+    assert!(!waits_for_quiet(OverlayKind::Notice));
+    assert!(!waits_for_quiet(OverlayKind::Offer));
+    assert!(!waits_for_quiet(OverlayKind::Effect));
+    // A key 40 ms later would drop a tag...
+    assert_eq!(quiet_check(1000, 1040, 1045), Quiet::Drop);
+    // ...which is why a notice never goes through quiet_check.
+}
+
+#[test]
+fn a_notice_outranks_a_tag_and_a_preview_but_not_an_offer() {
+    use OfferKind::*;
+    let p = |kinds: &[PillKind]| overlay_priority(kinds);
+    assert_eq!(p(&[PillKind::LanguageTag, PillKind::Notice]), Some(1));
+    assert_eq!(p(&[PillKind::Preview, PillKind::Notice]), Some(1));
+    assert_eq!(p(&[PillKind::Notice, PillKind::Preview, PillKind::LanguageTag]), Some(0));
+    assert_eq!(p(&[PillKind::Notice, PillKind::Offer(LongWord)]), Some(1));
+    assert_eq!(
+        p(&[PillKind::Preview, PillKind::LanguageTag, PillKind::Notice, PillKind::Offer(Symbol)]),
+        Some(3)
+    );
+}
+
+#[test]
+fn a_waiting_request_that_outranks_the_new_one_is_kept() {
+    use OverlayKind::*;
+    // A preview asked after a tag does not replace the waiting tag.
+    assert!(keeps_pending(LanguageTag, Preview));
+    assert!(!keeps_pending(Preview, LanguageTag));
+    assert!(!keeps_pending(LanguageTag, LanguageTag), "the newest of equals wins");
+    assert!(keeps_pending(Notice, LanguageTag));
+    assert!(!keeps_pending(LanguageTag, Notice));
+}
+
+#[test]
+fn a_request_older_than_the_current_generation_is_dropped() {
+    assert!(!is_stale(5, 5));
+    assert!(is_stale(5, 6));
+    assert!(!is_stale(6, 5));
+}
+
+#[test]
+fn preview_posted_then_dismissed_then_pumped_is_dropped() {
+    // The overlay's generations, as the UI thread sees them.
+    let mut preview_gen = 7u64;
+    let key_gen = 40u64;
+    // 1. a preview is asked for and posted to the UI thread.
+    let (asked_preview, asked_key) = (preview_gen, key_gen);
+    // 2. the word ends: dismiss_preview bumps the preview generation.
+    preview_gen += 1;
+    // 3. the UI thread pumps the post.
+    let stale = is_stale(asked_preview, preview_gen) || is_stale(asked_key, key_gen);
+    assert!(stale, "the late preview must not be drawn");
+    // And a key before the pump drops a tag the same way.
+    assert!(is_stale(asked_key, key_gen + 1));
+    // With nothing in between it is shown.
+    assert!(!is_stale(preview_gen, preview_gen) && !is_stale(key_gen, key_gen));
+}
+
+#[test]
+fn with_animation_off_every_style_draws_one_still_frame_and_nothing_before_it() {
+    assert_eq!(InkStyle::ALL.len(), 7);
+    for style in InkStyle::ALL {
+        let first = frame_time(style, 0, true);
+        assert_eq!(first, Some(style.still_ms()), "{style:?}: the first frame is the still one");
+        // No intermediate frames: every moment of its life draws the same one.
+        for ms in (0..style.still_hold_ms()).step_by(7) {
+            assert_eq!(frame_time(style, ms, true), first, "{style:?} at {ms} ms");
+        }
+        // And it is gone after the hold, with no fade frames.
+        assert_eq!(frame_time(style, style.still_hold_ms(), true), None, "{style:?}");
+        assert_eq!(frame_time(style, style.still_hold_ms() + 500, true), None);
+    }
+    // The chip's one frame is the fully morphed chip, held for its linger time.
+    assert_eq!(frame_time(InkStyle::Chip, 0, true), Some(MORPH_DURATION_MS));
+    assert_eq!(InkStyle::Chip.still_hold_ms(), LINGER_MS);
+}
+
+#[test]
+fn with_animation_on_the_frames_follow_the_clock() {
+    for style in InkStyle::ALL {
+        assert_eq!(frame_time(style, 0, false), Some(0), "{style:?} starts at its beginning");
+        assert_eq!(frame_time(style, 100, false), Some(100));
+        assert_eq!(frame_time(style, style.duration_ms(), false), None, "{style:?}");
+    }
 }

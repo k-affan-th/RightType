@@ -2095,6 +2095,10 @@ fn sync(win: &SettingsWindow) {
     s.set_checked(ids.spelling, hook::fixes_spelling());
     s.set_checked(ids.auto_bracket, hook::auto_bracket());
     s.set_checked(ids.liquid_ink, righttype::feedback::liquid_ink());
+    // The feedback level may have changed with a synced-settings reload.
+    let level = crate::caret::level();
+    s.set_text(ids.feedback_level, tr(feedback_level_label(level)));
+    s.set_text(ids.feedback_sub, tr(feedback_sub_label(level)));
     s.set_checked(ids.audio_click, righttype::feedback::audio_click());
     s.set_checked(
         ids.sync_settings,

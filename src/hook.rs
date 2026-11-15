@@ -450,8 +450,8 @@ unsafe fn caps_act(action: CapsAction, vk: Option<u16>) {
                 // Turning it on: say so before a sentence comes out in capitals.
                 let turning_on = !caps_on();
                 inject::toggle_capslock();
-                if turning_on && crate::caret::is_enabled() && !caps_in_password_field() {
-                    crate::overlay::badge_at_caret("CAPS");
+                if turning_on && !caps_in_password_field() {
+                    crate::overlay::notice_at_caret("CAPS");
                 }
             }
         }
@@ -1425,7 +1425,7 @@ fn warn_once(last: &std::sync::Mutex<Option<Instant>>, tag: &str, message: right
     }
     *last = Some(Instant::now());
     trace_note("keypad with NumLock off: said so");
-    crate::overlay::badge_at_caret(tag);
+    crate::overlay::notice_at_caret(tag);
     crate::overlay::show(righttype::i18n::tr(message));
 }
 
@@ -4113,7 +4113,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                         let mut s = [0u8; 4];
                         if inject::apply(0, digit.encode_utf8(&mut s), None) {
                             trace_note("keypad with NumLock off: turned it on");
-                            crate::overlay::badge_at_caret("NUM");
+                            crate::overlay::notice_at_caret("NUM");
                             return true;
                         }
                     }
@@ -4255,8 +4255,8 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         if vk == VK_CAPITAL.0 {
             // Turning it on: say so where the eyes are, before a sentence
             // comes out in capitals (the state flips after this key).
-            if !caps_on() && crate::caret::is_enabled() {
-                crate::overlay::badge_at_caret("CAPS");
+            if !caps_on() {
+                crate::overlay::notice_at_caret("CAPS");
             }
             STATE.with(|s| {
                 let mut st = s.borrow_mut();

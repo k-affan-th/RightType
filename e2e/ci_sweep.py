@@ -117,6 +117,12 @@ def write_sweep_config(tables="", keys=""):
     ink = os.environ.get("RT_SWEEP_INK", "")
     if ink:
         keys += f'enable_liquid_ink = true\nliquid_ink_style = "{ink}"\n'
+    # RT_SWEEP_LEVEL=<minimal|normal|detailed> runs it at that feedback level
+    # (tags, previews and offers on screen while keys go in): what is typed
+    # and what is looked up must not change (the recall regression test).
+    level = os.environ.get("RT_SWEEP_LEVEL", "")
+    if level:
+        keys += f'feedback_level = "{level}"\n'
     path.write_text(path.read_text(encoding="utf-8") + "fix_spelling = true\ncomplete_thai = true\n"
                     + keys + "\n"
                     + tables + SNIPPET_CONFIG, encoding="utf-8")
