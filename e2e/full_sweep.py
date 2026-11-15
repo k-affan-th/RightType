@@ -354,7 +354,8 @@ def text_sweep(t):
     run(t, "Suggest leaves text alone", "l;ylfu ", "l;ylfu")
     run(t, "Alt+CapsLock accepts", "l;ylfu ", "สวัสดี", then=[accept])
     run(t, "Suggest TH->EN accept", "world ", "world", layout=HKL_TH, then=[accept])
-    run(t, "suggestion dropped after typing", "l;ylfu a", "l;ylfu a", then=[accept])
+    # 2.7.0: a hint is held for two minutes; Accept takes it after typing too.
+    run(t, "offer still taken after typing", "l;ylfu a", "สวัสดี a", then=[accept])
     run(t, "Undo after accept", "l;ylfu ", "l;ylfu", then=[accept, undo])
 
     print(f"\n=== {t.name}: master switch ===", flush=True)

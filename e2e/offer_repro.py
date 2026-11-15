@@ -1,0 +1,124 @@
+"""Real-app check of held offers (2.7.0): in Suggest mode a hint outlives its
+four-second Tab window, and the Accept hotkey (Alt+CapsLock) takes it later,
+after the typist kept typing.
+
+    RIGHTTYPE_EXE=path\\to\\debug\\righttype.exe python offer_repro.py
+
+Runs in a text box in a web page (as ci_sweep.py does) and in Windows 11
+Notepad when it is installed. Exits 0 when all cases pass. The field must hold
+the corrected word and the later text exactly as typed; a case where the offer
+cannot be taken (60 more characters is past what the hook keeps before the
+caret) may also end with the text untouched, never anything else. An offer ends
+when the caret moves or the word is edited: Accept then does nothing.
+"""
+import os
+import subprocess
+import time
+
+import ci_sweep as cs
+import full_sweep as fs
+
+WORD, FIXED = "l;ylfu", "สวัสดี"  # the keys of สวัสดี on the English layout
+LEFT = 0x25
+accept = fs.accept
+
+
+def suggest_config():
+    cs.write_sweep_config()
+    path = fs.DATA / "config.toml"
+    text = path.read_text(encoding="utf-8")
+    assert 'mode = "auto"' in text
+    path.write_text(text.replace('mode = "auto"', 'mode = "suggest"', 1), encoding="utf-8")
+
+
+def lenient(t, name, keys, allowed, then):
+    """A case that may end in either of `allowed` (the offer taken, or the
+    text untouched), and in nothing else."""
+    t.clear()
+    t.layout(fs.HKL_EN)
+    fs.type_keys(keys)
+    for step in then:
+        time.sleep(0.5)
+        step()
+    time.sleep(1.2)
+    got = t.read().strip()
+    ok = got in allowed
+    fs.RESULTS.append((t.name, name, ok, got, " | ".join(allowed)))
+    which = "taken" if ok and got == allowed[0] else "untouched"
+    print(f"[{'PASS' if ok else 'FAIL'}] {t.name:9} {name}: {which if ok else repr(got)}", flush=True)
+    # The caret must be where it was: a key typed now goes after the last
+    # character, whichever way the case ended.
+    fs.type_keys("z")
+    time.sleep(0.8)
+    end = t.read().strip()
+    ok_end = end == got + "z"
+    fs.RESULTS.append((t.name, name + ": caret still at the end", ok_end, end, got + "z"))
+    print(f"[{'PASS' if ok_end else 'FAIL'}] {t.name:9} {name}: caret still at the end", flush=True)
+
+
+def cases(t):
+    # Typed after the hint, as the typist goes on: the later text stays.
+    for n in (1, 10, 40):
+        more = "x" * n
+        fs.run(t, f"offer: taken after {n} more characters", f"{WORD} {more}",
+               f"{FIXED} {more}", then=[accept])
+    more = "x" * 60
+    lenient(t, "offer: after 60 more characters (past the tail)", f"{WORD} {more}",
+            [f"{FIXED} {more}", f"{WORD} {more}"], [accept])
+    # More than one held: the newest first, then the one before it.
+    fs.run(t, "offer: the newest is taken first", f"{WORD} {WORD} ", f"{WORD} {FIXED}",
+           then=[accept])
+    fs.run(t, "offer: then the one before it", f"{WORD} {WORD} ", f"{FIXED} {FIXED}",
+           then=[accept, accept])
+    # Straight away, as before.
+    fs.run(t, "offer: taken right away", f"{WORD} ", FIXED, then=[accept])
+    # An offer ends when the word is edited (Backspace into it) ...
+    fs.run(t, "offer: ended by Backspace into the word", f"{WORD} xx", "l;ylf",
+           then=[lambda: [fs.tap(fs.BACK) for _ in range(4)], accept])
+    # ... or the caret is moved.
+    fs.run(t, "offer: ended by a caret move", f"{WORD} xxx", f"{WORD} xxx",
+           then=[lambda: fs.tap(LEFT), accept])
+    # Nothing offered: Accept does nothing.
+    fs.run(t, "offer: nothing held, nothing changes", "the dog ", "the dog", then=[accept])
+
+
+def main():
+    cs.user32.LoadKeyboardLayoutW("0000041E", 0)
+    cs.user32.LoadKeyboardLayoutW("00000409", 0)
+    suggest_config()
+    try:
+        # Web page text box.
+        proc = fs.start_rt()
+        cs.CURRENT[0] = proc
+        t = cs.Page()
+        try:
+            if cs.user32.GetKeyState(fs.CAPS) & 1:
+                cs.tap(fs.CAPS)
+            fs.check(t.name, "mode is suggest", str(fs.config_value("mode")), "suggest")
+            cases(t)
+        finally:
+            t.close()
+        # Windows 11 Notepad, when it is there.
+        subprocess.run(["taskkill", "/IM", "righttype.exe", "/F"], capture_output=True)
+        try:
+            n = cs.Notepad11()
+        except cs.SkipTarget as why:
+            print(f"notepad11 skipped: {why}", flush=True)
+        else:
+            proc = fs.start_rt()
+            cs.CURRENT[0] = proc
+            try:
+                n.focus()
+                cases(n)
+            finally:
+                n.close()
+    finally:
+        subprocess.run(["taskkill", "/IM", "righttype.exe", "/F"], capture_output=True)
+    rows = [r for r in fs.RESULTS if "offer" in str(r[1])]
+    failed = [r for r in rows if not r[2]]
+    print(f"offer: {len(rows)} cases, {len(failed)} failed", flush=True)
+    os._exit(1 if failed or not rows else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 pub enum FeedbackKind {
     Correction,
     LanguageSwitch,
+    /// An offer is held for the Accept key.
+    Offer,
 }
 
 /// Is the word secret-like (entropy shield) or typed in a password field?
@@ -33,12 +35,17 @@ pub fn choose_sound(
     if !audio_enabled {
         return None;
     }
+    // A held offer says nothing about a secret: no sound at all.
+    if kind == FeedbackKind::Offer {
+        return (!quarantined).then_some(FeedbackSound::Offer);
+    }
     Some(if quarantined {
         FeedbackSound::SecretQuarantine
     } else {
         match kind {
             FeedbackKind::Correction => FeedbackSound::Correction,
             FeedbackKind::LanguageSwitch => FeedbackSound::LanguageSwitch,
+            FeedbackKind::Offer => FeedbackSound::Offer,
         }
     })
 }
@@ -86,6 +93,7 @@ pub struct Event {
 
 static AUDIO_ON: AtomicBool = AtomicBool::new(false);
 static INK_ON: AtomicBool = AtomicBool::new(false);
+static OFFER_SOUND_ON: AtomicBool = AtomicBool::new(true);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static TX: OnceLock<SyncSender<Event>> = OnceLock::new();
 
@@ -94,6 +102,13 @@ pub fn set_audio_click(on: bool) {
 }
 pub fn audio_click() -> bool {
     AUDIO_ON.load(Ordering::Relaxed)
+}
+/// The sound for a held offer (on top of the audio click switch).
+pub fn set_offer_sound(on: bool) {
+    OFFER_SOUND_ON.store(on, Ordering::Relaxed);
+}
+pub fn offer_sound() -> bool {
+    OFFER_SOUND_ON.load(Ordering::Relaxed)
 }
 pub fn set_liquid_ink(on: bool) {
     INK_ON.store(on, Ordering::Relaxed);

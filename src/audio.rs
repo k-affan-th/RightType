@@ -4,6 +4,7 @@
 //! - [`FeedbackSound::Correction`]: ~4.2ms exponential decay pulse at 2.8kHz with subtle white noise onset.
 //! - [`FeedbackSound::LanguageSwitch`]: ~3.5ms low-frequency resonant thud at 850Hz.
 //! - [`FeedbackSound::SecretQuarantine`]: Muted ~2.0ms high-pitch tick at 4.2kHz.
+//! - [`FeedbackSound::Offer`]: Soft ~2.0ms tick at 3.4kHz when an offer is held.
 //!
 //! Operates with zero dynamic heap allocation in the trigger call path (`play`),
 //! embedding valid 16-bit 48kHz mono RIFF WAVE memory buffers.
@@ -20,6 +21,9 @@ pub enum FeedbackSound {
     LanguageSwitch,
     /// Subtle muted tick when typing in a password field or high-entropy token (~2.0ms at 4.2kHz).
     SecretQuarantine,
+    /// Soft tick when an offer is held for the Accept key (~2.0ms at 3.4kHz,
+    /// quieter than a correction).
+    Offer,
 }
 
 impl FeedbackSound {
@@ -36,6 +40,7 @@ impl FeedbackSound {
             Self::Correction => 4.208,
             Self::LanguageSwitch => 3.500,
             Self::SecretQuarantine => 2.000,
+            Self::Offer => 2.000,
         }
     }
 
@@ -46,6 +51,7 @@ impl FeedbackSound {
             Self::Correction => 202,
             Self::LanguageSwitch => 168,
             Self::SecretQuarantine => 96,
+            Self::Offer => 96,
         }
     }
 }
@@ -55,6 +61,7 @@ struct SoundBank {
     correction: Vec<u8>,
     language_switch: Vec<u8>,
     secret_quarantine: Vec<u8>,
+    offer: Vec<u8>,
 }
 
 static SOUND_BANK: OnceLock<SoundBank> = OnceLock::new();
@@ -67,6 +74,7 @@ pub fn get_sound_wav(sound: FeedbackSound) -> &'static [u8] {
         FeedbackSound::Correction => &bank.correction,
         FeedbackSound::LanguageSwitch => &bank.language_switch,
         FeedbackSound::SecretQuarantine => &bank.secret_quarantine,
+        FeedbackSound::Offer => &bank.offer,
     }
 }
 
@@ -110,6 +118,7 @@ fn synthesize_sound_bank() -> SoundBank {
         correction: synthesize_correction_wav(),
         language_switch: synthesize_language_switch_wav(),
         secret_quarantine: synthesize_secret_quarantine_wav(),
+        offer: synthesize_offer_wav(),
     }
 }
 
@@ -216,6 +225,35 @@ fn synthesize_secret_quarantine_wav() -> Vec<u8> {
     wav
 }
 
+/// Synthesize a soft ~2.0ms tick at 3.4kHz (about -7dB against a correction).
+fn synthesize_offer_wav() -> Vec<u8> {
+    const SAMPLE_COUNT: usize = 96; // 2.000 ms at 48kHz
+    let mut pcm = Vec::with_capacity(SAMPLE_COUNT * 2);
+
+    for n in 0..SAMPLE_COUNT {
+        let t = n as f64 / 48000.0;
+        let tone = (2.0 * std::f64::consts::PI * 3400.0 * t).sin();
+        // Short attack so it does not click, then a quick decay.
+        let attack = if n < 6 { n as f64 / 6.0 } else { 1.0 };
+        let decay = (-t / 0.0007).exp();
+
+        let mut signal = tone * attack * decay;
+
+        if n >= SAMPLE_COUNT - 6 {
+            let fade = (SAMPLE_COUNT - 1 - n) as f64 / 6.0;
+            signal *= fade;
+        }
+
+        let sample = (signal * 10500.0).clamp(-32767.0, 32767.0) as i16;
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(&make_wav_header(pcm.len()));
+    wav.extend_from_slice(&pcm);
+    wav
+}
+
 // ---------------------------------------------------------------------------
 // Platform-specific audio playback dispatcher
 // ---------------------------------------------------------------------------
@@ -308,6 +346,7 @@ mod tests {
             FeedbackSound::Correction,
             FeedbackSound::LanguageSwitch,
             FeedbackSound::SecretQuarantine,
+            FeedbackSound::Offer,
         ] {
             let wav = get_sound_wav(sound);
             assert_eq!(&wav[0..4], b"RIFF");

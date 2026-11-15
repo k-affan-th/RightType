@@ -905,7 +905,7 @@ pub fn set_enabled(on: bool) {
             st.mark = TokenMark::Plain;
             st.undo = None;
             st.recent.clear();
-            st.suggestion = None;
+            st.offers.clear();
             st.live_hint = None;
             st.lexical_tracker.reset();
         });
@@ -987,7 +987,7 @@ unsafe fn cycle_mode() {
             ));
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
-                st.suggestion = None;
+                st.offers.clear();
                 st.bracket_tracker.reset();
                 st.reversal_buffer.clear();
             });
@@ -1003,7 +1003,7 @@ unsafe fn cycle_mode() {
 
 pub fn set_mode(mode: Mode) {
     MODE.store(mode as u8, Ordering::Relaxed);
-    STATE.with(|s| s.borrow_mut().suggestion = None);
+    STATE.with(|s| s.borrow_mut().offers.clear());
 }
 
 thread_local! {
@@ -1057,7 +1057,8 @@ struct HookState {
     /// The last few completed words, as on screen, for Shift+Backspace right
     /// after a boundary (pressed again: the word before, and so on).
     recent: Recent,
-    suggestion: Option<SuggestionRecord>,
+    /// Suggest hints still on offer (see `righttype::offers`).
+    offers: righttype::offers::OfferQueue,
     /// A Suggest hint shown while the word is still being typed (Suggest
     /// mode): Tab flips the word in progress. Only where it was shown.
     live_hint: Option<LiveHint>,
@@ -1089,7 +1090,7 @@ impl HookState {
             owned: None,
             mark: TokenMark::Plain,
             recent: Recent::new(),
-            suggestion: None,
+            offers: righttype::offers::OfferQueue::new(),
             live_hint: None,
         }
     }
@@ -1153,29 +1154,9 @@ impl Drop for OwnedRun {
     }
 }
 
-struct SuggestionRecord {
-    /// A word typed with CapsLock on by accident: taking it also turns
-    /// CapsLock off.
-    caps: bool,
-    original: String,
-    corrected: String,
-    boundary_vk: u16,
-    created: Instant,
-    /// Where it was made: Tab accepts it only in the same window and field.
-    hwnd: isize,
-    focus_generation: u64,
-}
-
 /// Tab takes a Suggest hint only this soon after it appeared; later, Tab is
 /// just Tab again.
 const SUGGEST_TAB_WINDOW: Duration = Duration::from_secs(4);
-
-impl Drop for SuggestionRecord {
-    fn drop(&mut self) {
-        self.original.zeroize();
-        self.corrected.zeroize();
-    }
-}
 
 /// A reversible correction: how many characters to delete, and what to retype
 /// to restore the pre-correction text exactly.
@@ -1620,7 +1601,7 @@ fn word_overwritten() {
             st.owned = None;
             st.mark = TokenMark::Plain;
             st.recent.clear();
-            st.suggestion = None;
+            st.offers.clear();
             st.live_hint = None;
         }
     });
@@ -2567,7 +2548,7 @@ fn caret_may_have_moved() {
         st.mark = TokenMark::Plain;
         st.undo = None;
         st.recent.clear();
-        st.suggestion = None;
+        st.offers.clear();
         st.live_hint = None;
         st.bracket_tracker.reset();
         st.reversal_buffer.clear();
@@ -3745,11 +3726,15 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         && !is_down(VK_CONTROL)
         && !is_down(VK_MENU)
         && STATE.with(|s| {
-            s.borrow().suggestion.as_ref().is_some_and(|x| {
-                x.created.elapsed() < SUGGEST_TAB_WINDOW
+            // Only an offer nothing was typed after (the key that ended the
+            // word is the one character after it): Tab is Tab again once
+            // the typist went on. The Accept hotkey takes it later.
+            s.borrow().offers.newest().is_some_and(|x| {
+                x.at.elapsed() < SUGGEST_TAB_WINDOW
+                    && x.after == 1
                     && x.boundary_vk != VK_TAB.0
                     && x.hwnd == GetForegroundWindow().0 as isize
-                    && x.focus_generation == crate::focus::generation()
+                    && x.generation == crate::focus::generation()
             })
         })
         && !safety::is_password_field()
@@ -3789,20 +3774,34 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         // command chord, make the recent words stale. Typing (a character or
         // a boundary) keeps them: it only adds after them.
         let stale = is_down(VK_CONTROL) || is_down(VK_MENU) || moves_or_edits(vk);
+        // Held offers (spec 6.2) outlive typing, and Backspace is followed
+        // key by key (`offers_track`: one into the word ends the offer).
+        // Moving the caret or a command chord ends them.
+        let ends_offers =
+            is_down(VK_CONTROL) || is_down(VK_MENU) || (moves_or_edits(vk) && vk != VK_BACK.0);
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.recent.end_chain();
             if stale {
                 st.recent.clear();
             }
-            st.suggestion = None;
+            if ends_offers {
+                st.offers.clear();
+            }
             st.live_hint = None;
         });
     } else if (action.is_some() && !is_flip) || vk == VK_CAPITAL.0 {
         // Other hotkeys (convert selection, undo, ...) can rewrite text, and
         // CapsLock alone changes what the next keys type.
-        // (The pending suggestion stays: the Accept hotkey is one of these.)
-        STATE.with(|s| s.borrow_mut().recent.clear());
+        // (The held offers stay: the Accept hotkey is one of these. Any
+        // other hotkey can rewrite the text, so it ends them.)
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.recent.clear();
+            if action != Some(Action::Accept) {
+                st.offers.clear();
+            }
+        });
     }
 
     // Panic switch (Ctrl+Alt+CapsLock by default) instantly flips master
@@ -3952,7 +3951,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         ));
         STATE.with(|s| {
             let mut st = s.borrow_mut();
-            st.suggestion = None;
+            st.offers.clear();
             st.bracket_tracker.reset();
             st.reversal_buffer.clear();
         });
@@ -3966,7 +3965,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.buf.clear();
-            st.suggestion = None;
+            st.offers.clear();
             st.live_hint = None;
             st.recent.clear();
             st.bracket_tracker.reset();
@@ -4252,6 +4251,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 st.recent.clear();
+                st.offers.clear();
                 st.bracket_tracker.reset();
             });
             ghost_forget();
@@ -4259,6 +4259,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     };
     ghost_track(key, vk);
+    offers_track(key);
 
     // Backspace right after a spelling fix takes the fix back.
     if key == Key::Backspace
@@ -4419,7 +4420,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 st.reversal_buffer.clear();
                 st.recent.clear();
                 st.undo = None;
-                st.suggestion = None;
+                st.offers.clear();
                 st.live_hint = None;
                 crate::overlay::dismiss();
             }
@@ -5064,18 +5065,22 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             } else {
                 format!("{}  ·  Tab", d.corrected)
             };
+            let original = policy::shown_with_caps(&word, caps_on());
+            feedback_offer(&original, &d.corrected);
+            let mut offer = righttype::offers::Offer::new(
+                original,
+                d.corrected,
+                GetForegroundWindow().0 as isize,
+                crate::focus::generation(),
+            );
+            offer.caps = caps_accident;
+            offer.boundary_vk = vk;
             STATE.with(|s| {
-                s.borrow_mut().suggestion = Some(SuggestionRecord {
-                    caps: caps_accident,
-                    original: policy::shown_with_caps(&word, caps_on()),
-                    corrected: d.corrected,
-                    boundary_vk: vk,
-                    created: Instant::now(),
-                    hwnd: GetForegroundWindow().0 as isize,
-                    focus_generation: crate::focus::generation(),
-                });
+                let mut st = s.borrow_mut();
+                st.offers.expire(Instant::now());
+                st.offers.push(offer);
             });
-            crate::overlay::show_at(&hint, crate::caret::hint_anchor());
+            crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
             hint.zeroize();
             false
         }
@@ -5458,7 +5463,7 @@ fn forget_recent_text() {
         let mut st = s.borrow_mut();
         st.undo = None;
         st.recent.clear();
-        st.suggestion = None;
+        st.offers.clear();
         st.live_hint = None;
     });
     crate::overlay::dismiss();
@@ -5829,13 +5834,43 @@ unsafe fn request_hkl(hkl: HKL) -> bool {
     true
 }
 
-/// Accept the one context-bound, non-destructive suggestion produced at the
-/// previous boundary. Any intervening non-modifier key or context change clears
-/// the record before this function can run.
+/// Take the newest held offer (the Tab key within its window, or the Accept
+/// hotkey whenever it is still held). Offers end on a caret move, another
+/// field, an edit of the word and after two minutes, before this can run.
+///
+/// Just made (the key that ended the word is the only text after it): the
+/// word and that key are retyped, as a Suggest hint always was. After more
+/// typing: first from the text the hook keeps before the caret
+/// ([`accept_held`]), else by the manual worker, which finds the word in the
+/// field; else the offer is dropped, silently.
 unsafe fn accept_suggestion() {
-    let Some(mut suggestion) = STATE.with(|s| s.borrow_mut().suggestion.take()) else {
+    let taken = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.offers.expire(Instant::now());
+        st.offers.take_newest()
+    });
+    let Some(offer) = taken else {
         return;
     };
+    if offer.hwnd != GetForegroundWindow().0 as isize
+        || offer.generation != crate::focus::generation()
+    {
+        return;
+    }
+    if offer.after == 1 {
+        accept_just_made(offer);
+    } else {
+        accept_held(offer);
+    }
+}
+
+/// What taking an offer leaves behind, wherever it was taken from.
+fn offer_taken(offer: &righttype::offers::Offer) {
+    crate::stats::record_manual();
+    habit_correction(has_thai(&offer.original), has_thai(&offer.corrected));
+}
+
+unsafe fn accept_just_made(suggestion: righttype::offers::Offer) {
     let backspaces = suggestion.original.chars().count() + 1;
     if !inject::apply(
         backspaces,
@@ -5861,15 +5896,101 @@ unsafe fn accept_suggestion() {
         inject::toggle_capslock();
         crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ToastCapsOff));
     }
-    crate::stats::record_manual();
-    habit_correction(
-        has_thai(&suggestion.original),
-        has_thai(&suggestion.corrected),
-    );
+    offer_taken(&suggestion);
 
     activate_layout(layout_of(&suggestion.corrected));
-    suggestion.original.zeroize();
-    suggestion.corrected.zeroize();
+}
+
+/// An offer taken after more was typed (the Accept hotkey). The word and
+/// everything after it are rewritten in one edit, as typed.
+unsafe fn accept_held(offer: righttype::offers::Offer) {
+    let delta =
+        offer.corrected.chars().count() as isize - offer.original.chars().count() as isize;
+    // 1. The word and what came after are still in the text kept before the
+    //    caret: delete back to the word and write the corrected word and
+    //    what followed. The screen is checked first (`apply_live`).
+    let rest = GHOST_TYPED.with(|t| {
+        let t = t.borrow();
+        let tail = t.as_str();
+        // The place of the word with exactly what was typed after it.
+        tail.match_indices(offer.original.as_str())
+            .map(|(i, m)| &tail[i + m.len()..])
+            .find(|rest| rest.chars().count() == offer.after)
+            .map(|rest| zeroize::Zeroizing::new(rest.to_string()))
+    });
+    if let Some(rest) = rest {
+        if let Some((_, text)) = righttype::offers::retype_plan(&offer, &rest) {
+            let text = zeroize::Zeroizing::new(text);
+            let on_screen =
+                zeroize::Zeroizing::new(format!("{}{}", offer.original, rest.as_str()));
+            match inject::apply_live(&on_screen, &text, offer.hwnd, offer.generation) {
+                inject::LiveEdit::Applied => {
+                    set_undo(text.chars().count(), &on_screen, UndoKind::Manual);
+                    STATE.with(|s| {
+                        let mut st = s.borrow_mut();
+                        if let Some(undo) = st.undo.as_mut() {
+                            undo.verified_suffix = Some(zeroize::Zeroizing::new(text.to_string()));
+                        }
+                        st.offers.shift_after(delta);
+                    });
+                    if offer.caps && caps_on() {
+                        inject::toggle_capslock();
+                        crate::overlay::show(righttype::i18n::tr(
+                            righttype::i18n::T::ToastCapsOff,
+                        ));
+                    }
+                    offer_taken(&offer);
+                    activate_layout(layout_of(&offer.corrected));
+                    return;
+                }
+                // The focus moved or part of the edit may have landed: leave it.
+                inject::LiveEdit::Uncertain => return,
+                inject::LiveEdit::Untouched => {}
+            }
+        }
+    }
+    // 2. Otherwise the manual worker looks for the last place the word is in
+    //    the field and types over it. 3. If it cannot, nothing is changed.
+    if manual::request_take_offer(
+        offer.hwnd,
+        offer.generation,
+        offer.original.clone(),
+        offer.corrected.clone(),
+        offer.after,
+    ) {
+        ghost_tail_forget();
+        offer_taken(&offer);
+        STATE.with(|s| s.borrow_mut().offers.shift_after(delta));
+    }
+}
+
+/// Follows what a key did to the text after each held word.
+fn offers_track(key: Key) {
+    STATE.with(|s| {
+        if let Ok(mut st) = s.try_borrow_mut() {
+            match key {
+                Key::Char(_) | Key::Boundary => st.offers.typed(),
+                Key::Backspace => st.offers.backspaced(),
+                Key::Reset => st.offers.clear(),
+            }
+        }
+    });
+}
+
+/// An offer is held for the Accept key: a soft tick, when sounds and the
+/// offer sound are on. Never for a secret-shaped word or a password field.
+#[inline]
+fn feedback_offer(original: &str, corrected: &str) {
+    if !(righttype::feedback::audio_click() && righttype::feedback::offer_sound()) {
+        return;
+    }
+    let pw = unsafe { safety::is_password_field() };
+    righttype::feedback::dispatch(
+        righttype::feedback::FeedbackKind::Offer,
+        original,
+        corrected,
+        pw,
+    );
 }
 
 /// A counted word in this app changed language (see `habits`).
@@ -6781,7 +6902,7 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
             st.mark = TokenMark::Plain;
             st.seed.reset();
             st.recent.clear();
-            st.suggestion = None;
+            st.offers.clear();
             st.live_hint = None;
             st.bracket_tracker.reset();
             st.reversal_buffer.clear();
@@ -7182,7 +7303,7 @@ mod tests {
                     st.reversal_buffer.clear();
                     st.recent.clear();
                     st.undo = None;
-                    st.suggestion = None;
+                    st.offers.clear();
                     st.live_hint = None;
                     break;
                 }

@@ -106,6 +106,9 @@ pub struct Config {
     /// Wave 1: audio micro-click on corrections/switches. Opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_audio_click: bool,
+    /// A soft tick when an offer is held for the Accept key. Plays only while
+    /// `enable_audio_click` is on; on by default.
+    pub offer_sound: bool,
     /// Write English prefixes with their hyphen (`re-login`).
     pub fix_hyphens: bool,
     /// Auto shows Thai while the word is being typed. Off: each word is judged
@@ -281,6 +284,7 @@ impl Default for Config {
             liquid_ink_style: String::new(),
             offer_style: String::new(),
             enable_audio_click: false,
+            offer_sound: true,
             sync_settings: false,
         }
     }
@@ -347,6 +351,7 @@ pub fn apply(cfg: &Config) {
     hook::set_live_typing_in_editors(cfg.live_typing_in_editors);
     hook::set_auto_bracket(cfg.auto_bracket);
     hook::set_wave1_feedback(cfg.enable_liquid_ink, cfg.enable_audio_click);
+    righttype::feedback::set_offer_sound(cfg.offer_sound);
     righttype::liquid_ink::set_style(righttype::liquid_ink::InkStyle::parse(
         &cfg.liquid_ink_style,
     ));
@@ -660,6 +665,7 @@ pub fn snapshot() -> Config {
             other => other.name().to_string(),
         },
         enable_audio_click: righttype::feedback::audio_click(),
+        offer_sound: righttype::feedback::offer_sound(),
         delete_thai_words: hook::deletes_thai_words(),
         guard_enter: hook::guards_enter(),
         chat_apps: hook::chat_apps(),

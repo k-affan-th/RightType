@@ -31,7 +31,7 @@ use zeroize::Zeroize;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_Z,
+    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_RIGHT, VK_Z,
 };
 
 use crate::hook::{held_modifiers, INJECTING, INJECT_TAG};
@@ -77,6 +77,17 @@ pub enum Command {
     },
     /// Type the copied text key by key (remote desktops, VMs).
     TypeClipboard { hwnd: isize, requested_at: Instant },
+    /// Take a held offer the text before the caret no longer shows: type
+    /// `corrected` over the last place `original` is in the field.
+    TakeOffer {
+        hwnd: isize,
+        focus_generation: u64,
+        original: String,
+        corrected: String,
+        /// Characters typed after the word, to put the caret back after them.
+        after: usize,
+        requested_at: Instant,
+    },
     /// Run a macro's steps in `hwnd` (a snippet with steps; 2.4).
     RunMacro {
         hwnd: isize,
@@ -148,6 +159,30 @@ pub fn request_convert_selection(hwnd: isize, focus_generation: u64) {
             requested_at: Instant::now(),
         });
     }
+}
+
+/// Ask the worker to take a held offer by finding its word in the field
+/// (`hwnd` and `focus_generation` are where it was made). Non-blocking;
+/// returns whether the request was queued.
+pub fn request_take_offer(
+    hwnd: isize,
+    focus_generation: u64,
+    original: String,
+    corrected: String,
+    after: usize,
+) -> bool {
+    let Some(tx) = SENDER.get() else {
+        return false;
+    };
+    tx.try_send(Command::TakeOffer {
+        hwnd,
+        focus_generation,
+        original,
+        corrected,
+        after,
+        requested_at: Instant::now(),
+    })
+    .is_ok()
 }
 
 /// Ask the worker to fix the whole focused field of `hwnd` (the palette's
@@ -387,6 +422,89 @@ unsafe fn apply_review(keep: Vec<bool>) {
         c.original.zeroize();
         c.fixed.zeroize();
     }
+}
+
+/// How many times Right moves the caret past `text`: one per character, but a
+/// Thai vowel or tone mark joins the letter before it.
+fn cursor_steps(text: &str) -> usize {
+    text.chars()
+        .filter(|c| !matches!(*c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}'))
+        .count()
+}
+
+/// A held offer whose word is no longer within what the hook keeps before the
+/// caret (spec 6.2, step 2): find the last place `original` is in the field
+/// (UI Automation, text only: apps that do not share theirs end here), type
+/// `corrected` over it, and put the caret back after what was typed. Any doubt
+/// and the field is left as it is.
+unsafe fn take_offer(
+    hwnd: isize,
+    focus_generation: u64,
+    mut original: String,
+    mut corrected: String,
+    after: usize,
+) {
+    let done = (|| {
+        // The Accept chord is usually still held.
+        if !same_context(hwnd, focus_generation) || !release_modifiers() {
+            return false;
+        }
+        if !same_context(hwnd, focus_generation) {
+            return false;
+        }
+        let Some(text) = focus::field_text(MAX_FIELD_CHARS) else {
+            crate::hook::trace_note("offer: the app does not share its text");
+            return false;
+        };
+        // A field longer than what was read may hold a later place.
+        if original.is_empty() || text.chars().count() > MAX_FIELD_CHARS {
+            return false;
+        }
+        let places = text.matches(original.as_str()).count();
+        let Some(nth) = places.checked_sub(1) else {
+            crate::hook::trace_note("offer: the word is not in the field");
+            return false;
+        };
+        // The text the word is followed by, to put the caret back after it.
+        let tail: String = text
+            .match_indices(original.as_str())
+            .last()
+            .map(|(i, m)| text[i + m.len()..].chars().take(after).collect())
+            .unwrap_or_default();
+        let selected = (0..3).any(|attempt| {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(150));
+            }
+            focus::select_in_field(&original, nth) && selection_is(&original)
+        });
+        if !selected || !same_context(hwnd, focus_generation) {
+            return false;
+        }
+        if !crate::inject::apply(0, &corrected, None) {
+            return false;
+        }
+        crate::stats::record_manual();
+        // The caret is after the new word now; the text typed after it is
+        // still there, so the caret goes back to its end.
+        let steps = cursor_steps(&tail);
+        let mut inputs: Vec<INPUT> = Vec::with_capacity(steps * 2);
+        for _ in 0..steps {
+            inputs.push(key(VK_RIGHT.0, false));
+            inputs.push(key(VK_RIGHT.0, true));
+        }
+        if !inputs.is_empty() {
+            INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
+            SendInput(&inputs, size_of::<INPUT>() as i32);
+            INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        crate::hook::trace_note("offer: typed over the word found in the field");
+        true
+    })();
+    if !done {
+        crate::hook::trace_note("offer: dropped, the word could not be taken");
+    }
+    original.zeroize();
+    corrected.zeroize();
 }
 
 /// Whether the app's selection is `word`, asked for a short while (an app
@@ -681,6 +799,16 @@ fn run(rx: Receiver<Command>) {
                 requested_at,
             } if requested_at.elapsed() <= Duration::from_secs(3) => unsafe {
                 run_macro(hwnd, steps, wait)
+            },
+            Command::TakeOffer {
+                hwnd,
+                focus_generation,
+                original,
+                corrected,
+                after,
+                requested_at,
+            } if requested_at.elapsed() <= Duration::from_secs(3) => unsafe {
+                take_offer(hwnd, focus_generation, original, corrected, after)
             },
             Command::Transform {
                 hwnd,
