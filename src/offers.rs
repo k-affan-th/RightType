@@ -153,6 +153,44 @@ pub fn retype_plan(offer: &Offer, typed_after: &str) -> Option<(usize, String)> 
     Some((word + after, text))
 }
 
+/// A character that is part of a word: a letter or digit, or a mark that
+/// joins the letter before it (Thai vowel and tone marks, combining accents).
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || matches!(
+            c,
+            '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}' | '\u{0300}'..='\u{036F}'
+        )
+}
+
+/// Which place of `word` in `text` an offer was made for, counted the way
+/// UI Automation's `FindText` counts them (each search starts where the last
+/// hit ended, so hits never overlap; `select_in_field(word, nth)` takes this
+/// number). The place is the last one that is a whole word (no letter or
+/// mark against an edge that is itself a letter) and has exactly `after`
+/// characters after it, as the offer's own place had. `None` when there is
+/// no such place: the offer is then dropped.
+pub fn find_place(text: &str, word: &str, after: usize) -> Option<usize> {
+    if word.is_empty() {
+        return None;
+    }
+    let first_word = word.chars().next().is_some_and(is_word_char);
+    let last_word = word.chars().next_back().is_some_and(is_word_char);
+    let mut found = None;
+    for (nth, (at, hit)) in text.match_indices(word).enumerate() {
+        let before = text[..at].chars().next_back();
+        let rest = &text[at + hit.len()..];
+        let whole = !(first_word && before.is_some_and(is_word_char))
+            && !(last_word && rest.chars().next().is_some_and(is_word_char));
+        if whole {
+            found = Some((nth, rest.chars().count()));
+        }
+    }
+    found
+        .filter(|&(_, following)| following == after)
+        .map(|(nth, _)| nth)
+}
+
 /// The kinds of offer that can ask for the one pill, most important first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OfferKind {
@@ -174,6 +212,29 @@ pub fn winner(asking: &[OfferKind]) -> Option<OfferKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_place_wants_a_whole_word() {
+        assert_eq!(find_place("the other", "the", 6), Some(0));
+        assert_eq!(find_place("x other", "the", 3), None, "the inside other");
+        assert_eq!(find_place("big data", "a", 3), None, "a inside data");
+        assert_eq!(find_place("big a ", "a", 1), Some(0));
+        // The last whole word, counted over every hit (UIA counts them all).
+        assert_eq!(find_place("vd other vd the vd", "vd", 0), Some(2));
+        assert_eq!(find_place("vd vd end", "vd", 4), Some(1));
+        assert_eq!(find_place("abab ab", "ab", 0), Some(2), "hits do not overlap");
+        // The text after the word must be what was typed after it.
+        assert_eq!(find_place("vd vd", "vd", 9), None);
+        assert_eq!(find_place("vd ", "vd", 4), None);
+    }
+
+    #[test]
+    fn find_place_with_thai_marks() {
+        assert_eq!(find_place("เรา สวัสดี ", "สวัสดี", 1), Some(0));
+        assert_eq!(find_place("สวัสดีครับ ", "สวัสดี", 1), None, "a longer word");
+        assert_eq!(find_place("ก็ ", "ก", 1), None, "a mark joins the letter");
+        assert_eq!(find_place("l;ylfu  ", "l;ylfu", 2), Some(0));
+    }
 
     #[test]
     fn one_offer_shows_at_a_time_in_the_agreed_order() {

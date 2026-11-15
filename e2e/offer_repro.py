@@ -51,7 +51,8 @@ def lenient(t, name, keys, allowed, then):
     fs.type_keys("z")
     time.sleep(0.8)
     end = t.read().strip()
-    ok_end = end == got + "z"
+    # (Taking the offer switched to Thai: that key is ผ now.)
+    ok_end = len(end) == len(got) + 1 and end.startswith(got) and end[-1] in "zผ"
     fs.RESULTS.append((t.name, name + ": caret still at the end", ok_end, end, got + "z"))
     print(f"[{'PASS' if ok_end else 'FAIL'}] {t.name:9} {name}: caret still at the end", flush=True)
 
@@ -78,11 +79,28 @@ def cases(t):
     # ... or the caret is moved.
     fs.run(t, "offer: ended by a caret move", f"{WORD} xxx", f"{WORD} xxx",
            then=[lambda: fs.tap(LEFT), accept])
+    # Shift+Backspace flips the word: the offer for it ends.
+    fs.run(t, "offer: ended by flipping the word", f"xx {WORD} ", f"xx {FIXED}",
+           then=[cs.flip, accept])
     # Nothing offered: Accept does nothing.
     fs.run(t, "offer: nothing held, nothing changes", "the dog ", "the dog", then=[accept])
 
 
+def watch_caps():
+    """Say when a case leaves CapsLock on: the next cases would type capitals."""
+    plain = fs.run
+
+    def run(t, name, *a, **k):
+        ok = plain(t, name, *a, **k)
+        if cs.user32.GetKeyState(fs.CAPS) & 1:
+            print(f"  CapsLock is ON after: {name}", flush=True)
+        return ok
+
+    fs.run = run
+
+
 def main():
+    watch_caps()
     cs.user32.LoadKeyboardLayoutW("0000041E", 0)
     cs.user32.LoadKeyboardLayoutW("00000409", 0)
     suggest_config()
@@ -117,6 +135,7 @@ def main():
     rows = [r for r in fs.RESULTS if "offer" in str(r[1])]
     failed = [r for r in rows if not r[2]]
     print(f"offer: {len(rows)} cases, {len(failed)} failed", flush=True)
+    print(f"CapsLock at the end: {cs.user32.GetKeyState(fs.CAPS) & 1}", flush=True)
     os._exit(1 if failed or not rows else 0)
 
 

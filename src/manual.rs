@@ -86,6 +86,11 @@ pub enum Command {
         corrected: String,
         /// Characters typed after the word, to put the caret back after them.
         after: usize,
+        /// The word was typed with CapsLock on by accident.
+        caps: bool,
+        /// What was typed after the word, when the hook still has it before
+        /// the caret: retyped with the corrected word.
+        typed_after: Option<String>,
         requested_at: Instant,
     },
     /// Run a macro's steps in `hwnd` (a snippet with steps; 2.4).
@@ -170,6 +175,8 @@ pub fn request_take_offer(
     original: String,
     corrected: String,
     after: usize,
+    caps: bool,
+    typed_after: Option<String>,
 ) -> bool {
     let Some(tx) = SENDER.get() else {
         return false;
@@ -180,6 +187,8 @@ pub fn request_take_offer(
         original,
         corrected,
         after,
+        caps,
+        typed_after,
         requested_at: Instant::now(),
     })
     .is_ok()
@@ -440,37 +449,56 @@ fn cursor_steps(text: &str) -> usize {
 unsafe fn take_offer(
     hwnd: isize,
     focus_generation: u64,
-    mut original: String,
-    mut corrected: String,
+    original: String,
+    corrected: String,
     after: usize,
+    caps: bool,
+    typed_after: Option<String>,
 ) {
+    let original = zeroize::Zeroizing::new(original);
+    let corrected = zeroize::Zeroizing::new(corrected);
+    let typed_after = typed_after.map(zeroize::Zeroizing::new);
+    // Some(true): rewritten with what followed it; Some(false): typed over
+    // the word found in the field; None: not taken.
     let done = (|| {
         // The Accept chord is usually still held.
         if !same_context(hwnd, focus_generation) || !release_modifiers() {
-            return false;
+            return None;
         }
         if !same_context(hwnd, focus_generation) {
-            return false;
+            return None;
+        }
+        // First, what the hook still has before the caret: the word and what
+        // followed are deleted and written again, after the screen is checked.
+        if let Some(rest) = typed_after.as_ref() {
+            if let Some((_, text)) = righttype::offers::retype_plan(
+                &righttype::offers::Offer::new(original.as_str(), corrected.as_str(), 0, 0),
+                rest,
+            ) {
+                let text = zeroize::Zeroizing::new(text);
+                let on_screen = zeroize::Zeroizing::new(format!("{}{}", *original, **rest));
+                match crate::inject::apply_live(&on_screen, &text, hwnd, focus_generation) {
+                    crate::inject::LiveEdit::Applied => return Some(true),
+                    // Focus moved or part of it may have landed: leave it.
+                    crate::inject::LiveEdit::Uncertain => return None,
+                    crate::inject::LiveEdit::Untouched => {}
+                }
+            }
         }
         let Some(text) = focus::field_text(MAX_FIELD_CHARS) else {
             crate::hook::trace_note("offer: the app does not share its text");
-            return false;
+            return None;
         };
         // A field longer than what was read may hold a later place.
         if original.is_empty() || text.chars().count() > MAX_FIELD_CHARS {
-            return false;
+            return None;
         }
-        let places = text.matches(original.as_str()).count();
-        let Some(nth) = places.checked_sub(1) else {
-            crate::hook::trace_note("offer: the word is not in the field");
-            return false;
+        // The place the offer was made for: a whole word with exactly what
+        // was typed after it following it.
+        let Some(nth) = righttype::offers::find_place(&text, &original, after) else {
+            crate::hook::trace_note("offer: the word is not where it was typed");
+            return None;
         };
-        // The text the word is followed by, to put the caret back after it.
-        let tail: String = text
-            .match_indices(original.as_str())
-            .last()
-            .map(|(i, m)| text[i + m.len()..].chars().take(after).collect())
-            .unwrap_or_default();
         let selected = (0..3).any(|attempt| {
             if attempt > 0 {
                 thread::sleep(Duration::from_millis(150));
@@ -478,14 +506,19 @@ unsafe fn take_offer(
             focus::select_in_field(&original, nth) && selection_is(&original)
         });
         if !selected || !same_context(hwnd, focus_generation) {
-            return false;
+            return None;
         }
         if !crate::inject::apply(0, &corrected, None) {
-            return false;
+            return None;
         }
-        crate::stats::record_manual();
         // The caret is after the new word now; the text typed after it is
         // still there, so the caret goes back to its end.
+        let tail = zeroize::Zeroizing::new(
+            text.match_indices(original.as_str())
+                .nth(nth)
+                .map(|(i, m)| text[i + m.len()..].chars().take(after).collect::<String>())
+                .unwrap_or_default(),
+        );
         let steps = cursor_steps(&tail);
         let mut inputs: Vec<INPUT> = Vec::with_capacity(steps * 2);
         for _ in 0..steps {
@@ -498,13 +531,23 @@ unsafe fn take_offer(
             INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         crate::hook::trace_note("offer: typed over the word found in the field");
-        true
+        Some(false)
     })();
-    if !done {
+    if let Some(retyped) = done {
+        // A word typed with CapsLock on by accident: now it is put right.
+        if caps && crate::hook::caps_is_on() {
+            crate::inject::toggle_capslock();
+        }
+        // Learning, the count and the places of the older offers are the
+        // hook thread's: handed back, once.
+        crate::hook::offer_taken_by_worker(crate::hook::WorkerTook {
+            original: original.to_string(),
+            corrected: corrected.to_string(),
+            retyped_after: retyped.then(|| typed_after.as_ref().map(|r| r.to_string())).flatten(),
+        });
+    } else {
         crate::hook::trace_note("offer: dropped, the word could not be taken");
     }
-    original.zeroize();
-    corrected.zeroize();
 }
 
 /// Whether the app's selection is `word`, asked for a short while (an app
@@ -806,9 +849,11 @@ fn run(rx: Receiver<Command>) {
                 original,
                 corrected,
                 after,
+                caps,
+                typed_after,
                 requested_at,
             } if requested_at.elapsed() <= Duration::from_secs(3) => unsafe {
-                take_offer(hwnd, focus_generation, original, corrected, after)
+                take_offer(hwnd, focus_generation, original, corrected, after, caps, typed_after)
             },
             Command::Transform {
                 hwnd,

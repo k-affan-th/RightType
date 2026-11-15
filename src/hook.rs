@@ -3716,6 +3716,8 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // focused field (a Tab that ended the word may have moved focus, so a
     // hint made at a Tab boundary is never taken by Tab), and not a password
     // field.
+    // An offer the manual worker took since the last key: counted, learned.
+    offer_taken_by_worker_apply();
     let is_terminal_or_code = {
         let domain = ENGINE.with(|e| e.borrow().domain.current_domain());
         (domain & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)) != 0
@@ -4195,6 +4197,8 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // when there's nothing to convert — so the key's auto-repeat can't fall
     // through to a destructive Backspace and delete the result we just injected.
     if is_flip {
+        // The word is flipped: an offer for it would type over the wrong text.
+        STATE.with(|s| s.borrow_mut().offers.clear());
         e2e_trace(format!(
             "flip: repeat={repeat} buf={} recent={}",
             STATE.with(|s| s.borrow().buf.current().chars().count()),
@@ -5844,6 +5848,7 @@ unsafe fn request_hkl(hkl: HKL) -> bool {
 /// ([`accept_held`]), else by the manual worker, which finds the word in the
 /// field; else the offer is dropped, silently.
 unsafe fn accept_suggestion() {
+    offer_taken_by_worker_apply();
     let taken = STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.offers.expire(Instant::now());
@@ -5902,13 +5907,14 @@ unsafe fn accept_just_made(suggestion: righttype::offers::Offer) {
 }
 
 /// An offer taken after more was typed (the Accept hotkey). The word and
-/// everything after it are rewritten in one edit, as typed.
+/// everything after it are rewritten in one edit, as typed. The edit is the
+/// manual worker's, not the hook's: a long retype and the screen checks can
+/// take longer than Windows gives a keyboard hook (it then lets the key
+/// through: CapsLock toggled by the Accept chord).
 unsafe fn accept_held(offer: righttype::offers::Offer) {
-    let delta =
-        offer.corrected.chars().count() as isize - offer.original.chars().count() as isize;
     // 1. The word and what came after are still in the text kept before the
-    //    caret: delete back to the word and write the corrected word and
-    //    what followed. The screen is checked first (`apply_live`).
+    //    caret: the worker deletes back to the word and writes the corrected
+    //    word and what followed (checked against the screen first).
     let rest = GHOST_TYPED.with(|t| {
         let t = t.borrow();
         let tail = t.as_str();
@@ -5916,58 +5922,96 @@ unsafe fn accept_held(offer: righttype::offers::Offer) {
         tail.match_indices(offer.original.as_str())
             .map(|(i, m)| &tail[i + m.len()..])
             .find(|rest| rest.chars().count() == offer.after)
-            .map(|rest| zeroize::Zeroizing::new(rest.to_string()))
+            .map(|rest| rest.to_string())
     });
-    if let Some(rest) = rest {
-        if let Some((_, text)) = righttype::offers::retype_plan(&offer, &rest) {
-            let text = zeroize::Zeroizing::new(text);
-            let on_screen =
-                zeroize::Zeroizing::new(format!("{}{}", offer.original, rest.as_str()));
-            match inject::apply_live(&on_screen, &text, offer.hwnd, offer.generation) {
-                inject::LiveEdit::Applied => {
-                    set_undo(text.chars().count(), &on_screen, UndoKind::Manual);
-                    STATE.with(|s| {
-                        let mut st = s.borrow_mut();
-                        if let Some(undo) = st.undo.as_mut() {
-                            undo.verified_suffix = Some(zeroize::Zeroizing::new(text.to_string()));
-                        }
-                        st.offers.shift_after(delta);
-                    });
-                    if offer.caps && caps_on() {
-                        inject::toggle_capslock();
-                        crate::overlay::show(righttype::i18n::tr(
-                            righttype::i18n::T::ToastCapsOff,
-                        ));
-                    }
-                    offer_taken(&offer);
-                    activate_layout(layout_of(&offer.corrected));
-                    return;
-                }
-                // The focus moved or part of the edit may have landed: leave it.
-                inject::LiveEdit::Uncertain => return,
-                inject::LiveEdit::Untouched => {}
-            }
-        }
-    }
-    // 2. Otherwise the manual worker looks for the last place the word is in
-    //    the field and types over it. 3. If it cannot, nothing is changed.
-    if manual::request_take_offer(
+    let typed_after = rest.filter(|r| righttype::offers::retype_plan(&offer, r).is_some());
+    // 2. Otherwise (or when the screen does not show it) the worker looks for
+    //    the last place the word is in the field and types over it.
+    // 3. If it cannot, nothing is changed. What taking it leaves behind (the
+    //    count, learning, Undo, the older offers) is done when the worker says
+    //    it worked (`offer_taken_by_worker`).
+    manual::request_take_offer(
         offer.hwnd,
         offer.generation,
         offer.original.clone(),
         offer.corrected.clone(),
         offer.after,
-    ) {
-        ghost_tail_forget();
-        offer_taken(&offer);
-        STATE.with(|s| s.borrow_mut().offers.shift_after(delta));
+        offer.caps,
+        typed_after,
+    );
+}
+
+/// What the manual worker did when it took an offer, handed to the hook thread.
+pub struct WorkerTook {
+    pub original: String,
+    pub corrected: String,
+    /// The text after the word, when it was rewritten with it (Undo).
+    pub retyped_after: Option<String>,
+}
+
+impl Drop for WorkerTook {
+    fn drop(&mut self) {
+        self.original.zeroize();
+        self.corrected.zeroize();
+        if let Some(a) = self.retyped_after.as_mut() {
+            a.zeroize();
+        }
     }
+}
+
+static WORKER_TOOK: Mutex<Option<WorkerTook>> = Mutex::new(None);
+
+/// Any thread: an offer was taken by the manual worker. Applied once, on the
+/// hook thread, at the next key or Accept (`offer_taken_by_worker_apply`).
+pub fn offer_taken_by_worker(took: WorkerTook) {
+    if let Ok(mut slot) = WORKER_TOOK.lock() {
+        *slot = Some(took);
+    }
+}
+
+/// Hook thread: count and learn from an offer the worker took, set Undo,
+/// forget the text kept before the caret (the worker changed it), move the
+/// older offers' places by what the edit changed, and switch to the language
+/// of the word.
+fn offer_taken_by_worker_apply() {
+    let took = WORKER_TOOK.try_lock().ok().and_then(|mut s| s.take());
+    let Some(took) = took else {
+        return;
+    };
+    crate::stats::record_manual();
+    habit_correction(has_thai(&took.original), has_thai(&took.corrected));
+    let delta = took.corrected.chars().count() as isize - took.original.chars().count() as isize;
+    ghost_tail_forget();
+    if let Some(after) = took.retyped_after.as_deref() {
+        let restore = zeroize::Zeroizing::new(format!("{}{}", took.original, after));
+        let now = zeroize::Zeroizing::new(format!("{}{}", took.corrected, after));
+        set_undo(now.chars().count(), &restore, UndoKind::Manual);
+        STATE.with(|s| {
+            if let Some(undo) = s.borrow_mut().undo.as_mut() {
+                undo.verified_suffix = Some(now);
+            }
+        });
+    }
+    STATE.with(|s| {
+        if let Ok(mut st) = s.try_borrow_mut() {
+            st.offers.shift_after(delta);
+        }
+    });
+    unsafe { activate_layout(layout_of(&took.corrected)) };
+}
+
+/// CapsLock is on now (for the manual worker).
+pub fn caps_is_on() -> bool {
+    unsafe { caps_on() }
 }
 
 /// Follows what a key did to the text after each held word.
 fn offers_track(key: Key) {
+    offer_taken_by_worker_apply();
     STATE.with(|s| {
         if let Ok(mut st) = s.try_borrow_mut() {
+            // Offers end after two minutes, at the next key at the latest.
+            st.offers.expire(Instant::now());
             match key {
                 Key::Char(_) | Key::Boundary => st.offers.typed(),
                 Key::Backspace => st.offers.backspaced(),
