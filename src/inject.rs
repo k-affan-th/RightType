@@ -28,7 +28,7 @@ use std::sync::atomic::Ordering;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_DELETE,
-    VK_SPACE,
+    VK_LEFT, VK_SHIFT, VK_SPACE,
 };
 
 use crate::hook::{held_modifiers, INJECTING, INJECT_TAG};
@@ -259,28 +259,55 @@ unsafe fn apply_in_context(
         inputs.push(key(VK_DELETE.0, false));
         inputs.push(key(VK_DELETE.0, true));
     }
-    for _ in 0..backspaces {
-        inputs.push(key(VK_BACK.0, false));
-        inputs.push(key(VK_BACK.0, true));
+    // A Chromium window (Chrome, Edge, the Claude app) shows every key as its
+    // own frame: deleting then retyping paints a blank or half-written word
+    // between them. The word is selected (it stays on screen, highlighted)
+    // and the new text typed over it, and the events are as few as can be
+    // (a held key sends one key-up, not one per repeat); nothing waits.
+    // Unless the app was found to garble keys sent this way (`verify`).
+    let exe = crate::hook::current_app();
+    let chromium = exe.as_deref().is_some_and(righttype::compat::selects_then_types)
+        && !exe.as_deref().is_some_and(crate::verify::is_slow)
+        && !e2e_env("RIGHTTYPE_E2E_NO_SELECT");
+    let select = chromium
+        && backspaces > 0
+        && !text.is_empty()
+        && !(live.is_none() && (crate::focus::completes_inline() || excel_completion))
+        && context.is_some_and(|c| selects_one_per_key(c, backspaces));
+    if select {
+        inputs.push(key(VK_SHIFT.0, false));
+        for _ in 0..backspaces {
+            inputs.push(key_extended(VK_LEFT.0, false));
+        }
+        inputs.push(key_extended(VK_LEFT.0, true));
+        inputs.push(key(VK_SHIFT.0, true));
+    } else {
+        for _ in 0..backspaces {
+            inputs.push(key(VK_BACK.0, false));
+            inputs.push(key(VK_BACK.0, true));
+        }
     }
     // Windows 11 Notepad reads Unicode characters that arrive while it is
     // still handling the Backspaces as the last one sent (`สวัสดี` became
     // `ีีีีีี`, and `l;ylfu` put back over Thai `l;ylfuuuuuu`), so text waits
     // until the deletions have landed.
-    let exe = crate::hook::current_app();
     let gap = if exe.as_deref().is_some_and(crate::verify::is_slow) {
         crate::verify::SLOW_GAP
-    } else if e2e_env("RIGHTTYPE_E2E_NO_GAP") {
+    } else if chromium || e2e_env("RIGHTTYPE_E2E_NO_GAP") {
         std::time::Duration::ZERO
     } else {
         DELETE_GAP
     };
-    let split = (needs_gap(backspaces, text) && !gap.is_zero()).then_some(inputs.len());
+    let split = (!select && needs_gap(backspaces, text) && !gap.is_zero()).then_some(inputs.len());
     // 3. Inject the correction as raw Unicode code units (handles non-BMP too).
-    let mut units = [0u16; 2];
-    for ch in text.chars() {
-        for &unit in ch.encode_utf16(&mut units).iter() {
-            inputs.push(unicode(unit, false));
+    let units: Vec<u16> = text.encode_utf16().collect();
+    for (i, &unit) in units.iter().enumerate() {
+        inputs.push(unicode(unit, false));
+        // Chromium takes a key that goes down again with no key-up between
+        // for an auto-repeat and drops it (`rr` came out `r`): a key-up only
+        // where the same character comes next, and at the end.
+        let up = !chromium || units.get(i + 1).map_or(true, |&next| next == unit);
+        if up {
             inputs.push(unicode(unit, true));
         }
     }
@@ -665,6 +692,29 @@ pub unsafe fn hold_again(vk: u16) {
     }
 }
 
+/// Whether the last `count` characters of `context` each move the caret by
+/// one arrow key, so selecting them with Shift+Left covers exactly what
+/// Backspace would delete: plain ASCII, and Thai letters, digits and leading
+/// vowels (a base character each). Not a Thai vowel or tone mark or sara am
+/// (they join the letter before them), and no tab or line break.
+fn selects_one_per_key(context: &str, count: usize) -> bool {
+    let n = context.chars().count();
+    n >= count
+        && context.chars().skip(n - count).all(|c| {
+            (c.is_ascii() && !c.is_ascii_control())
+                || matches!(c, '\u{0E01}'..='\u{0E30}' | '\u{0E32}' | '\u{0E40}'..='\u{0E46}' | '\u{0E50}'..='\u{0E59}')
+        })
+}
+
+/// A key that needs the extended flag (the arrows), pressed or released.
+fn key_extended(vk: u16, up: bool) -> INPUT {
+    let mut input = key(vk, up);
+    unsafe {
+        input.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    input
+}
+
 /// A virtual-key press or release.
 fn key(vk: u16, up: bool) -> INPUT {
     INPUT {
@@ -707,7 +757,25 @@ fn unicode(unit: u16, up: bool) -> INPUT {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_gap;
+    use super::{needs_gap, selects_one_per_key};
+
+    #[test]
+    fn a_word_is_selected_only_when_each_key_moves_one_character() {
+        // The keys of a Thai word typed on the English layout: plain ASCII.
+        assert!(selects_one_per_key("hello l;ylf", 5));
+        assert!(selects_one_per_key("l;ylf", 5));
+        // Thai letters are a stop each; marks and sara am join the letter before.
+        assert!(selects_one_per_key("แนหหดแะ", 7));
+        assert!(!selects_one_per_key("ทำ", 2));
+        assert!(!selects_one_per_key("สวัสดี", 6));
+        assert!(!selects_one_per_key("ok สวัสดี", 3));
+        // Only the characters to be replaced count: Thai before them is fine.
+        assert!(selects_one_per_key("สวัสดี abc", 3));
+        // More to delete than the text known.
+        assert!(!selects_one_per_key("abc", 4));
+        // A tab or a line break is no plain character.
+        assert!(!selects_one_per_key("a	b", 3));
+    }
 
     #[test]
     fn thai_after_deletions_waits_for_them() {

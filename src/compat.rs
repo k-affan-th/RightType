@@ -50,6 +50,17 @@ pub fn breaks_thai_words(exe: &str) -> bool {
     THAI_WORD_BREAKING.contains(&exe.to_ascii_lowercase().as_str())
 }
 
+/// Programs whose text fields take a correction best as "select the word,
+/// type over it" in a few key events: Chromium browsers and the Claude app
+/// (Electron). Each key is its own frame there, so deleting then retyping
+/// shows a blank or half-written word. Tested only in these.
+pub fn selects_then_types(exe: &str) -> bool {
+    matches!(
+        exe.to_ascii_lowercase().as_str(),
+        "chrome.exe" | "msedge.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "claude.exe"
+    )
+}
+
 /// Programs that mark each run of text with the language of the keyboard in
 /// use *when it arrives* (Word's proofing language). Text typed in while the
 /// other keyboard is still on is marked in that language: Thai flagged as
@@ -162,6 +173,10 @@ mod tests {
         assert!(breaks_thai_words("chrome.exe"));
         assert!(breaks_thai_words("WINWORD.EXE"));
         assert!(!breaks_thai_words("notepad.exe"));
+        assert!(selects_then_types("Chrome.exe"));
+        assert!(selects_then_types("claude.exe"));
+        assert!(!selects_then_types("notepad.exe"));
+        assert!(!selects_then_types("WINWORD.EXE"));
         assert!(completes_inline("EXCEL.EXE"));
         assert!(!completes_inline("notepad.exe"));
         assert!(tags_language("WINWORD.EXE"));

@@ -2901,7 +2901,7 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
             let up = msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN;
             caps_release_skipped(kb.vkCode as u16, up, kb.dwExtraInfo == INJECT_TAG);
         }
-        if ours && wparam.0 as u32 == WM_KEYDOWN {
+        if ours && wparam.0 as u32 == WM_KEYDOWN && !quiet_own_keys() {
             e2e_trace(format!(
                 "key vk={:#x} skipped (tag={} injecting={})",
                 kb.vkCode,
@@ -3453,6 +3453,20 @@ thread_local! {
     /// The key being handled and those passed through while it was:
     /// `(virtual key, time stamp, message)`.
     static SEEN: RefCell<Vec<(u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A test run that times what the app paints turns the trace line off for the
+/// keys RightType itself sends (a line per key is slow enough to show).
+fn quiet_own_keys() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static QUIET: OnceLock<bool> = OnceLock::new();
+        *QUIET.get_or_init(|| std::env::var_os("RIGHTTYPE_E2E_QUIET_OWN_KEYS").is_some())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
 }
 
 /// Computer-driven Windows E2E necessarily uses `SendInput`, which Windows marks
