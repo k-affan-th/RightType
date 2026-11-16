@@ -39,6 +39,10 @@ pub struct Offer {
     /// What `after` was when the offer was made: Tab takes the offer only
     /// while nothing was typed since (`after == made_after`).
     pub made_after: usize,
+    /// Whether Tab may take it. An offer that can be a real key of the
+    /// typist's (a dash, a slash, a digit key) is taken by the Accept hotkey
+    /// only: a Tab typed to move to the next cell must stay a Tab.
+    pub tab: bool,
 }
 
 impl Offer {
@@ -59,7 +63,21 @@ impl Offer {
             boundary_vk: 0,
             after: 1,
             made_after: 1,
+            tab: true,
         }
+    }
+
+    /// Taken by the Accept hotkey only, never by Tab.
+    pub fn hotkey_only(mut self) -> Self {
+        self.tab = false;
+        self
+    }
+
+    /// Whether the Tab key, pressed now, takes this offer: it allows Tab,
+    /// the window is still open, and nothing was typed since it was made.
+    /// (The caller also checks the window and field it was made in.)
+    pub fn tab_takes(&self, window: Duration) -> bool {
+        self.tab && self.at.elapsed() < window && self.after == self.made_after
     }
 
     /// An offer for a word before the one just ended: `after` characters

@@ -334,6 +334,100 @@ fn run_category(cat: &Category, list: bool) -> (usize, usize, usize) {
     (words, changed, mid_word)
 }
 
+/// Thai prose typed correctly on the Thai layout: how many alternative-reading
+/// offers (a pill the typist never asked for) it raises per 1,000 words. The
+/// text is never changed by one; the ceiling keeps the annoyance visible.
+/// The prose: the Thai sentences, the Thai lines of the continuous paragraphs
+/// the Thai practice sentences and the Thai of the slip cases that are plain prose.
+fn offers_per_thousand(report: &mut Report) {
+    let mut lines: Vec<String> = include_str!("data/sentences_th.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for paragraph in include_str!("data/continuous_typing.txt").split("\n\n") {
+        if let Some((_, thai)) = paragraph.trim().split_once('\n') {
+            lines.push(thai.to_owned());
+        }
+    }
+    let practice = include_str!("../assets/practice_sentences.txt");
+    let thai_part = practice.split("[en]").next().unwrap_or("");
+    lines.extend(
+        thai_part
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with('[') && !l.is_empty())
+            .map(str::to_owned),
+    );
+    for line in include_str!("data/slip_cases.tsv").lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() >= 4 && matches!(f[0], "short-thai-first" | "short-thai-mid" | "joined-typo") {
+            let text = if f.len() > 4 && !f[4].is_empty() { f[4] } else { f[3] };
+            if text.chars().all(|c| c == ' ' || ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
+                lines.push(text.to_owned());
+            }
+        }
+    }
+    let (words, offers) = offers_in(&lines);
+    let per_thousand = (offers * 1000).div_ceil(words.max(1));
+    println!("Thai prose: {words} words, {offers} offers ({per_thousand} per 1000 words)");
+    report.count("Thai prose: offers per 1000 words", per_thousand, OFFERS_PER_1000_CEILING);
+
+    // The everyday Thai words (assets/th_common.txt) in a row, eight to a
+    // line: far more short words than prose has, so a stricter test.
+    let common: Vec<&str> = dict::th_common().collect();
+    let lines: Vec<String> = common.chunks(8).map(|c| c.join(" ")).collect();
+    let (words, offers) = offers_in(&lines);
+    let per_thousand = (offers * 1000).div_ceil(words.max(1));
+    println!("Everyday Thai words in a row: {words} words, {offers} offers ({per_thousand} per 1000 words)");
+    report.count(
+        "Everyday Thai words: offers per 1000 words",
+        per_thousand,
+        OFFERS_PER_1000_COMMON_CEILING,
+    );
+}
+
+/// The upper bound: every dictionary word of two to four letters, in a row.
+fn offers_in_dictionary_words(report: &mut Report) {
+    let all: Vec<&str> = dict::thai_words()
+        .filter(|w| (2..=4).contains(&w.chars().count()))
+        .collect();
+    let lines: Vec<String> = all.chunks(8).map(|c| c.join(" ")).collect();
+    let (words, offers) = offers_in(&lines);
+    let per_thousand = (offers * 1000).div_ceil(words.max(1));
+    println!("Dictionary words of 2-4 letters in a row: {words} words, {offers} offers ({per_thousand} per 1000 words)");
+    report.count(
+        "Dictionary words: offers per 1000 words",
+        per_thousand,
+        OFFERS_PER_1000_DICTIONARY_CEILING,
+    );
+}
+
+/// (words, offers) typing `lines` on the Thai layout, one engine per line.
+fn offers_in(lines: &[String]) -> (usize, usize) {
+    let (en, th) = (dict::english(), dict::thai());
+    let (mut words, mut offers) = (0usize, 0usize);
+    for line in lines {
+        let mut e = Engine::new(en, th, InputLayout::ThaiKedmanee);
+        for c in line.chars() {
+            if c == ' ' {
+                e.boundary(' ');
+            } else if let Some((key, _)) = key_for(c) {
+                e.key(key);
+            }
+        }
+        e.boundary('\n');
+        words += line.split_whitespace().count();
+        offers += e.counters.offers;
+    }
+    (words, offers)
+}
+
+/// Measured on the prose above, with a little headroom.
+const OFFERS_PER_1000_CEILING: usize = 3;
+const OFFERS_PER_1000_COMMON_CEILING: usize = 3;
+/// Measured 13 (every 2 to 4 letter dictionary word, uniformly).
+const OFFERS_PER_1000_DICTIONARY_CEILING: usize = 16;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let check = args.iter().any(|a| a == "--check");
@@ -342,6 +436,8 @@ fn main() {
 
     prefixes(&mut report);
     typos(&mut report);
+    offers_per_thousand(&mut report);
+    offers_in_dictionary_words(&mut report);
     for cat in &CATEGORIES {
         let (words, changed, mid_word) = run_category(cat, list);
         println!("{}: {words} words", cat.name);

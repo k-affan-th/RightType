@@ -37,6 +37,16 @@ def cases(t):
         fs.run(t, f"alt offer: {name} left as typed", keys, as_typed, layout=TH)
         fs.run(t, f"alt offer: {name} taken with Accept", keys, taken, layout=TH,
                then=[fs.accept])
+    # Tab is Tab: it never takes the lone-digit or the Thai-word offer.
+    fs.run(t, "alt offer: Tab does not take a lone digit", "]^dvkp6 3 ", "ลูกอายุ -",
+           layout=TH, then=[lambda: cs.tap(0x09)])
+    fs.run(t, "alt offer: Tab does not take ok after Thai", "mu, ok ", "ทีม นา",
+           layout=TH, then=[lambda: cs.tap(0x09)])
+    # Accept switches the keyboard to English (the digit's language). A Thai
+    # word typed on the Thai keys right after is then read by the ordinary
+    # rules (wrong layout, at its Space).
+    fs.run(t, "alt offer: Thai typed right after accepting a digit", "]^dvkp6 3 -;[ ",
+           "ลูกอายุ 3 ขวบ แล้วครับ", layout=TH, then=[fs.accept, lambda: fs.type_keys("c]h;8iy[ ")])
 
 
 def main():

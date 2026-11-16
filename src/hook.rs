@@ -3827,8 +3827,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             // word is the one character after it): Tab is Tab again once
             // the typist went on. The Accept hotkey takes it later.
             s.borrow().offers.newest().is_some_and(|x| {
-                x.at.elapsed() < SUGGEST_TAB_WINDOW
-                    && x.after == x.made_after
+                x.tab_takes(SUGGEST_TAB_WINDOW)
                     && x.boundary_vk != VK_TAB.0
                     && x.hwnd == GetForegroundWindow().0 as isize
                     && x.generation == crate::focus::generation()
@@ -5471,27 +5470,40 @@ enum Looked {
 /// or the Accept hotkey takes it, also after more was typed. `after`:
 /// characters on screen after the word once the key that ended the current
 /// word is typed. Auto and Suggest; never in a password field.
-unsafe fn hold_alternative(original: String, reading: String, vk: u16, after: usize) {
+unsafe fn hold_alternative(original: String, reading: String, vk: u16, after: usize, tab: bool) {
     if safety::is_password_field() || crate::focus::is_password_field() {
         return;
     }
     feedback_offer(&original, &reading);
-    let mut hint = format!("{original} → {reading}  ·  Tab");
     let mut offer = righttype::offers::Offer::new(
-        original,
-        reading,
+        original.as_str(),
+        reading.as_str(),
         GetForegroundWindow().0 as isize,
         crate::focus::generation(),
     )
     .for_earlier_word(after);
     offer.boundary_vk = vk;
+    if !tab {
+        offer = offer.hotkey_only();
+    }
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.offers.expire(Instant::now());
         st.offers.push(offer);
     });
-    crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
-    hint.zeroize();
+    if tab {
+        let mut hint = format!("{original} → {reading}  ·  Tab");
+        crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
+        hint.zeroize();
+    } else {
+        // Tab does not take it: the pill names the Accept hotkey instead.
+        let mut hint = format!(
+            "{original} → {reading}  ·  {}",
+            hotkeys().chord(Action::Accept).format()
+        );
+        crate::overlay::offer_hotkey_at(&hint, crate::caret::hint_anchor());
+        hint.zeroize();
+    }
 }
 
 /// A word left as typed that may read another way no rule may choose
@@ -5502,6 +5514,14 @@ unsafe fn hold_alternative(original: String, reading: String, vk: u16, after: us
 /// follows it.
 unsafe fn hold_other_reading(word: &str, layout: policy::InputLayout, vk: u16) {
     use policy::OfferContext::{AfterNumber, AfterThaiWord, LoneDigit};
+    // Cheap first: a number-row key or a pair of parentheses, a short Thai
+    // word, or the word after a number are all short (nothing here runs for
+    // an ordinary Thai word).
+    let short = word.chars().count() <= 4;
+    let parens = word.starts_with('๖') && word.ends_with('๗');
+    if !(short || parens && layout == policy::InputLayout::ThaiKedmanee) {
+        return;
+    }
     let found = STATE.with(|s| {
         let st = s.borrow();
         if st.seed.guarding() {
@@ -5516,10 +5536,14 @@ unsafe fn hold_other_reading(word: &str, layout: policy::InputLayout, vk: u16) {
         let previous = previous?;
         contexts.iter().find_map(|&context| {
             policy::alternative_reading(Some(previous), word, context, dict::english(), dict::thai())
+                .map(|edit| (edit, context))
         })
     });
-    if let Some(edit) = found {
-        hold_alternative(edit.before.to_string(), edit.after.to_string(), vk, 1);
+    if let Some((edit, context)) = found {
+        // A dash, a slash or a digit key may be what the typist meant, and a
+        // Thai word may be a Thai word: those are the Accept hotkey's only.
+        let tab = context.tab_may_take();
+        hold_alternative(edit.before.to_string(), edit.after.to_string(), vk, 1, tab);
     }
 }
 
@@ -5573,9 +5597,14 @@ unsafe fn apply_lookback_boundary(word: &str, shown: &str, corrected: &str, vk: 
         Some(Looked::Offer(original, reading)) => {
             // The word before stays as typed. It has the current word (as it
             // will show once read as Thai), a space and the key that ended
-            // that word after it.
+            // that word after it. (`after` is not checked against the screen
+            // here, as the look-back's edit is: if the Thai does not end up
+            // as `corrected`, taking the offer finds no place that fits and
+            // is dropped silently, never applied elsewhere.)
+            // Auto only: in Suggest the Thai word is itself only offered, so
+            // the word before is not (a known gap, listed in the report).
             let after = corrected.chars().count() + 2;
-            hold_alternative(original, reading, vk, after);
+            hold_alternative(original, reading, vk, after, true);
             return false;
         }
         None => return false,

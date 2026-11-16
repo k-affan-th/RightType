@@ -84,3 +84,31 @@ fn typing_and_backspace_follow_the_text_after_each_word() {
     assert_eq!(q.len(), 1);
     assert_eq!(q.newest().unwrap().original, "a");
 }
+
+#[test]
+fn tab_takes_an_offer_only_while_nothing_was_typed_and_never_a_hotkey_only_one() {
+    let window = Duration::from_secs(4);
+    let mut tab = offer("a").for_earlier_word(5);
+    assert!(tab.tab_takes(window));
+    // Typed after it: Tab is Tab again.
+    tab.after += 1;
+    assert!(!tab.tab_takes(window));
+    // Past the window.
+    let mut old = offer("b");
+    old.at = Instant::now() - Duration::from_secs(5);
+    assert!(!old.tab_takes(window));
+    // A hotkey-only offer: Tab passes through untouched, whatever the timing.
+    let hot = offer("c").hotkey_only();
+    assert!(!hot.tab_takes(window));
+}
+
+#[test]
+fn the_accept_hotkey_takes_a_hotkey_only_offer() {
+    let mut q = OfferQueue::new();
+    q.push(offer("-").hotkey_only());
+    assert!(!q.newest().unwrap().tab_takes(Duration::from_secs(4)));
+    // The Accept hotkey takes the newest, Tab allowed or not.
+    let taken = q.take_newest().unwrap();
+    assert_eq!(taken.original, "-");
+    assert!(q.is_empty());
+}

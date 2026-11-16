@@ -26,6 +26,7 @@ const MUST_BE_PERFECT: &[&str] = &[
     "after-number",
     "names-anywhere",
     "names-guard",
+    "needs-offer",
 ];
 
 const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/slip_baseline.tsv");

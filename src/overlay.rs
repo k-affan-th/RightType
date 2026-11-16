@@ -182,6 +182,9 @@ enum Style {
     /// Something Tab takes (a ghost suggestion): looks like [`Style::Pill`]
     /// and stays exactly as long as Tab can take it ([`OFFER_MS`]).
     Offer,
+    /// An offer only the Accept hotkey takes: the same capsule without the
+    /// `Tab` key cap (its text names the hotkey).
+    OfferHotkey,
 }
 
 /// Widest the pill gets before its text wraps onto more lines (96 dpi pixels).
@@ -392,6 +395,11 @@ pub fn offer_at(text: &str, anchor: Anchor) {
     show_styled(text, anchor, Style::Offer, false);
 }
 
+/// Show an offer that only the Accept hotkey takes (no `Tab` key cap).
+pub fn offer_hotkey_at(text: &str, anchor: Anchor) {
+    show_styled(text, anchor, Style::OfferHotkey, false);
+}
+
 /// Flash a short tag (`TH` / `EN`) by `caret` (the small capsule). Always
 /// shown after the caller returns — the keyboard hook calls this, and must
 /// not wait for the window to move and repaint.
@@ -569,7 +577,7 @@ fn pill_kind(style: Style) -> Option<PillKind> {
         Style::Preview => Some(PillKind::Preview),
         // Which offer it is does not matter here: all of them outrank a
         // tag and a preview, and the newest of two offers wins.
-        Style::Offer => Some(PillKind::Offer(OfferKind::WrongLayout)),
+        Style::Offer | Style::OfferHotkey => Some(PillKind::Offer(OfferKind::WrongLayout)),
     }
 }
 
@@ -713,7 +721,10 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         notice::record(&n);
         n
     });
-    let capsule = matches!(style, Style::Offer | Style::Badge | Style::Notice | Style::Preview);
+    let capsule = matches!(
+        style,
+        Style::Offer | Style::OfferHotkey | Style::Badge | Style::Notice | Style::Preview
+    );
     let offer = capsule.then(|| offer_layout(text, style, anchor, wa, dpi));
     OFFER.with(|o| o.set(offer.map(|(layout, _)| layout)));
     let (w, h, corner, wrapped) = if let Some((layout, _)) = &offer {
@@ -761,7 +772,7 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         // The preview goes with the word (it is taken down), or after a
         // moment if nothing takes it down.
         Style::Preview => OFFER_MS,
-        Style::Offer => OFFER_MS,
+        Style::Offer | Style::OfferHotkey => OFFER_MS,
     };
     STYLE.store(false, Ordering::Relaxed);
     // Already on screen (and not leaving): move and hold again, without
@@ -1006,7 +1017,7 @@ unsafe fn offer_layout(
 ) -> (OfferLayout, (i32, i32)) {
     let (size, font, with_cap) = match style {
         Style::Badge | Style::Notice => (CapsuleSize::Small, TAG_FONT, false),
-        Style::Preview => (CapsuleSize::Normal, OFFER_FONT, false),
+        Style::Preview | Style::OfferHotkey => (CapsuleSize::Normal, OFFER_FONT, false),
         _ => (CapsuleSize::Normal, OFFER_FONT, true),
     };
     let cap_w =

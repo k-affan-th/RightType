@@ -1072,6 +1072,16 @@ pub enum OfferContext {
     FirstWord,
 }
 
+impl OfferContext {
+    /// Whether Tab may take an offer of this kind. A lone number-row key (a
+    /// dash, a slash) or a short Thai word may be exactly what the typist
+    /// meant, and Tab typed next may be meant as Tab: only the Accept hotkey
+    /// takes those. The look-back and the after-number offers keep Tab.
+    pub fn tab_may_take(self) -> bool {
+        matches!(self, OfferContext::AfterNumber | OfferContext::FirstWord)
+    }
+}
+
 /// The other reading of a word no rule may decide: the typed text stays and
 /// the other reading is offered (held offers, `crate::offers`).
 ///
@@ -3553,5 +3563,13 @@ mod tests {
         // Not a number before it; no Thai word.
         assert_eq!(after("hello", "ok"), None);
         assert_eq!(after("95", "min"), None);
+    }
+
+    #[test]
+    fn only_the_look_back_and_after_number_offers_may_be_taken_with_tab() {
+        assert!(OfferContext::FirstWord.tab_may_take());
+        assert!(OfferContext::AfterNumber.tab_may_take());
+        assert!(!OfferContext::LoneDigit.tab_may_take());
+        assert!(!OfferContext::AfterThaiWord.tab_may_take());
     }
 }
