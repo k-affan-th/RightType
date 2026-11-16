@@ -124,27 +124,52 @@ the layout is Thai, the mode is Auto or Suggest, a word has just ended, and
 none of the existing guards (password field, secret-shaped token, app or
 field switched off) is active. Code editors keep `code::verdict` unchanged.
 
-Let `english = layout::th_to_en(word)`. Split `english` into parts at `_`,
-`-`, `.`, digits, and lower-to-upper case steps.
+Let `english = layout::th_to_en(word)` (computed on the stack; no allocation).
+Split `english` into letter parts at every character that is not a letter and
+at each lower-to-upper case step.
 
 The word is a **name candidate** when all hold:
 
-1. `code::is_name` holds for `english` with `-` treated as a separator, and
-   it has a clear shape: at least one `_` or `-` between letter parts, or a
-   lower-to-upper step, or a `.` between two parts.
+1. `english` is made of letters, digits, `_`, `-` and `.` only (3 to 48 keys),
+   starts with a letter or `_`, has `-` and `.` only between a letter or digit
+   and a letter, and has a clear shape: a `_` or `-` between parts, a
+   lower-to-upper step, or a `.` between two parts. A name marked only by a
+   capital needs 6 keys or more.
 2. There are at least two letter parts.
-3. The Thai as typed is not Thai text (`segment::is_fully_known` false).
+3. The Thai as typed is not Thai text: `segment::is_fully_known` is false, and
+   Thai words of three letters or more cover at most 30% of it.
 
 Then:
 
-- **Sure → fix now**, like any correction (same undo, same learning from
-  undo): every letter part is an English word (`english::is_word`, the
-  English dictionary, or a learned word) or in a small bundled list of
-  developer short forms (`id`, `url`, `api`, `cfg`, `tmp`, `btn`, `src`,
-  `img`, `db`, `ui` and the like; the builder compiles it, about 100 entries).
-- **Not sure → held offer** (6.2): the shape holds but some part is unknown
-  (`usr_cfg2`).
+- **Sure -> fix now**, like any correction (same undo, same learning from
+  undo: none, see below): every letter part is known. A part is known when it
+  is a developer short form (`assets/dev_short_forms.txt`, about 130 entries),
+  or three letters or more and one of the 30,000 most frequent English words
+  (`english::is_common`), a compound of them, a technical term, a word of five
+  letters or more of the full list, or (with a `_ - .` separator) an affixed or
+  derived form; a part of two letters is known only when a short form or one of
+  the 1,000 most frequent words, and only with a separator, in a name of 9 keys
+  or more, or in first place; a single letter is never known, except in
+  `a.b.c` (three or more single letters joined by dots).
+- **Not sure -> held offer** (6.2): at least one part is known, the unknown
+  parts have two letters or more (`usr_cfg2`). A shape whose parts are all
+  unknown is not offered.
 - In Suggest mode the sure case is an offer too, as that mode promises.
+- Only at a Space, never at Enter or Tab.
+- Undoing a name fix (Shift+Backspace) puts the Thai back as typed and teaches
+  neither dictionary; that Thai is only remembered for the session as "not a
+  name". The edit is made only on text the screen is verified to hold (an app
+  that drops a Thai vowel mark must not have the character before the word
+  eaten); if the box cannot be confirmed the name stays as typed.
+
+**Recorded ruling by the controller (2026-11-16):** this rule is stricter than
+the first draft of 6.1 (which asked for `english::is_word` parts and only
+`is_fully_known`). A scan of 5.9 million one-key mutations of every Thai
+dictionary word (`examples/name_scan.rs`) read 4,000 or more typos as names
+with the first draft and 21 with this rule (2,344 offers). Names left as typed
+that the first draft would have fixed are accepted: the stricter direction
+protects against Thai text turned into English, which costs the typist more
+than a name left for the manual flip or an offer.
 
 Capitals and separators come out exactly as the keys typed them; nothing is
 re-cased.

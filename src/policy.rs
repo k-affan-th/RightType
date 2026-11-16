@@ -1050,6 +1050,12 @@ pub const NAME_MAX_KEYS: usize = 48;
 ///   more. A shape whose parts are all unknown, or with a lone unknown letter,
 ///   is never offered: Thai typos have that shape by chance.
 ///
+/// Names this leaves alone on purpose (safe misses, a typist can use the
+/// manual flip): `getId`, `isOk` (a part of two letters after a capital in a
+/// short name), `__init__`, `HTMLElement` (no lower-to-upper step before the
+/// second capital run), `v1.2.3` (digits), and a name with a trailing `,`, `(`
+/// or `;`: those keys are Thai letters that no name is made of.
+///
 /// Capitals and separators come out exactly as the keys typed them. The shape
 /// is tested on the stack before any dictionary is asked, so a Thai word that
 /// is no name costs one pass over its characters and no allocation.
@@ -1155,6 +1161,14 @@ fn name_part_is_known(
                 || (separated && (english::is_affixed(part, en) || english::is_derived(part, en)))
         }
     }
+}
+
+/// The cheap test the hook asks first, for every word typed on the Thai
+/// keyboard: could `word` be the keys of a name at all (only the characters
+/// of a name, and its shape)? No dictionary, no allocation.
+pub fn name_may_apply(word: &str) -> bool {
+    let mut keys = [0u8; NAME_MAX_KEYS];
+    name_keys(word, &mut keys).is_some_and(|len| name_has_shape(&keys[..len]))
 }
 
 /// The English keys of Thai `word` into `out`, or `None` when they are not all
@@ -3225,5 +3239,57 @@ mod tests {
             name_reading(&long, crate::dict::english(), crate::dict::thai()),
             NameVerdict::No
         );
+    }
+
+    // Each guard of `name_reading` on its own: the pairs differ in that guard only.
+
+    #[test]
+    fn the_thai_word_rule_stops_a_name_whose_thai_is_mostly_a_word() {
+        // `she` is ห้ำ (a Thai word of three letters, 3 of 7 characters).
+        assert_eq!(name("she_tmp"), NameVerdict::No);
+        assert_eq!(name("the_tmp"), NameVerdict::Fix("the_tmp".into()));
+    }
+
+    #[test]
+    fn parts_of_two_letters_need_a_separator_a_long_name_or_the_first_place() {
+        // First place, and a separator.
+        assert_eq!(name("is_ok"), NameVerdict::Fix("is_ok".into()));
+        assert_eq!(name("isValidEmail"), NameVerdict::Fix("isValidEmail".into()));
+        // A long camel name has room (9 keys or more).
+        assert_eq!(name("setIsLoading"), NameVerdict::Fix("setIsLoading".into()));
+        // Seven keys, no separator, `Id` is not first: unknown, so an offer.
+        assert_eq!(name("getIdOk"), NameVerdict::Offer("getIdOk".into()));
+        // The same with a three-letter short form is sure.
+        assert_eq!(name("getIdx"), NameVerdict::Fix("getIdx".into()));
+    }
+
+    #[test]
+    fn a_single_letter_part_is_never_known() {
+        assert_eq!(name("get_x_id"), NameVerdict::No);
+        assert_eq!(name("cfg_x"), NameVerdict::No);
+        // Except letters joined by dots, three or more.
+        assert_eq!(name("a.b.c"), NameVerdict::Fix("a.b.c".into()));
+        assert_eq!(name("a.b"), NameVerdict::No);
+    }
+
+    #[test]
+    fn a_name_marked_only_by_a_capital_needs_six_keys() {
+        assert_eq!(name("getId"), NameVerdict::No);
+        assert_eq!(name("isOk"), NameVerdict::No);
+        assert_eq!(name("getIdx"), NameVerdict::Fix("getIdx".into()));
+    }
+
+    #[test]
+    fn an_offer_needs_a_known_part_and_no_lone_unknown_letter() {
+        assert_eq!(name("usr_cfg2"), NameVerdict::Offer("usr_cfg2".into()));
+        assert_eq!(name("xqz_vkw"), NameVerdict::No);
+        assert_eq!(name("usr_x"), NameVerdict::No);
+    }
+
+    #[test]
+    fn names_left_alone_on_purpose() {
+        for keys in ["__init__", "HTMLElement", "v1.2.3", "getId", "isOk"] {
+            assert_eq!(name(keys), NameVerdict::No, "{keys}");
+        }
     }
 }

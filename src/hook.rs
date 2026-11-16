@@ -1188,6 +1188,11 @@ enum UndoKind {
     /// (`policy::after_number_reading`). Undoing it puts the word back as typed
     /// and keeps it English (`AFTER_NUMBER_WORD`).
     AfterNumber,
+    /// RightType put a name typed on the Thai keyboard back as English
+    /// (`policy::name_reading`). Undoing it puts the Thai back as typed and
+    /// teaches nothing to either dictionary: the Thai is not a word, it is
+    /// only left alone from now on (`NAME_KEPT`).
+    Name,
     /// RightType anchored a run mid-word. Undoing it hands the token back to
     /// the typist; it is learned once they finish it.
     AutoMidToken,
@@ -2192,6 +2197,10 @@ thread_local! {
     static SPELLING_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     /// Misspellings the typist took a fix back for: left alone from now on.
     static SPELLING_KEPT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Thai as typed of names the typist took back: not read as names again.
+    static NAME_KEPT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The Thai as typed of the last name fixed.
+    static NAME_FIXED: RefCell<String> = const { RefCell::new(String::new()) };
     /// The misspelling the last spelling fix put right.
     static SPELLING_FIXED: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -2319,6 +2328,16 @@ unsafe fn undo_last_correction() {
                 SPELLING_KEPT.with(|k| k.borrow_mut().push(wrong.clone()));
                 SPELLING_AT.with(|t| t.set(None));
                 kept_spelling = Some(wrong);
+            }
+            UndoKind::Name => {
+                let thai = NAME_FIXED.with(|f| std::mem::take(&mut *f.borrow_mut()));
+                NAME_KEPT.with(|k| {
+                    let mut k = k.borrow_mut();
+                    if k.len() >= 64 {
+                        k.remove(0);
+                    }
+                    k.push(thai);
+                });
             }
             UndoKind::CapsAccident => {
                 if !caps_on() {
@@ -4889,14 +4908,19 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // Suggest. Only at a Space (never Enter or Tab: a message may send before
     // anyone sees the change).
     let mut name_offer = false;
+    let mut name_fix = false;
+    // The cheap shape test first: nearly every Thai word ends here, before
+    // any of the checks below is asked.
     if detection.is_none()
+        && vk == VK_SPACE.0
+        && active_layout == Some(policy::InputLayout::ThaiKedmanee)
+        && matches!(mode_now, Mode::Auto | Mode::Suggest)
+        && policy::name_may_apply(&word)
         && !seed_run
         && !converted
         && mark == TokenMark::Plain
-        && vk == VK_SPACE.0
-        && matches!(mode_now, Mode::Auto | Mode::Suggest)
-        && active_layout == Some(policy::InputLayout::ThaiKedmanee)
         && !caps_on()
+        && !NAME_KEPT.with(|k| k.borrow().contains(&word))
         && !crate::focus::completes_inline()
         && !current_app().is_some_and(|e| righttype::code::is_code_editor(&e))
         && ENGINE.with(|engine| {
@@ -4904,33 +4928,25 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         })
     {
         let verdict = policy::name_reading(&word, dict::english(), dict::thai());
-        diag::note(
-            "name read",
-            &[(
-                "verdict",
-                match &verdict {
-                    policy::NameVerdict::Fix(_) => "fix",
-                    policy::NameVerdict::Offer(_) => "offer",
-                    policy::NameVerdict::No => "no",
-                }
-                .into(),
-            )],
-        );
-        let english = match verdict {
+        let (english, label) = match verdict {
             policy::NameVerdict::Fix(english) => {
                 name_offer = mode_now == Mode::Suggest;
-                Some(english)
+                name_fix = !name_offer;
+                (Some(english), "fix")
             }
             policy::NameVerdict::Offer(english) => {
                 name_offer = true;
-                Some(english)
+                (Some(english), "offer")
             }
-            policy::NameVerdict::No => None,
+            policy::NameVerdict::No => (None, "no"),
         };
+        if english.is_some() {
+            diag::note("name read", &[("verdict", label.into())]);
+        }
         detection = english.map(|corrected| righttype::detect::Detection {
             corrected,
             confidence: righttype::detect::Confidence::High,
-            evidence: righttype::detect::Evidence::ExactDictionary,
+            evidence: righttype::detect::Evidence::Name,
         });
     }
 
@@ -5126,13 +5142,27 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 return false;
             }
             let mut corrected = d.corrected.clone();
-            let deferred = mark == TokenMark::DeferredEnglish;
+            // A name is replaced only on what the screen is verified to hold
+            // (as a deferred word is): the Thai of a name often starts with a
+            // vowel mark that an app such as Windows 11 Notepad drops, and a
+            // blind delete of the keys typed would then eat the character
+            // before the word. If the box cannot be confirmed the name stays
+            // as typed. The Space goes through after the edit.
+            let deferred = mark == TokenMark::DeferredEnglish || name_fix;
             let done = maybe_correct(&word, Some(vk), d, deferred);
             if done {
                 let mut said =
                     righttype::i18n::trf(righttype::i18n::T::SayFixed, &[("word", &corrected)]);
                 crate::overlay::announce(&said);
                 said.zeroize();
+            }
+            if done && name_fix {
+                STATE.with(|s| {
+                    if let Some(u) = s.borrow_mut().undo.as_mut() {
+                        u.kind = UndoKind::Name;
+                    }
+                });
+                NAME_FIXED.with(|f| *f.borrow_mut() = word.clone());
             }
             if let (true, Some((wrong, right))) = (done, spelling.as_ref()) {
                 STATE.with(|s| {
@@ -6397,6 +6427,7 @@ unsafe fn flip_back_recent() {
                     | UndoKind::Contextual
                     | UndoKind::LookBack
                     | UndoKind::AfterNumber
+                    | UndoKind::Name
             )
         })
     }) {

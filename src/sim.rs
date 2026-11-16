@@ -475,7 +475,7 @@ impl<'d> Engine<'d> {
             detection = None;
         }
         // A name typed on the Thai keyboard (`user_profile_id`): put back as
-        // English when sure, offered when not (`hook::name_verdict`).
+        // English when sure, offered when not.
         if detection.is_none() && !seed_run && !converted && self.names_apply(&word, boundary, mark)
         {
             match policy::name_reading(&word, self.en, self.th) {

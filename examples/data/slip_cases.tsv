@@ -553,3 +553,133 @@ names-guard	ng-077	th	นักเรียนชั้น ม"๒2๑ มา 35
 names-guard	ng-078	th	ได้คะแนน 18.5 จาก 20 คะแนน	
 names-guard	ng-079	th	ส่วนสูง 165.5 เซนติเมตร	
 names-guard	ng-080	th	ราคาลดเหลือ 1,299.00 บาท	
+#
+# Names next to those inputs that must still be fixed (every part a frequent word or a developer short form):
+names-anywhere	name-042	th	tmp_dir2	
+names-anywhere	name-043	th	base64_encode	
+names-anywhere	name-044	th	max_len	
+names-anywhere	name-045	th	is_ok	
+names-anywhere	name-046	th	get_id	
+names-anywhere	name-047	th	num_items	
+names-anywhere	name-048	th	img_url	
+names-anywhere	name-049	th	db_conn	
+names-anywhere	name-050	th	btn_cfg	
+names-anywhere	name-051	th	src_dir	
+names-anywhere	name-052	th	idx_max	
+names-anywhere	name-053	th	req_id	
+names-anywhere	name-054	th	api_key	
+names-anywhere	name-055	th	self.user_id	
+names-anywhere	name-056	th	cfg.max_len	
+names-anywhere	name-057	th	MAX_LEN2	
+names-anywhere	name-058	th	retry_cnt	
+names-anywhere	name-059	th	on-click	
+#
+# Round 2 (fix round 1): inputs that can really reach `name_reading`: no ม ว ง บ ล ช ฝ (their keys , ; ' [ ] = / are no name),
+# no Thai-layout _ or - key (the backquote, and key 3 is a digit): a token that is not a whole Thai word, with a mid-word
+# ธัญญา: keys TyPPk; 30% rule (Thai words of 3+ letters cover 60% of it)
+names-guard	ng-101	th	ธัญญา	
+# ญาณี: keys PkIu; 30% rule (Thai words of 3+ letters cover 75% of it)
+names-guard	ng-102	th	ญาณี	
+# เฟิร์สต์: keys gabiNl9N; lone unknown single-letter part (no Fix, no Offer)
+names-guard	ng-103	th	เฟิร์สต์	
+# ษัตริย์: keys Ky9ibpN; 30% rule (Thai words of 3+ letters cover 42% of it)
+names-guard	ng-104	th	ษัตริย์	
+# เพขื่อนสนิท: keys gr-njvolobm; 30% rule (Thai words of 3+ letters cover 72% of it)
+names-guard	ng-105	th	เพขื่อนสนิท	
+# เพใื่อนสนิท: keys gr.njvolobm; 30% rule (Thai words of 3+ letters cover 36% of it)
+names-guard	ng-106	th	เพใื่อนสนิท	
+# เพโื่อนสนิท: keys grFnjvolobm; 30% rule (Thai words of 3+ letters cover 36% of it)
+names-guard	ng-107	th	เพโื่อนสนิท	
+# เพศื่อนสนิท: keys grLnjvolobm; 30% rule (Thai words of 3+ letters cover 63% of it)
+names-guard	ng-108	th	เพศื่อนสนิท	
+# เพธื่อนสนิท: keys grTnjvolobm; 30% rule (Thai words of 3+ letters cover 36% of it)
+names-guard	ng-109	th	เพธื่อนสนิท	
+# เพืข่อนสนิท: keys grn-jvolobm; 30% rule (Thai words of 3+ letters cover 72% of it)
+names-guard	ng-110	th	เพืข่อนสนิท	
+# เพืใ่อนสนิท: keys grn.jvolobm; 30% rule (Thai words of 3+ letters cover 36% of it)
+names-guard	ng-111	th	เพืใ่อนสนิท	
+# เพืโ่อนสนิท: keys grnFjvolobm; 30% rule (Thai words of 3+ letters cover 36% of it)
+names-guard	ng-112	th	เพืโ่อนสนิท	
+# เฮ้ออ: keys gVhvv; 30% rule (Thai words of 3+ letters cover 80% of it)
+names-guard	ng-113	th	เฮ้ออ	
+# โอ๊ยย: keys FvUpp; 30% rule (Thai words of 3+ letters cover 80% of it)
+names-guard	ng-114	th	โอ๊ยย	
+# โอ๊ะๆ: keys FvUtq; 30% rule (Thai words of 3+ letters cover 80% of it)
+names-guard	ng-115	th	โอ๊ะๆ	
+# อ๊ากก: keys vUkdd; lone unknown single-letter part (no Fix, no Offer)
+names-guard	ng-116	th	อ๊ากก	
+# เฮ้ยยย: keys gVhppp; 30% rule (Thai words of 3+ letters cover 66% of it)
+names-guard	ng-117	th	เฮ้ยยย	
+# ไอโฟนเทน: keys wvFaogmo; 30% rule (Thai words of 3+ letters cover 62% of it)
+names-guard	ng-118	th	ไอโฟนเทน	
+# ฟิตเนสเฟิร์สท์: keys ab9golgabiNlmN; 30% rule (Thai words of 3+ letters cover 42% of it)
+names-guard	ng-119	th	ฟิตเนสเฟิร์สท์	
+# ธนกฤต: keys TodA9; lone unknown single-letter part (no Fix, no Offer)
+names-guard	ng-120	th	ธนกฤต	
+# ธาริณี: keys TkibIu; 30% rule (Thai words of 3+ letters cover 50% of it)
+names-guard	ng-121	th	ธาริณี	
+# ธรรศ: keys TiiL; lone unknown single-letter part (no Fix, no Offer)
+names-guard	ng-122	th	ธรรศ	
+# กขารศึกษา: keys d-kiL7dKk; 30% rule (Thai words of 3+ letters cover 55% of it)
+names-guard	ng-123	th	กขารศึกษา	
+# กธารศึกษา: keys dTkiL7dKk; 30% rule (Thai words of 3+ letters cover 88% of it)
+names-guard	ng-124	th	กธารศึกษา	
+# การศศึกษา: keys dkiLL7dKk; 30% rule (Thai words of 3+ letters cover 33% of it)
+names-guard	ng-125	th	การศศึกษา	
+# ปรขะเทศไทย: keys xi-tgmLwmp; 30% rule (Thai words of 3+ letters cover 60% of it)
+names-guard	ng-126	th	ปรขะเทศไทย	
+# ประขเทศไทย: keys xit-gmLwmp; 30% rule (Thai words of 3+ letters cover 90% of it)
+names-guard	ng-127	th	ประขเทศไทย	
+# ดขาราศาสตร์: keys f-kikLkl9iN; 30% rule (Thai words of 3+ letters cover 54% of it)
+names-guard	ng-128	th	ดขาราศาสตร์	
+# ดาโราศาสตร์: keys fkFikLkl9iN; 30% rule (Thai words of 3+ letters cover 54% of it)
+names-guard	ng-129	th	ดาโราศาสตร์	
+# รถไขฟฟ้า: keys i5w-aahk; 30% rule (Thai words of 3+ letters cover 37% of it)
+names-guard	ng-130	th	รถไขฟฟ้า	
+# รถไโฟฟ้า: keys i5wFaahk; 30% rule (Thai words of 3+ letters cover 37% of it)
+names-guard	ng-131	th	รถไโฟฟ้า	
+# ไอโฟน: keys wvFao; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-132	th	ไอโฟน	
+# เฟอร์รารี่: keys gaviNikiuj; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-133	th	เฟอร์รารี่	
+# ดิสนีย์: keys fbloupN; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-134	th	ดิสนีย์	
+# ไดโนเสาร์: keys wfFoglkiN; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-135	th	ไดโนเสาร์	
+# โอ๊ย: keys FvUp; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-136	th	โอ๊ย	
+# โอ้โห: keys FvhFs; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-137	th	โอ้โห	
+# เฮ้ย: keys gVhp; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-138	th	เฮ้ย	
+# ฮ่าฮ่า: keys VjkVjk; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-139	th	ฮ่าฮ่า	
+# ศรีสะเกษ: keys LiultgdK; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-140	th	ศรีสะเกษ	
+# ปรากฏการณ์: keys xikdDdkiIN; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-141	th	ปรากฏการณ์	
+# ไปเขาใหญ่: keys wxg-k.sPj; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-142	th	ไปเขาใหญ่	
+# การ์ดจอ: keys dkiNf0v; a whole Thai dictionary word (is_fully_known)
+names-guard	ng-143	th	การ์ดจอ	
+#
+# Names that are not written: Offer (a part is unknown, so it is offered, nothing is typed) or No (a lone single-letter part).
+# What is on screen stays what the Thai keyboard typed.
+# usr_cfg: Offer
+names-guard	ng-201	th	usr_cfg	ีหพ๘แดเ
+# usr_dir: Offer
+names-guard	ng-202	th	usr_dir	ีหพ๘กรพ
+# utf8_len: Offer
+names-guard	ng-203	th	utf8_len	ีะดค๘สำื
+# xyz_abc: Offer
+names-guard	ng-204	th	xyz_abc	ปัผ๘ฟิแ
+# os.environ: Offer
+names-guard	ng-205	th	os.environ	นหใำือรพนื
+# a_b: No (lone single-letter part)
+names-guard	ng-206	th	a_b	ฟ๘ิ
+# tmp_x: No (lone single-letter part)
+names-guard	ng-207	th	tmp_x	ะทย๘ป
+# x_pos: No (lone single-letter part)
+names-guard	ng-208	th	x_pos	ป๘ยนห
+# min-w: No (lone single-letter part)
+names-guard	ng-209	th	min-w	ทรืขไ

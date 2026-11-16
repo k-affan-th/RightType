@@ -26,6 +26,9 @@ pub enum Confidence {
 pub enum Evidence {
     ExactDictionary,
     FullSegmentation,
+    /// A name typed on the Thai keyboard (`policy::name_reading`): the shape
+    /// and the words of its parts, not a dictionary word as a whole.
+    Name,
 }
 
 /// A proposed correction for a mistyped word.
