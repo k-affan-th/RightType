@@ -8,6 +8,11 @@
 //! `cargo run --release --example slip_audit -- --check`       exit 1 on a regression against the baseline
 //!
 //! Cases live in `examples/data/slip_cases.tsv` (columns explained there).
+//!
+//! A `needs-offer` case is ambiguous by key: no rule may change the text. It
+//! passes when the text is left exactly as with offers switched off, an offer
+//! is held, and taking the held offers (newest first, as the Accept key does)
+//! makes the screen equal `expected`.
 use righttype::dict;
 use righttype::policy::InputLayout;
 use righttype::sim::{key_for, Engine};
@@ -102,17 +107,34 @@ fn replay(corpus: &str) -> Vec<Outcome> {
         assert!(seen.insert(id.to_owned()), "duplicate case id {id}");
 
         let mut engine = Engine::new(dict::english(), dict::thai(), start);
-        for c in typed.chars().chain([' ']) {
-            if c == ' ' {
-                engine.boundary(c);
-            } else {
-                let (key, _) = key_for(c).unwrap_or_else(|| {
-                    panic!("case {id}: {c:?} has no physical key")
-                });
-                engine.key(key);
-            }
-        }
+        type_into(&mut engine, typed, id);
         let want = format!("{expected} ");
+        if category == "needs-offer" {
+            // The same keys with offers switched off: the text must not differ.
+            let mut plain = Engine::new(dict::english(), dict::thai(), start);
+            plain.holds_offers = false;
+            type_into(&mut plain, typed, id);
+            let left_as_typed = engine.screen == plain.screen && engine.screen != want;
+            let held = engine.offer().is_some();
+            let mut taken = 0;
+            while engine.offer().is_some() && taken < 8 {
+                engine.accept_offer();
+                taken += 1;
+            }
+            outcomes.push(Outcome {
+                category: category.to_owned(),
+                id: id.to_owned(),
+                pass: left_as_typed && held && engine.screen == want,
+                got: format!(
+                    "{} (as typed {}, offers held {})",
+                    engine.screen,
+                    plain.screen,
+                    u8::from(held)
+                ),
+                want,
+            });
+            continue;
+        }
         outcomes.push(Outcome {
             category: category.to_owned(),
             id: id.to_owned(),
@@ -122,6 +144,18 @@ fn replay(corpus: &str) -> Vec<Outcome> {
         });
     }
     outcomes
+}
+
+/// Type `typed` and a closing Space, each character on its own physical key.
+fn type_into(engine: &mut Engine, typed: &str, id: &str) {
+    for c in typed.chars().chain([' ']) {
+        if c == ' ' {
+            engine.boundary(c);
+        } else {
+            let (key, _) = key_for(c).unwrap_or_else(|| panic!("case {id}: {c:?} has no physical key"));
+            engine.key(key);
+        }
+    }
 }
 
 fn check(tally: &[(String, u32, u32)]) {

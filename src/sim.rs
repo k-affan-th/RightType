@@ -36,6 +36,14 @@ struct Owned {
     stable: usize,
 }
 
+/// An alternative reading held for the Accept key: the text stays as typed.
+struct HeldOffer {
+    /// Where the word starts on the screen (a byte offset).
+    start: usize,
+    original: String,
+    corrected: String,
+}
+
 /// What RightType did while typing, for reports.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Counters {
@@ -52,6 +60,8 @@ pub struct Counters {
     pub injected_chars: usize,
     /// Layout switches RightType requested.
     pub layout_switches: usize,
+    /// Alternative-reading offers held (the text left as typed).
+    pub offers: usize,
 }
 
 /// What one call to the engine asks its shell to do, on top of the key itself.
@@ -95,6 +105,10 @@ pub struct Engine<'d> {
     /// one): the English, as typed.
     pub offered: Vec<String>,
     pub counters: Counters,
+    /// Hold alternative-reading offers (`policy::alternative_reading`). Off, the
+    /// engine never makes one: the text is the same either way.
+    pub holds_offers: bool,
+    held: std::collections::VecDeque<HeldOffer>,
     /// What became of each rewrite, by cause (no text).
     pub ledger: crate::ledger::Ledger,
     /// CapsLock is on: letters on the English layout show in the other case.
@@ -147,12 +161,40 @@ impl<'d> Engine<'d> {
             screen: String::new(),
             offered: Vec::new(),
             counters: Counters::default(),
+            holds_offers: true,
+            held: std::collections::VecDeque::new(),
             ledger: crate::ledger::Ledger::new(),
             caps: false,
             live: true,
             spelling_healing: false,
             pending: Edit::default(),
             field: Field::Edit,
+        }
+    }
+
+    /// The newest held offer: the word as typed and the reading offered.
+    pub fn offer(&self) -> Option<(String, String)> {
+        self.held
+            .front()
+            .map(|o| (o.original.clone(), o.corrected.clone()))
+    }
+
+    /// Take the newest held offer (the Accept key). Nothing happens when the
+    /// word is no longer on the screen as it was.
+    pub fn accept_offer(&mut self) {
+        let Some(offer) = self.held.pop_front() else {
+            return;
+        };
+        if !self.screen.get(offer.start..).is_some_and(|t| t.starts_with(&offer.original)) {
+            return;
+        }
+        self.screen
+            .replace_range(offer.start..offer.start + offer.original.len(), &offer.corrected);
+        let delta = offer.corrected.len() as isize - offer.original.len() as isize;
+        for o in &mut self.held {
+            if o.start > offer.start {
+                o.start = o.start.saturating_add_signed(delta);
+            }
         }
     }
 
@@ -291,6 +333,7 @@ impl<'d> Engine<'d> {
     /// chord. `hook::caret_may_have_moved`: the word in progress is dropped and
     /// a run we own is left on screen as it is, never judged at a boundary.
     pub fn caret_moved(&mut self) {
+        self.held.clear();
         if self.enabled {
             if let Some(run) = &self.owned {
                 let word = run.rendered.clone();
@@ -316,6 +359,7 @@ impl<'d> Engine<'d> {
     /// kept at a word end is put back to them rather than left behind
     /// unjudged; one that would be kept stays, counted as never judged.
     pub fn caret_moved_by_key(&mut self) {
+        self.held.clear();
         if self.enabled {
             if let Some(run) = &self.owned {
                 let word = self.buf.current().to_string();
@@ -438,6 +482,8 @@ impl<'d> Engine<'d> {
                 }
                 if let Some(edit) = self.lookback(prev_word.as_deref(), &shown, &shown) {
                     self.apply_lookback(&edit);
+                } else {
+                    self.offer_first_word(prev_word.as_deref(), &shown, &shown);
                 }
                 self.owned = None;
                 self.caps = false;
@@ -542,6 +588,9 @@ impl<'d> Engine<'d> {
                 } else {
                     None
                 };
+                if thai && !converted && lookback.is_none() {
+                    self.offer_first_word(prev_word.as_deref(), &word, &d.corrected);
+                }
                 // The screen shows `<previous> <word as typed>`; the edit's
                 // `before` is `<previous> <corrected>`.
                 let back = n + lookback.as_ref().map_or(0, |e| {
@@ -597,10 +646,15 @@ impl<'d> Engine<'d> {
                     self.request_layout(InputLayout::ThaiKedmanee);
                     return;
                 }
+                if !converted {
+                    self.offer_other_reading(after_number, &word, boundary, mark);
+                }
                 if converted {
                     self.caps = false;
                     if let Some(edit) = self.lookback(prev_word.as_deref(), &word, &word) {
                         self.apply_lookback(&edit);
+                    } else {
+                        self.offer_first_word(prev_word.as_deref(), &word, &word);
                     }
                 } else if boundary == ' '
                     && !self.caps
@@ -670,6 +724,14 @@ impl<'d> Engine<'d> {
         current: &str,
     ) -> Option<policy::ContextEdit> {
         let previous = previous?;
+        self.lookback_start(previous, on_screen)?;
+        policy::lookback_reading(previous, current, self.en, self.th)
+    }
+
+    /// Where the previous word starts on the screen, when the look-back may
+    /// read it: nothing but one plain space between it and `on_screen`, the
+    /// same line, no CapsLock or seed guard, typed on the English layout.
+    fn lookback_start(&self, previous: &str, on_screen: &str) -> Option<usize> {
         if self.caps || self.seed.guarding() || self.word_layout != InputLayout::UsQwerty {
             return None;
         }
@@ -679,10 +741,85 @@ impl<'d> Engine<'d> {
             .strip_suffix(' ')?
             .strip_suffix(previous)?;
         // Only the previous word itself: one plain space, the same line.
-        if !(tail.is_empty() || tail.ends_with([' ', '\n', '\r', '\t'])) {
-            return None;
+        (tail.is_empty() || tail.ends_with([' ', '\n', '\r', '\t'])).then_some(tail.len())
+    }
+
+    /// Hold `corrected` as the other reading of the `original` that starts at
+    /// `start` on the screen. The text stays as typed.
+    fn hold_offer(&mut self, start: usize, original: &str, corrected: &str) {
+        if !self.holds_offers {
+            return;
         }
-        policy::lookback_reading(previous, current, self.en, self.th)
+        self.held.push_front(HeldOffer {
+            start,
+            original: original.to_owned(),
+            corrected: corrected.to_owned(),
+        });
+        self.held.truncate(crate::offers::MAX_HELD);
+        self.counters.offers += 1;
+    }
+
+    /// The look-back stopped short for ambiguity (`sd` before Thai): offer the
+    /// word before as Thai (`policy::alternative_reading`, `FirstWord`).
+    fn offer_first_word(&mut self, previous: Option<&str>, on_screen: &str, current: &str) {
+        let Some(previous) = previous.filter(|_| self.holds_offers) else {
+            return;
+        };
+        let Some(start) = self.lookback_start(previous, on_screen) else {
+            return;
+        };
+        let offer = policy::alternative_reading(
+            Some(previous),
+            current,
+            policy::OfferContext::FirstWord,
+            self.en,
+            self.th,
+        );
+        if let Some(edit) = offer {
+            self.hold_offer(start, &edit.before, &edit.after);
+        }
+    }
+
+    /// The word ending now, left as typed, may read another way that no rule
+    /// may choose (`policy::alternative_reading`): a lone number-row key, or
+    /// a short Thai word whose keys are English, between words on the Thai
+    /// layout; the word after a number. Only at a Space, where the rules that
+    /// change text may act; under the same guards.
+    fn offer_other_reading(&mut self, after_number: bool, word: &str, boundary: char, mark: Mark) {
+        if !self.holds_offers
+            || boundary != ' '
+            || mark != Mark::Plain
+            || self.caps
+            || self.seed.guarding()
+            || self.field == Field::Address
+            || !self.screen.ends_with(word)
+        {
+            return;
+        }
+        let start = self.screen.len() - word.len();
+        let head = &self.screen[..start];
+        // The word before it: one plain space away, on the same line.
+        let previous = head
+            .strip_suffix(' ')
+            .filter(|h| !h.ends_with(' '))
+            .and_then(|h| h.rsplit([' ', '\n', '\r', '\t']).next())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned);
+        let both = |layout| self.word_layout == layout && self.layout == layout;
+        let contexts: &[policy::OfferContext] = if both(InputLayout::ThaiKedmanee) {
+            &[policy::OfferContext::LoneDigit, policy::OfferContext::AfterThaiWord]
+        } else if both(InputLayout::UsQwerty) && after_number {
+            &[policy::OfferContext::AfterNumber]
+        } else {
+            &[]
+        };
+        for &context in contexts {
+            let edit = policy::alternative_reading(previous.as_deref(), word, context, self.en, self.th);
+            if let Some(edit) = edit {
+                self.hold_offer(start, &edit.before, &edit.after);
+                return;
+            }
+        }
     }
 
     /// Put the look-back right when the current word already shows as Thai:
@@ -1584,5 +1721,113 @@ xu ", "อายุ 30  xu "] {
         let engine = typed_on_thai("cfg_xyz2");
         assert_eq!(engine.screen, en_to_th("cfg_xyz2") + " ");
         assert_eq!(engine.offered, ["cfg_xyz2"]);
+    }
+
+    /// `text` typed on its own physical keys, never switching layout by hand.
+    fn blind(text: &str, start: InputLayout) -> Engine<'static> {
+        let mut e = Engine::new(crate::dict::english(), crate::dict::thai(), start);
+        for c in text.chars() {
+            if c == ' ' {
+                e.boundary(c);
+            } else {
+                let (key, _) = key_for(c).expect("typeable");
+                e.key(key);
+            }
+        }
+        e
+    }
+
+    #[test]
+    fn a_keep_list_word_before_thai_is_offered_not_converted() {
+        let mut e = blind("sd ล้มเมื่อเช้านี้ ", InputLayout::UsQwerty);
+        // Left as typed: only the second word is Thai.
+        assert_eq!(e.screen, "sd ล้มเมื่อเช้านี้ ");
+        assert_eq!(e.offer(), Some(("sd".to_owned(), "หก".to_owned())));
+        e.accept_offer();
+        assert_eq!(e.screen, "หก ล้มเมื่อเช้านี้ ");
+        assert_eq!(e.offer(), None);
+    }
+
+    #[test]
+    fn ok_typed_on_the_thai_layout_after_thai_is_offered_back_as_english() {
+        for (text, thai) in [
+            ("โอเค ok ตามนั้นเลยครับ ", "โอเค นา ตามนั้นเลยครับ "),
+            ("ทีม it ช่วยแก้ให้แล้วครับ ", "ทีม ระ ช่วยแก้ให้แล้วครับ "),
+        ] {
+            let mut e = blind(text, InputLayout::UsQwerty);
+            assert_eq!(e.screen, thai);
+            assert!(e.offer().is_some(), "{text}");
+            // The typist went on after it: the later text is kept.
+            e.accept_offer();
+            assert_eq!(e.screen, text);
+        }
+    }
+
+    #[test]
+    fn a_lone_digit_key_between_words_is_offered_as_the_digit() {
+        let mut e = blind("ลูกอายุ 3 ขวบแล้ว ", InputLayout::ThaiKedmanee);
+        assert_eq!(e.screen, "ลูกอายุ - ขวบแล้ว ");
+        assert_eq!(e.offer(), Some(("-".to_owned(), "3".to_owned())));
+        e.accept_offer();
+        assert_eq!(e.screen, "ลูกอายุ 3 ขวบแล้ว ");
+        // Two of them: the newest is taken first, then the one before it.
+        let mut e = blind("ซื้อ 3 แถม 1 ", InputLayout::ThaiKedmanee);
+        assert_eq!(e.screen, "ซื้อ - แถม ๅ ");
+        assert_eq!(e.offer().map(|o| o.1), Some("1".to_owned()));
+        e.accept_offer();
+        e.accept_offer();
+        assert_eq!(e.screen, "ซื้อ 3 แถม 1 ");
+        // The parentheses a Thai word was typed between.
+        let mut e = blind("ใช้ยา (วันละสองครั้ง) ", InputLayout::ThaiKedmanee);
+        assert_eq!(e.offer().map(|o| o.1), Some("(วันละสองครั้ง)".to_owned()));
+        e.accept_offer();
+        assert_eq!(e.screen, "ใช้ยา (วันละสองครั้ง) ");
+    }
+
+    #[test]
+    fn no_offer_for_a_frequent_english_word_before_english() {
+        for text in ["the dog barks ", "so the dog ", "ok that works ", "it is here "] {
+            let e = blind(text, InputLayout::UsQwerty);
+            assert_eq!(e.screen, text);
+            assert_eq!(e.offer(), None, "{text}");
+        }
+        // Nor before Thai: a frequent English word stays English, unoffered.
+        for first in ["so", "it", "ok"] {
+            let e = blind(&format!("{first} ปุ่มสีแดง "), InputLayout::UsQwerty);
+            assert!(e.screen.starts_with(&format!("{first} ปุ่ม")), "{first}");
+            assert_eq!(e.offer(), None, "{first}");
+        }
+    }
+
+    #[test]
+    fn offers_never_change_the_text_and_are_dropped_when_the_caret_moves() {
+        for text in ["sd ล้มเมื่อเช้านี้ ", "โอเค ok ตามนั้นเลยครับ "] {
+            let on = blind(text, InputLayout::UsQwerty);
+            let mut off = Engine::new(
+                crate::dict::english(),
+                crate::dict::thai(),
+                InputLayout::UsQwerty,
+            );
+            off.holds_offers = false;
+            for c in text.chars() {
+                if c == ' ' {
+                    off.boundary(c);
+                } else {
+                    off.key(key_for(c).unwrap().0);
+                }
+            }
+            assert_eq!(on.screen, off.screen);
+            assert!(on.offer().is_some());
+            assert!(off.offer().is_none());
+        }
+        let mut e = blind("sd ล้มเมื่อเช้านี้ ", InputLayout::UsQwerty);
+        e.caret_moved();
+        assert_eq!(e.offer(), None);
+    }
+
+    #[test]
+    fn a_digit_key_with_nothing_before_it_is_not_offered() {
+        let e = blind("3 ขวบ ", InputLayout::ThaiKedmanee);
+        assert_eq!(e.offer(), None);
     }
 }

@@ -36,6 +36,9 @@ pub struct Offer {
     pub boundary_vk: u16,
     /// Characters on screen after the word, the key that ended it included.
     pub after: usize,
+    /// What `after` was when the offer was made: Tab takes the offer only
+    /// while nothing was typed since (`after == made_after`).
+    pub made_after: usize,
 }
 
 impl Offer {
@@ -55,7 +58,17 @@ impl Offer {
             caps: false,
             boundary_vk: 0,
             after: 1,
+            made_after: 1,
         }
+    }
+
+    /// An offer for a word before the one just ended: `after` characters
+    /// follow it (the word after it, the space between and the key that ended
+    /// that word).
+    pub fn for_earlier_word(mut self, after: usize) -> Self {
+        self.after = after;
+        self.made_after = after;
+        self
     }
 }
 

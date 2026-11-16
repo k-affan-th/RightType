@@ -843,34 +843,64 @@ fn th_common_words() -> &'static HashSet<&'static str> {
 /// are no English word whatever their letters: only the marked ones
 /// (keep-list, technical, learned, kept by the typist) are refused.
 fn english_form_allows_thai(keys: &str, reading: &str, en: &Dictionary, abbreviation: bool) -> bool {
+    english_form(keys, reading, en, abbreviation) == EnglishForm::Allows
+}
+
+/// What the English side says about keys read as a Thai word
+/// ([`english_form_allows_thai`] is `Allows`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnglishForm {
+    /// Nothing says it is English: a rule may read it as Thai.
+    Allows,
+    /// A real English form that is rare, in the keep-list or a technical term
+    /// (`sd`, `ivf`) or a common word that is not among the most frequent: no
+    /// rule may choose, an offer may.
+    Ambiguous,
+    /// One of the most frequent English words (`ok`, `it`, `so`).
+    Frequent,
+    /// The typist kept it as English, or it is too long to be a short word.
+    Refuses,
+}
+
+fn english_form(keys: &str, reading: &str, en: &Dictionary, abbreviation: bool) -> EnglishForm {
     let mut lower = [0u8; LOOKBACK_MAX_KEYS];
     let mut letters = 0;
     for b in keys.bytes().filter(u8::is_ascii_alphabetic) {
         if letters == LOOKBACK_MAX_KEYS {
-            return false;
+            return EnglishForm::Refuses;
         }
         lower[letters] = b.to_ascii_lowercase();
         letters += 1;
     }
     if letters == 0 {
-        return true;
+        return EnglishForm::Allows;
     }
     let Ok(word) = std::str::from_utf8(&lower[..letters]) else {
-        return false;
+        return EnglishForm::Refuses;
     };
     let whole = keys.to_ascii_lowercase();
+    if en.is_learned(word) || en.is_learned(keys) {
+        return EnglishForm::Refuses;
+    }
     if english::is_short_keep(word)
         || english::is_short_keep(&whole)
         || english::is_tech_term(keys)
         || english::is_tech_term(word)
-        || en.is_learned(word)
-        || en.is_learned(keys)
     {
-        return false;
+        return EnglishForm::Ambiguous;
     }
-    abbreviation
-        || !(english::is_common(word)
-            && (english::is_top_word(word) || !th_common_words().contains(reading)))
+    if abbreviation {
+        return EnglishForm::Allows;
+    }
+    if english::is_common(word) {
+        if english::is_top_word(word) {
+            return EnglishForm::Frequent;
+        }
+        if !th_common_words().contains(reading) {
+            return EnglishForm::Ambiguous;
+        }
+    }
+    EnglishForm::Allows
 }
 
 /// Look back one word. The word just ended is Thai typed on the English
@@ -904,13 +934,31 @@ pub fn lookback_reading(
     en: &Dictionary,
     th: &Dictionary,
 ) -> Option<ContextEdit> {
+    if !us_layout_on_kedmanee() || current.chars().filter(|&c| is_thai_letter(c)).count() < 3 {
+        return None;
+    }
+    let reading = lookback_candidate(previous, th)?;
+    if !english_form_allows_thai(previous, &reading, en, false) {
+        return None;
+    }
+    Some(ContextEdit {
+        before: Zeroizing::new(format!("{previous} {current}")),
+        after: Zeroizing::new(format!("{reading} {current}")),
+    })
+}
+
+/// The rules read keys as the Thai of Kedmanee typed on the US layout.
+fn us_layout_on_kedmanee() -> bool {
     use crate::layout::{english_variant, thai_variant, EnglishVariant};
-    if previous.is_empty()
-        || previous.len() > LOOKBACK_MAX_KEYS
-        || english_variant() != EnglishVariant::Us
-        || thai_variant() != ThaiVariant::Kedmanee
-        || current.chars().filter(|&c| is_thai_letter(c)).count() < 3
-    {
+    english_variant() == EnglishVariant::Us && thai_variant() == ThaiVariant::Kedmanee
+}
+
+/// The shape the look-back reads: `previous` is 1 to 4 keys (letters, the
+/// keys that are Thai letters on Kedmanee, digits among them but never
+/// alone) that spell exactly one Thai dictionary word of at least two
+/// letters. Returns that word. Nothing about the English side is asked.
+fn lookback_candidate(previous: &str, th: &Dictionary) -> Option<String> {
+    if previous.is_empty() || previous.len() > LOOKBACK_MAX_KEYS {
         return None;
     }
     let mut not_only_digits = false;
@@ -926,19 +974,8 @@ pub fn lookback_reading(
         return None;
     }
     let reading = en_to_th(previous);
-    if reading.chars().count() < 2
-        || !reading.chars().all(is_thai_letter)
-        || !th.contains(&reading)
-    {
-        return None;
-    }
-    if !english_form_allows_thai(previous, &reading, en, false) {
-        return None;
-    }
-    Some(ContextEdit {
-        before: Zeroizing::new(format!("{previous} {current}")),
-        after: Zeroizing::new(format!("{reading} {current}")),
-    })
+    (reading.chars().count() >= 2 && reading.chars().all(is_thai_letter) && th.contains(&reading))
+        .then_some(reading)
 }
 
 /// Most keys in the word read right after a number.
@@ -980,11 +1017,16 @@ pub fn is_number_text(text: &str) -> bool {
 /// after the number and nothing but it separates the two on the same line (no
 /// Enter, no Tab), and only this one word is looked at.
 pub fn after_number_reading(word: &str, en: &Dictionary, th: &Dictionary) -> Option<String> {
-    use crate::layout::{english_variant, thai_variant, EnglishVariant};
-    if !(2..=AFTER_NUMBER_MAX_KEYS).contains(&word.len())
-        || english_variant() != EnglishVariant::Us
-        || thai_variant() != ThaiVariant::Kedmanee
-    {
+    let (reading, period) = after_number_candidate(word, th)?;
+    english_form_allows_thai(word, &reading, en, period).then_some(reading)
+}
+
+/// The shape the reading after a number takes ([`after_number_reading`]): the
+/// Thai reading of `word` and whether it ended in Kedmanee's period, when it
+/// is one Thai dictionary word or one Thai abbreviation. Nothing about the
+/// English side is asked.
+fn after_number_candidate(word: &str, th: &Dictionary) -> Option<(String, bool)> {
+    if !(2..=AFTER_NUMBER_MAX_KEYS).contains(&word.len()) || !us_layout_on_kedmanee() {
         return None;
     }
     let (keys, period) = match word.strip_suffix('"') {
@@ -1012,7 +1054,142 @@ pub fn after_number_reading(word: &str, en: &Dictionary, th: &Dictionary) -> Opt
     } else {
         reading.chars().count() >= 2 && th.contains(&reading)
     };
-    (known && english_form_allows_thai(word, &reading, en, period)).then_some(reading)
+    known.then_some((reading, period))
+}
+
+/// Which rule stopped short for ambiguity (see [`alternative_reading`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferContext {
+    /// A word typed on the Thai keyboard after Thai text whose keys also spell
+    /// a frequent English word (`นา` and `ok`).
+    AfterThaiWord,
+    /// The word after a number written as digits ([`after_number_reading`]).
+    AfterNumber,
+    /// A key of the Thai number row typed alone between words (`-` is the
+    /// key 3), or the keys of a pair of parentheses around Thai.
+    LoneDigit,
+    /// The word before a word read as Thai ([`lookback_reading`]).
+    FirstWord,
+}
+
+/// The other reading of a word no rule may decide: the typed text stays and
+/// the other reading is offered (held offers, `crate::offers`).
+///
+/// `context` names the rule that stopped short; the same English-side tests
+/// that made it stop decide here, inverted: an offer is made only when the
+/// Thai and the English reading are both real, never when the typist kept the
+/// word as English, and never when no word reads the other way.
+///
+/// * `FirstWord`: `previous` is the word as typed (1 to 4 keys, one plain space
+///   before `current`), `current` the Thai word after it, as it shows now (at
+///   least three Thai letters). Offered when the keys spell one Thai word and
+///   the English form is a keep-list word, a technical term or an ordinary
+///   English word (not one of the most frequent: those stay English).
+/// * `AfterNumber`: `previous` is the number written as digits, `current` the
+///   word typed after it on the English layout. Offered when the keys spell
+///   one Thai word or abbreviation, whichever the English form is, unless the
+///   typist kept it.
+/// * `LoneDigit`: `previous` is the word before (it must exist), `current` a
+///   token of 1 to 3 keys of the number row typed on the Thai layout (the
+///   digits), or `๖` Thai text `๗` (the parentheses).
+/// * `AfterThaiWord`: `previous` is the word before, with Thai in it,
+///   `current` a Thai word of 2 to 4 letters that is not an everyday word
+///   (`assets/th_common.txt`) and whose keys are a frequent English word.
+///
+/// `before` is the word the offer is about as it shows on screen (the first
+/// word for `FirstWord`, `current` otherwise) and `after` what taking the offer
+/// writes in its place; the neighbours are not part of the edit.
+pub fn alternative_reading(
+    previous: Option<&str>,
+    current: &str,
+    context: OfferContext,
+    en: &Dictionary,
+    th: &Dictionary,
+) -> Option<ContextEdit> {
+    let (before, after) = match context {
+        OfferContext::FirstWord => {
+            let previous = previous?;
+            if !us_layout_on_kedmanee()
+                || current.chars().filter(|&c| is_thai_letter(c)).count() < 3
+            {
+                return None;
+            }
+            let reading = lookback_candidate(previous, th)?;
+            (english_form(previous, &reading, en, false) == EnglishForm::Ambiguous)
+                .then(|| (previous.to_string(), reading))?
+        }
+        OfferContext::AfterNumber => {
+            if !previous.is_some_and(is_number_text) {
+                return None;
+            }
+            let (reading, period) = after_number_candidate(current, th)?;
+            matches!(
+                english_form(current, &reading, en, period),
+                EnglishForm::Ambiguous | EnglishForm::Frequent
+            )
+            .then(|| (current.to_string(), reading))?
+        }
+        OfferContext::LoneDigit => {
+            if !previous.is_some_and(|p| !p.is_empty()) || !thai_kedmanee_layout() {
+                return None;
+            }
+            (current.to_string(), lone_digit_reading(current, th)?)
+        }
+        OfferContext::AfterThaiWord => {
+            if !previous.is_some_and(|p| p.chars().any(is_thai_letter)) {
+                return None;
+            }
+            (current.to_string(), english_reading_of_thai(current, en, th)?)
+        }
+    };
+    Some(ContextEdit {
+        before: Zeroizing::new(before),
+        after: Zeroizing::new(after),
+    })
+}
+
+fn thai_kedmanee_layout() -> bool {
+    crate::layout::thai_variant() == ThaiVariant::Kedmanee
+}
+
+/// The digits (or parentheses) the keys of `token` give when typed on the
+/// Thai layout: one to three keys of the number row, or `๖` Thai text `๗`
+/// (the keys of `(` and `)`).
+fn lone_digit_reading(token: &str, th: &Dictionary) -> Option<String> {
+    let keys = th_to_en(token);
+    let count = token.chars().count();
+    if (1..=3).contains(&count)
+        && !keys.is_empty()
+        && keys.chars().all(|c| c.is_ascii_digit())
+        && !token.chars().any(|c| c.is_ascii_digit())
+    {
+        return Some(keys);
+    }
+    let inner = token.strip_prefix('\u{0E56}')?.strip_suffix('\u{0E57}')?;
+    let thai = inner.chars().any(is_thai_letter)
+        && inner.chars().all(|c| is_thai_letter(c) || c == '\u{0E46}');
+    (thai && (th.contains(inner) || segment::is_fully_known(inner, th))).then(|| format!("({inner})"))
+}
+
+/// The English word the keys of a short Thai word spell, when it is a
+/// frequent English word and the Thai word is no everyday one.
+fn english_reading_of_thai(word: &str, en: &Dictionary, th: &Dictionary) -> Option<String> {
+    let count = word.chars().count();
+    if !(2..=LOOKBACK_MAX_KEYS).contains(&count)
+        || !thai_kedmanee_layout()
+        || !word.chars().all(is_thai_letter)
+        || !th.contains(word)
+        || th_common_words().contains(word)
+    {
+        return None;
+    }
+    let keys = th_to_en(word);
+    (keys.len() == count
+        && keys.bytes().all(|b| b.is_ascii_lowercase())
+        && en.contains(&keys)
+        && english::is_common(&keys)
+        && !en.is_learned(&keys))
+    .then_some(keys)
 }
 
 /// What a name typed on the Thai keyboard becomes ([`name_reading`]).
@@ -3291,5 +3468,90 @@ mod tests {
         for keys in ["__init__", "HTMLElement", "v1.2.3", "getId", "isOk"] {
             assert_eq!(name(keys), NameVerdict::No, "{keys}");
         }
+    }
+
+    fn alt(
+        previous: Option<&str>,
+        current: &str,
+        context: OfferContext,
+    ) -> Option<(String, String)> {
+        alternative_reading(previous, current, context, crate::dict::english(), crate::dict::thai())
+            .map(|e| (e.before.to_string(), e.after.to_string()))
+    }
+
+    #[test]
+    fn the_first_word_is_offered_when_it_is_a_real_word_that_no_rule_may_choose() {
+        let first = |previous: &str| alt(Some(previous), "ล้มเมื่อเช้านี้", OfferContext::FirstWord);
+        // Keep-list words that are Thai words on the Thai keys.
+        assert_eq!(first("sd"), Some(("sd".into(), "หก".into())));
+        assert_eq!(first("ivf"), Some(("ivf".into(), "รอด".into())));
+        assert_eq!(first("dk"), Some(("dk".into(), "กา".into())));
+        // One of the most frequent English words stays English, unoffered.
+        assert_eq!(first("so"), None);
+        assert_eq!(first("it"), None);
+        // No Thai word: nothing to offer.
+        assert_eq!(first("the"), None);
+        assert_eq!(first("xyzw"), None);
+        // The Thai word after it is too short to say anything.
+        assert_eq!(alt(Some("sd"), "ก", OfferContext::FirstWord), None);
+        assert_eq!(alt(None, "ล้มเมื่อเช้านี้", OfferContext::FirstWord), None);
+    }
+
+    #[test]
+    fn a_word_the_look_back_reads_is_not_offered() {
+        // `df` is กด: the look-back decides, there is nothing left to offer.
+        assert!(lookback_reading("df", "ปุ่มสีแดง", crate::dict::english(), crate::dict::thai()).is_some());
+        assert_eq!(alt(Some("df"), "ปุ่มสีแดง", OfferContext::FirstWord), None);
+    }
+
+    #[test]
+    fn a_short_thai_word_whose_keys_are_a_frequent_english_word_is_offered_back() {
+        let back = |previous: &str, word: &str| alt(Some(previous), word, OfferContext::AfterThaiWord);
+        assert_eq!(back("โอเค", "นา"), Some(("นา".into(), "ok".into())));
+        assert_eq!(back("ทีม", "ระ"), Some(("ระ".into(), "it".into())));
+        // An everyday Thai word (ทำ is `me`) is Thai.
+        assert_eq!(back("ผม", "ทำ"), None);
+        // Not a Thai word, not after Thai.
+        assert_eq!(back("ผม", "กกก"), None);
+        assert_eq!(back("hello", "นา"), None);
+        assert_eq!(alt(None, "นา", OfferContext::AfterThaiWord), None);
+    }
+
+    #[test]
+    fn a_lone_number_row_key_between_words_is_offered_as_the_digit() {
+        let lone = |token: &str| alt(Some("ชั้น"), token, OfferContext::LoneDigit);
+        assert_eq!(lone("-"), Some(("-".into(), "3".into())));
+        assert_eq!(lone("ถ"), Some(("ถ".into(), "5".into())));
+        assert_eq!(lone("ๅ"), Some(("ๅ".into(), "1".into())));
+        assert_eq!(lone("ค"), Some(("ค".into(), "8".into())));
+        assert_eq!(lone("/"), Some(("/".into(), "2".into())));
+        // A letter that is no digit key; a real digit already typed.
+        assert_eq!(lone("ก"), None);
+        assert_eq!(lone("3"), None);
+        // Nothing before it.
+        assert_eq!(alt(None, "-", OfferContext::LoneDigit), None);
+    }
+
+    #[test]
+    fn parentheses_typed_around_thai_on_the_thai_layout_are_offered() {
+        assert_eq!(
+            alt(Some("ใช้ยา"), "๖วันละสองครั้ง๗", OfferContext::LoneDigit),
+            Some(("๖วันละสองครั้ง๗".into(), "(วันละสองครั้ง)".into()))
+        );
+        assert_eq!(alt(Some("ใช้ยา"), "๖๗", OfferContext::LoneDigit), None);
+    }
+
+    #[test]
+    fn a_word_after_a_number_that_the_rule_would_not_read_is_offered() {
+        let after = |number: &str, word: &str| alt(Some(number), word, OfferContext::AfterNumber);
+        // `ok` is นา: a frequent English word, so the rule stops; offered.
+        assert_eq!(after("95", "ok"), Some(("ok".into(), "นา".into())));
+        assert_eq!(after("4521", "id"), Some(("id".into(), "รก".into())));
+        // The rule reads it: nothing is left to offer.
+        assert!(after_number_reading("xu", crate::dict::english(), crate::dict::thai()).is_some());
+        assert_eq!(after("30", "xu"), None);
+        // Not a number before it; no Thai word.
+        assert_eq!(after("hello", "ok"), None);
+        assert_eq!(after("95", "min"), None);
     }
 }

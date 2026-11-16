@@ -171,6 +171,17 @@ impl Recent {
             .map(|e| e.word.as_str())
     }
 
+    /// The word right before the current token as it is on screen, whatever
+    /// it is (typed or converted, Thai or English): one plain space behind it
+    /// on the same line. For the alternative-reading offers, which read the
+    /// text before a word and change none of it.
+    pub fn previous_shown(&self) -> Option<&str> {
+        self.words
+            .back()
+            .filter(|e| e.boundary == ' ' && e.extra_spaces == 0)
+            .map(|e| e.word.as_str())
+    }
+
     /// The number right before the current token, for the reading after a
     /// number (`policy::after_number_reading`): only when RightType converted
     /// it from the Thai-layout digit keys (so the layout is English now though

@@ -3828,7 +3828,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             // the typist went on. The Accept hotkey takes it later.
             s.borrow().offers.newest().is_some_and(|x| {
                 x.at.elapsed() < SUGGEST_TAB_WINDOW
-                    && x.after == 1
+                    && x.after == x.made_after
                     && x.boundary_vk != VK_TAB.0
                     && x.hwnd == GetForegroundWindow().0 as isize
                     && x.generation == crate::focus::generation()
@@ -5274,6 +5274,25 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             word.zeroize();
             return false;
         }
+        // Left as typed, and it may read another way that no rule may
+        // choose: the other reading is held, the text is not changed.
+        if !had_detection
+            && !converted
+            && !seed_run
+            && vk == VK_SPACE.0
+            && mark == TokenMark::Plain
+            && matches!(mode_now, Mode::Auto | Mode::Suggest)
+            && !caps_on()
+            && !crate::focus::completes_inline()
+            && !current_app().is_some_and(|e| righttype::code::is_code_editor(&e))
+            && ENGINE.with(|engine| {
+                engine.borrow().domain.current_domain() & righttype::domain::DOMAIN_TERMINAL == 0
+            })
+        {
+            if let Some(layout) = active_layout {
+                hold_other_reading(&word, layout, vk);
+            }
+        }
         if converted && caps_on() {
             inject::toggle_capslock();
         }
@@ -5439,6 +5458,71 @@ unsafe fn apply_contextual_boundary(word: &str, vk: u16) -> bool {
     }
 }
 
+/// What the look-back found for the word before the one just read as Thai.
+enum Looked {
+    /// Read it as Thai: both words replaced in one edit.
+    Edit(String, policy::ContextEdit),
+    /// No rule may read it: the word before and the Thai it could be, to offer.
+    Offer(String, String),
+}
+
+/// Hold the other reading of a word (`policy::alternative_reading`): the text
+/// stays as typed, the pill shows `original → reading`, and Tab (right after)
+/// or the Accept hotkey takes it, also after more was typed. `after`:
+/// characters on screen after the word once the key that ended the current
+/// word is typed. Auto and Suggest; never in a password field.
+unsafe fn hold_alternative(original: String, reading: String, vk: u16, after: usize) {
+    if safety::is_password_field() || crate::focus::is_password_field() {
+        return;
+    }
+    feedback_offer(&original, &reading);
+    let mut hint = format!("{original} → {reading}  ·  Tab");
+    let mut offer = righttype::offers::Offer::new(
+        original,
+        reading,
+        GetForegroundWindow().0 as isize,
+        crate::focus::generation(),
+    )
+    .for_earlier_word(after);
+    offer.boundary_vk = vk;
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.offers.expire(Instant::now());
+        st.offers.push(offer);
+    });
+    crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
+    hint.zeroize();
+}
+
+/// A word left as typed that may read another way no rule may choose
+/// (`policy::alternative_reading`), at a Space: a lone number-row key or a
+/// short Thai word whose keys are English, typed on the Thai layout between
+/// words, or the word after a number written as digits, typed on the English
+/// layout. The offer is for the word just ended, so only its boundary key
+/// follows it.
+unsafe fn hold_other_reading(word: &str, layout: policy::InputLayout, vk: u16) {
+    use policy::OfferContext::{AfterNumber, AfterThaiWord, LoneDigit};
+    let found = STATE.with(|s| {
+        let st = s.borrow();
+        if st.seed.guarding() {
+            return None;
+        }
+        let (previous, contexts): (Option<&str>, &[policy::OfferContext]) = match layout {
+            policy::InputLayout::ThaiKedmanee => {
+                (st.recent.previous_shown(), &[LoneDigit, AfterThaiWord])
+            }
+            policy::InputLayout::UsQwerty => (st.recent.number_before(), &[AfterNumber]),
+        };
+        let previous = previous?;
+        contexts.iter().find_map(|&context| {
+            policy::alternative_reading(Some(previous), word, context, dict::english(), dict::thai())
+        })
+    });
+    if let Some(edit) = found {
+        hold_alternative(edit.before.to_string(), edit.after.to_string(), vk, 1);
+    }
+}
+
 thread_local! {
     /// The earlier word of the last look-back, kept so that undoing it can
     /// teach the dictionary (`UndoKind::LookBack`).
@@ -5469,11 +5553,32 @@ unsafe fn apply_lookback_boundary(word: &str, shown: &str, corrected: &str, vk: 
             return None;
         }
         let previous = st.recent.lookback_word()?;
-        policy::lookback_reading(previous, corrected, dict::english(), dict::thai())
-            .map(|edit| (previous.to_string(), edit))
+        let read = policy::lookback_reading(previous, corrected, dict::english(), dict::thai());
+        if let Some(edit) = read {
+            return Some(Looked::Edit(previous.to_string(), edit));
+        }
+        // No rule may read it: when both readings are real words, the other
+        // one is offered.
+        policy::alternative_reading(
+            Some(previous),
+            corrected,
+            policy::OfferContext::FirstWord,
+            dict::english(),
+            dict::thai(),
+        )
+        .map(|e| Looked::Offer(e.before.to_string(), e.after.to_string()))
     });
-    let Some((previous, edit)) = found else {
-        return false;
+    let (previous, edit) = match found {
+        Some(Looked::Edit(previous, edit)) => (previous, edit),
+        Some(Looked::Offer(original, reading)) => {
+            // The word before stays as typed. It has the current word (as it
+            // will show once read as Thai), a space and the key that ended
+            // that word after it.
+            let after = corrected.chars().count() + 2;
+            hold_alternative(original, reading, vk, after);
+            return false;
+        }
+        None => return false,
     };
     let on_screen = zeroize::Zeroizing::new(format!("{previous} {shown}"));
     let count = on_screen.chars().count();
