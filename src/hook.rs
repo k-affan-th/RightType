@@ -48,8 +48,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_PACKET;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, ToUnicodeEx, HKL,
     VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_INSERT, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
+    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -2271,6 +2272,7 @@ unsafe fn undo_last_correction() {
         inject::apply_live(expected, &rec.restore_text, GetForegroundWindow().0 as isize,
             crate::focus::generation()) == inject::LiveEdit::Applied
     } else {
+        inject::clear_expected_before_caret();
         inject::apply(rec.injected_len, &rec.restore_text, None)
     };
     e2e_trace(format!("undo apply len={} -> {ok}", rec.injected_len));
@@ -2494,18 +2496,28 @@ unsafe fn caps_on() -> bool {
 }
 
 /// The modifier virtual-keys currently held down, for the injector to release
-/// before a correction (the Bug 2 fix).
+/// before a correction (the Bug 2 fix). Includes left/right and Win keys so a
+/// held right-side modifier (e.g. Right Ctrl) cannot survive a generic key-up
+/// and turn Shift+Left into Ctrl+Shift+Left.
 pub fn held_modifiers() -> Vec<u16> {
     let mut v = Vec::new();
     unsafe {
-        if is_down(VK_SHIFT) {
-            v.push(VK_SHIFT.0);
-        }
-        if is_down(VK_CONTROL) {
-            v.push(VK_CONTROL.0);
-        }
-        if is_down(VK_MENU) {
-            v.push(VK_MENU.0);
+        for vk in [
+            VK_LSHIFT,
+            VK_RSHIFT,
+            VK_SHIFT,
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_CONTROL,
+            VK_LMENU,
+            VK_RMENU,
+            VK_MENU,
+            VK_LWIN,
+            VK_RWIN,
+        ] {
+            if is_down(vk) {
+                v.push(vk.0);
+            }
         }
     }
     v
@@ -3514,6 +3526,12 @@ pub(crate) fn current_app() -> Option<String> {
             None
         }
     }
+}
+
+/// The active domain bitmask on the hook thread (`0` if called from another
+/// thread where the engine is not driven, or if currently borrowed).
+pub(crate) fn current_domain() -> u32 {
+    ENGINE.with(|e| e.try_borrow().map_or(0, |e| e.domain.current_domain()))
 }
 
 /// A fixed message for both the debug trace and the problem report
@@ -6188,6 +6206,7 @@ fn offer_taken(offer: &righttype::offers::Offer) {
 
 unsafe fn accept_just_made(suggestion: righttype::offers::Offer) {
     let backspaces = suggestion.original.chars().count() + 1;
+    inject::clear_expected_before_caret();
     if !inject::apply(
         backspaces,
         &suggestion.corrected,
@@ -6895,8 +6914,13 @@ unsafe fn close_live_run_with_mark(word: &str) {
         return;
     };
     let delta = render::delta(&old, &new);
-    inject::expect_before_caret(&old);
-    if delta.is_empty() || inject::apply(delta.backspaces, &delta.insert, None) {
+    let applied = if delta.is_empty() {
+        true
+    } else {
+        inject::expect_before_caret(&old);
+        inject::apply(delta.backspaces, &delta.insert, None)
+    };
+    if applied {
         STATE.with(|s| {
             if let Some(owned) = s.borrow_mut().owned.as_mut() {
                 owned.rendered = new;
@@ -6912,9 +6936,11 @@ unsafe fn withdraw_owned_run_to(run: &str) -> bool {
     };
     let shown = policy::shown_with_caps(run, caps_on());
     let delta = render::delta(&owned.rendered, &shown);
-    inject::expect_before_caret(&owned.rendered);
-    if !delta.is_empty() && !inject::apply(delta.backspaces, &delta.insert, None) {
-        crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ErrCorrectionInject));
+    if !delta.is_empty() {
+        inject::expect_before_caret(&owned.rendered);
+        if !inject::apply(delta.backspaces, &delta.insert, None) {
+            crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ErrCorrectionInject));
+        }
     }
     true
 }
@@ -7065,16 +7091,20 @@ where
     };
 
     let delta = render::delta(&on_screen, &target);
-    // Before we own the run the app shows the keys as CapsLock shows them.
-    inject::expect_before_caret(&if holding {
-        on_screen.clone()
-    } else {
-        policy::shown_with_caps(&on_screen, caps_on())
-    });
-    if !delta.is_empty() && !apply(delta.backspaces, &delta.insert, None) {
-        crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ErrCorrectionInject));
-        STATE.with(|s| s.borrow_mut().owned = None);
-        return false;
+    if !delta.is_empty() {
+        // Before we own the run the app shows the keys as CapsLock shows them.
+        inject::expect_before_caret(&if holding {
+            on_screen.clone()
+        } else {
+            policy::shown_with_caps(&on_screen, caps_on())
+        });
+        let ok = apply(delta.backspaces, &delta.insert, None);
+        inject::clear_expected_before_caret();
+        if !ok {
+            crate::overlay::show(righttype::i18n::tr(righttype::i18n::T::ErrCorrectionInject));
+            STATE.with(|s| s.borrow_mut().owned = None);
+            return false;
+        }
     }
 
     match reading {
@@ -7224,6 +7254,8 @@ unsafe fn maybe_correct(
         } else {
             if trailing_vk.is_some() {
                 inject::expect_before_caret(&shown);
+            } else {
+                inject::clear_expected_before_caret();
             }
             inject::apply(backspaces, text, trailing_vk)
         }

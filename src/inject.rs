@@ -23,7 +23,7 @@
 //! `LLKHF_INJECTED` flag keep the hook from reprocessing our own events.
 
 use std::mem::size_of;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
@@ -37,6 +37,18 @@ use zeroize::Zeroize;
 /// How often, and how long apart, a text box behind the keys is asked again.
 const CATCH_UP_TRIES: usize = 2;
 const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Kill switch for the Chromium Shift+Left select-and-type route
+/// (`config.toml`: `chromium_select_edit`, on by default).
+static CHROMIUM_SELECT_EDIT: AtomicBool = AtomicBool::new(true);
+
+pub fn chromium_select_edit() -> bool {
+    CHROMIUM_SELECT_EDIT.load(Ordering::Relaxed)
+}
+
+pub fn set_chromium_select_edit(on: bool) {
+    CHROMIUM_SELECT_EDIT.store(on, Ordering::Relaxed);
+}
 
 /// Replace the just-typed word with `text`.
 ///
@@ -72,6 +84,7 @@ pub enum LiveEdit {
 /// Apply a live replacement only while the original focus and expected
 /// prefix still identify the text. The newest physical key has not landed.
 pub unsafe fn apply_live(prefix: &str, text: &str, window: isize, generation: u64) -> LiveEdit {
+    clear_expected_before_caret();
     let focus = LiveFocus { window, generation };
     apply_in_context(
         prefix.chars().count(),
@@ -86,6 +99,7 @@ pub unsafe fn apply_live(prefix: &str, text: &str, window: isize, generation: u6
 /// Right Alt has already been released by the caller. Other modifiers belong
 /// to the typist and must keep their state if another key arrives.
 pub unsafe fn apply_after_right_alt(backspaces: usize, text: &str) -> bool {
+    clear_expected_before_caret();
     apply_in_context(backspaces, text, None, None, None, false) == LiveEdit::Applied
 }
 
@@ -235,13 +249,7 @@ unsafe fn apply_in_context(
     } else {
         backspaces
     };
-    let mut inputs: Vec<INPUT> = Vec::with_capacity(backspaces * 2 + text.len() * 2 + 4);
-
-    // 1. Release any modifier still physically held, so it can't taint the batch.
-    if release_modifiers {
-        release_held(&mut inputs);
-    }
-    // 2. Delete the mistyped word (and the boundary key that triggered us).
+    // 1. Decide how deletions and text will be sent.
     //    A browser address bar may have selected a completion after the
     //    caret: Delete clears it (and does nothing otherwise, since the word
     //    being replaced always ends at the caret), so each Backspace then
@@ -249,73 +257,64 @@ unsafe fn apply_in_context(
     // Excel's AutoComplete selects the rest of a cell the same way; there
     // Delete is sent only when something is selected, since a cell may
     // hold text after the caret.
+    let exe = crate::hook::current_app();
+    let is_slow = exe.as_deref().is_some_and(crate::verify::is_slow);
     let excel_completion = live.is_none()
         && backspaces > 0
-        && crate::hook::current_app().is_some_and(|e| righttype::compat::completes_inline(&e))
+        && exe
+            .as_deref()
+            .is_some_and(righttype::compat::completes_inline)
         && crate::focus::has_selection_within(std::time::Duration::from_millis(40));
     // The live path already confirmed a collapsed caret. Delete there would
     // eat the next character if the caret is inside an existing line.
-    if live.is_none() && backspaces > 0 && (crate::focus::completes_inline() || excel_completion) {
-        inputs.push(key(VK_DELETE.0, false));
-        inputs.push(key(VK_DELETE.0, true));
-    }
+    let clear_inline_completion =
+        live.is_none() && backspaces > 0 && (crate::focus::completes_inline() || excel_completion);
     // A Chromium window (Chrome, Edge, the Claude app) shows every key as its
     // own frame: deleting then retyping paints a blank or half-written word
-    // between them. The word is selected (it stays on screen, highlighted)
-    // and the new text typed over it, and the events are as few as can be
-    // (a held key sends one key-up, not one per repeat); nothing waits.
-    // Unless the app was found to garble keys sent this way (`verify`).
-    let exe = crate::hook::current_app();
-    let chromium = exe.as_deref().is_some_and(righttype::compat::selects_then_types)
-        && !exe.as_deref().is_some_and(crate::verify::is_slow)
-        && !e2e_env("RIGHTTYPE_E2E_NO_SELECT");
-    let select = chromium
-        && backspaces > 0
-        && !text.is_empty()
-        && !(live.is_none() && (crate::focus::completes_inline() || excel_completion))
-        && context.is_some_and(|c| selects_one_per_key(c, backspaces));
-    if select {
-        inputs.push(key(VK_SHIFT.0, false));
-        for _ in 0..backspaces {
-            inputs.push(key_extended(VK_LEFT.0, false));
-        }
-        inputs.push(key_extended(VK_LEFT.0, true));
-        inputs.push(key(VK_SHIFT.0, true));
+    // between them. On the verified live path only (`apply_live`), select the
+    // word with Shift+Left and type over it in one batch — excluding Google
+    // Docs/Sheets/Slides, web terminals, password fields, inline-completing
+    // fields, slow apps, and when turned off by config or e2e override.
+    let select = if let Some(focus) = live {
+        let title = window_title(focus.window);
+        let is_password = crate::safety::is_password_field() || crate::focus::is_password_field();
+        should_select(&SelectPolicy {
+            live: true,
+            exe: exe.as_deref(),
+            window_title: &title,
+            domain: crate::hook::current_domain(),
+            is_slow,
+            is_password,
+            completes_inline: crate::focus::completes_inline(),
+            config_enabled: chromium_select_edit(),
+            env_disabled: e2e_env("RIGHTTYPE_E2E_NO_SELECT"),
+            backspaces,
+            text,
+            context,
+        })
     } else {
-        for _ in 0..backspaces {
-            inputs.push(key(VK_BACK.0, false));
-            inputs.push(key(VK_BACK.0, true));
-        }
-    }
+        false
+    };
+    let held = if release_modifiers {
+        held_modifiers()
+    } else {
+        Vec::new()
+    };
     // Windows 11 Notepad reads Unicode characters that arrive while it is
     // still handling the Backspaces as the last one sent (`สวัสดี` became
     // `ีีีีีี`, and `l;ylfu` put back over Thai `l;ylfuuuuuu`), so text waits
-    // until the deletions have landed.
-    let gap = if exe.as_deref().is_some_and(crate::verify::is_slow) {
-        crate::verify::SLOW_GAP
-    } else if chromium || e2e_env("RIGHTTYPE_E2E_NO_GAP") {
-        std::time::Duration::ZERO
-    } else {
-        DELETE_GAP
-    };
-    let split = (!select && needs_gap(backspaces, text) && !gap.is_zero()).then_some(inputs.len());
-    // 3. Inject the correction as raw Unicode code units (handles non-BMP too).
-    let units: Vec<u16> = text.encode_utf16().collect();
-    for (i, &unit) in units.iter().enumerate() {
-        inputs.push(unicode(unit, false));
-        // Chromium takes a key that goes down again with no key-up between
-        // for an auto-repeat and drops it (`rr` came out `r`): a key-up only
-        // where the same character comes next, and at the end.
-        let up = !chromium || units.get(i + 1).map_or(true, |&next| next == unit);
-        if up {
-            inputs.push(unicode(unit, true));
-        }
-    }
-    // 4. Re-emit the boundary key the user pressed.
-    if let Some(vk) = trailing_vk {
-        inputs.push(key(vk, false));
-        inputs.push(key(vk, true));
-    }
+    // until the deletions have landed. Zero gap applies only to the select
+    // route; the Backspace fallback keeps the pre-fdcd7db gap.
+    let gap = delete_gap(select, is_slow, e2e_env("RIGHTTYPE_E2E_NO_GAP"));
+    let BuiltBatch { inputs, split, gap } = build_batch(
+        &held,
+        clear_inline_completion,
+        select,
+        backspaces,
+        text,
+        trailing_vk,
+        gap,
+    );
 
     if inputs.is_empty() {
         return LiveEdit::Applied;
@@ -329,15 +328,15 @@ unsafe fn apply_in_context(
         return LiveEdit::Uncertain;
     }
     INJECTING.store(true, Ordering::SeqCst);
-    let (first, rest) = inputs.split_at(split.unwrap_or(inputs.len()));
-    let mut sent = SendInput(first, size_of::<INPUT>() as i32) as usize;
-    if sent == first.len() && !rest.is_empty() {
-        // The pause, within what is left of the key's time in the hook.
-        std::thread::sleep(crate::hook::budget_left(gap));
-        if still_focused() {
-            sent += SendInput(rest, size_of::<INPUT>() as i32) as usize;
-        }
-    }
+    let (sent, outcome) = dispatch_batch(
+        &inputs,
+        split,
+        gap,
+        select,
+        still_focused,
+        |slice| unsafe { SendInput(slice, size_of::<INPUT>() as i32) as usize },
+        |d| std::thread::sleep(crate::hook::budget_left(d)),
+    );
     INJECTING.store(false, Ordering::SeqCst);
     righttype::diag::note(
         "typed as keys",
@@ -363,18 +362,11 @@ unsafe fn apply_in_context(
             Some(_) => {}
         }
     }
-    let applied = sent == inputs.len() && still_focused();
-    if applied && live.is_some() {
+    if outcome == LiveEdit::Applied && live.is_some() {
         // The tracked keys include any Thai marks the app dropped.
         crate::hook::ghost_applied(tracked_backspaces, text, trailing_vk);
     }
-    if applied {
-        LiveEdit::Applied
-    } else if sent == 0 && still_focused() {
-        LiveEdit::Untouched
-    } else {
-        LiveEdit::Uncertain
-    }
+    outcome
 }
 
 fn live_screen_count(
@@ -471,6 +463,13 @@ pub fn expect_before_caret(text: &str) {
     CONTEXT.with(|c| *c.borrow_mut() = Some(zeroize::Zeroizing::new(text.to_string())));
 }
 
+/// Clear any previously staged [`expect_before_caret`] context on this thread.
+pub fn clear_expected_before_caret() {
+    CONTEXT.with(|c| {
+        c.borrow_mut().take();
+    });
+}
+
 /// Press NumLock once (ours: the hook lets it through untouched).
 ///
 /// # Safety
@@ -496,6 +495,7 @@ pub unsafe fn press_chord(keys: &[u16]) -> bool {
 /// # Safety
 /// Calls SendInput.
 pub unsafe fn inject_reversal(backspaces: usize, text: &str) -> bool {
+    clear_expected_before_caret();
     apply(backspaces, text, None)
 }
 
@@ -669,13 +669,27 @@ pub unsafe fn release_right_alt_masked() -> bool {
 /// the CapsLock is swallowed. So an unassigned key is tapped first, making the
 /// release an ordinary chord release instead of a tap.
 pub fn release_held(inputs: &mut Vec<INPUT>) {
-    let held = held_modifiers();
-    if held.contains(&0x12) {
+    release_modifiers(inputs, &held_modifiers());
+}
+
+/// Append key-ups for every modifier VK in `held` (including right-side and
+/// Win modifiers). Taps [`VK_MENU_MASK`] first when any Alt or Win key is
+/// being released so the release does not activate the menu bar or Start Menu.
+fn release_modifiers(inputs: &mut Vec<INPUT>, held: &[u16]) {
+    if held
+        .iter()
+        .any(|&vk| matches!(vk, 0x12 | 0xA4 | 0xA5 | 0x5B | 0x5C))
+    {
         inputs.push(key(VK_MENU_MASK, false));
         inputs.push(key(VK_MENU_MASK, true));
     }
-    for vk in held {
-        inputs.push(key(vk, true));
+    for &vk in held {
+        let extended = matches!(vk, 0xA3 | 0xA5 | 0x5B | 0x5C);
+        inputs.push(if extended {
+            key_extended(vk, true)
+        } else {
+            key(vk, true)
+        });
     }
 }
 
@@ -690,6 +704,198 @@ pub unsafe fn hold_again(vk: u16) {
     if GetAsyncKeyState(vk as i32) as u16 & 0x8000 == 0 {
         send(&[key(vk, false)]);
     }
+}
+
+/// Current title of `hwnd` (or the foreground window if `hwnd == 0`).
+unsafe fn window_title(hwnd: isize) -> String {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    let hwnd = if hwnd != 0 {
+        HWND(hwnd as *mut _)
+    } else {
+        GetForegroundWindow()
+    };
+    if hwnd.0.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 512];
+    let len = GetWindowTextW(hwnd, &mut buf);
+    if len > 0 {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        String::new()
+    }
+}
+
+/// L1/L2 domain bitmask for `(exe, title)` (re-evaluated live so browser tab
+/// switches to a web terminal are caught even when the HWND does not change).
+fn focus_domain(exe: Option<&str>, title: &str) -> u32 {
+    let dm = righttype::domain::DomainManager::new();
+    dm.update_focus_l1_l2(exe.unwrap_or(""), title);
+    dm.current_domain()
+}
+
+struct SelectPolicy<'a> {
+    live: bool,
+    exe: Option<&'a str>,
+    window_title: &'a str,
+    domain: u32,
+    is_slow: bool,
+    is_password: bool,
+    completes_inline: bool,
+    config_enabled: bool,
+    env_disabled: bool,
+    backspaces: usize,
+    text: &'a str,
+    context: Option<&'a str>,
+}
+
+/// Decide whether to use the Shift+Left select-and-type route. Only applies on
+/// the verified live path in Chromium/Claude, never in Google Docs/Sheets/Slides,
+/// web terminals (`DOMAIN_TERMINAL`), password fields, inline-completing fields,
+/// slow apps, or when disabled by config or the e2e override.
+fn should_select(p: &SelectPolicy<'_>) -> bool {
+    p.live
+        && p.config_enabled
+        && !p.env_disabled
+        && p.exe.is_some_and(righttype::compat::selects_then_types)
+        && !p.is_slow
+        && !p.is_password
+        && !p.completes_inline
+        && !p.exe.is_some_and(righttype::compat::completes_inline)
+        && !righttype::compat::is_google_docs(p.window_title)
+        && ((p.domain | focus_domain(p.exe, p.window_title))
+            & righttype::domain::DOMAIN_TERMINAL)
+            == 0
+        && p.backspaces > 0
+        && !p.text.is_empty()
+        && p.context
+            .is_some_and(|c| selects_one_per_key(c, p.backspaces))
+}
+
+/// Pause between deletions and text: zero on the select route (or when e2e
+/// disables gaps); otherwise `SLOW_GAP` for slow apps and `DELETE_GAP` by default.
+fn delete_gap(select: bool, is_slow: bool, no_gap_env: bool) -> std::time::Duration {
+    if select {
+        std::time::Duration::ZERO
+    } else if is_slow {
+        crate::verify::SLOW_GAP
+    } else if no_gap_env {
+        std::time::Duration::ZERO
+    } else {
+        DELETE_GAP
+    }
+}
+
+struct BuiltBatch {
+    inputs: Vec<INPUT>,
+    split: Option<usize>,
+    gap: std::time::Duration,
+}
+
+fn build_batch(
+    held: &[u16],
+    clear_inline_completion: bool,
+    select: bool,
+    backspaces: usize,
+    text: &str,
+    trailing_vk: Option<u16>,
+    gap: std::time::Duration,
+) -> BuiltBatch {
+    let mut inputs: Vec<INPUT> =
+        Vec::with_capacity(held.len() + backspaces * 2 + text.len() * 2 + 8);
+
+    // 1. Release any modifier still physically held, so it can't taint the batch.
+    release_modifiers(&mut inputs, held);
+
+    // 2. Delete the mistyped word (and the boundary key that triggered us),
+    //    or select it with Shift+Left on the verified Chromium live path.
+    if clear_inline_completion {
+        inputs.push(key(VK_DELETE.0, false));
+        inputs.push(key(VK_DELETE.0, true));
+    }
+    if select {
+        inputs.push(key(VK_SHIFT.0, false));
+        for _ in 0..backspaces {
+            inputs.push(key_extended(VK_LEFT.0, false));
+            inputs.push(key_extended(VK_LEFT.0, true));
+        }
+        inputs.push(key(VK_SHIFT.0, true));
+    } else {
+        for _ in 0..backspaces {
+            inputs.push(key(VK_BACK.0, false));
+            inputs.push(key(VK_BACK.0, true));
+        }
+    }
+
+    let split = (!select && needs_gap(backspaces, text) && !gap.is_zero()).then_some(inputs.len());
+
+    // 3. Inject the correction as raw Unicode code units (handles non-BMP too).
+    let mut chars = text.chars().peekable();
+    let mut units = [0u16; 2];
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        // Chromium takes a key that goes down again with no key-up between
+        // for an auto-repeat and drops it (`rr` came out `r`): on the select
+        // route send a key-up only where the same code point comes next, and
+        // at the end.
+        let up = !select || next.is_none() || next == Some(ch);
+        for &unit in ch.encode_utf16(&mut units).iter() {
+            inputs.push(unicode(unit, false));
+            if up {
+                inputs.push(unicode(unit, true));
+            }
+        }
+    }
+
+    // 4. Re-emit the boundary key the user pressed.
+    if let Some(vk) = trailing_vk {
+        inputs.push(key(vk, false));
+        inputs.push(key(vk, true));
+    }
+
+    BuiltBatch { inputs, split, gap }
+}
+
+fn dispatch_batch<F, W>(
+    inputs: &[INPUT],
+    split: Option<usize>,
+    gap: std::time::Duration,
+    select: bool,
+    still_focused: impl Fn() -> bool,
+    mut send_slice: F,
+    mut wait: W,
+) -> (usize, LiveEdit)
+where
+    F: FnMut(&[INPUT]) -> usize,
+    W: FnMut(std::time::Duration),
+{
+    let (first, rest) = inputs.split_at(split.unwrap_or(inputs.len()));
+    let mut sent = send_slice(first);
+    if sent == first.len() && !rest.is_empty() {
+        // The pause, within what is left of the key's time in the hook.
+        wait(gap);
+        if still_focused() {
+            sent += send_slice(rest);
+        }
+    }
+    // If SendInput returned fewer events than requested on the select route,
+    // release Shift so it can never stay stuck down, and report Uncertain so
+    // the caller leaves the text as typed.
+    if select && sent < inputs.len() {
+        let release_shift = [key(VK_SHIFT.0, true)];
+        let _ = send_slice(&release_shift);
+    }
+    let outcome = if sent == inputs.len() && still_focused() {
+        LiveEdit::Applied
+    } else if select {
+        LiveEdit::Uncertain
+    } else if sent == 0 && still_focused() {
+        LiveEdit::Untouched
+    } else {
+        LiveEdit::Uncertain
+    };
+    (sent, outcome)
 }
 
 /// Whether the last `count` characters of `context` each move the caret by
@@ -757,7 +963,64 @@ fn unicode(unit: u16, up: bool) -> INPUT {
 
 #[cfg(test)]
 mod tests {
-    use super::{needs_gap, selects_one_per_key};
+    use std::time::Duration;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_LEFT,
+        VK_SHIFT, VK_SPACE,
+    };
+
+    use super::{
+        build_batch, clear_expected_before_caret, delete_gap, dispatch_batch, expect_before_caret,
+        needs_gap, selects_one_per_key, should_select, LiveEdit, SelectPolicy, CONTEXT, DELETE_GAP,
+        VK_MENU_MASK,
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Ev {
+        Key { vk: u16, up: bool, extended: bool },
+        Char { unit: u16, up: bool },
+    }
+
+    fn decode(inputs: &[INPUT]) -> Vec<Ev> {
+        inputs
+            .iter()
+            .map(|input| {
+                let ki = unsafe { input.Anonymous.ki };
+                let flags = ki.dwFlags.0;
+                let up = (flags & KEYEVENTF_KEYUP.0) != 0;
+                let extended = (flags & KEYEVENTF_EXTENDEDKEY.0) != 0;
+                if (flags & KEYEVENTF_UNICODE.0) != 0 {
+                    Ev::Char {
+                        unit: ki.wScan,
+                        up,
+                    }
+                } else {
+                    Ev::Key {
+                        vk: ki.wVk.0,
+                        up,
+                        extended,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn chromium_live_policy() -> SelectPolicy<'static> {
+        SelectPolicy {
+            live: true,
+            exe: Some("chrome.exe"),
+            window_title: "Inbox - Google Chrome",
+            domain: righttype::domain::DOMAIN_GENERAL,
+            is_slow: false,
+            is_password: false,
+            completes_inline: false,
+            config_enabled: true,
+            env_disabled: false,
+            backspaces: 3,
+            text: "xyz",
+            context: Some("abc"),
+        }
+    }
 
     #[test]
     fn a_word_is_selected_only_when_each_key_moves_one_character() {
@@ -783,5 +1046,475 @@ mod tests {
         assert!(!needs_gap(0, "สวัสดี")); // a mid-word append deletes nothing
         assert!(needs_gap(6, "l;ylfu")); // English over Thai too
         assert!(!needs_gap(3, "")); // only deleting
+    }
+
+    #[test]
+    fn select_route_builds_shift_left_pairs_then_packets_with_no_backspace() {
+        let p = chromium_live_policy();
+        assert!(should_select(&p));
+        let gap = delete_gap(true, false, false);
+        assert!(gap.is_zero());
+        let batch = build_batch(&[], false, true, 3, "xyz", None, gap);
+        assert_eq!(batch.split, None);
+        let events = decode(&batch.inputs);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Ev::Key { vk, .. } if *vk == VK_BACK.0)));
+        assert_eq!(
+            events,
+            vec![
+                Ev::Key {
+                    vk: VK_SHIFT.0,
+                    up: false,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: VK_LEFT.0,
+                    up: false,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: VK_LEFT.0,
+                    up: true,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: VK_LEFT.0,
+                    up: false,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: VK_LEFT.0,
+                    up: true,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: VK_LEFT.0,
+                    up: false,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: VK_LEFT.0,
+                    up: true,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: VK_SHIFT.0,
+                    up: true,
+                    extended: false,
+                },
+                Ev::Char {
+                    unit: 'x' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'y' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'z' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'z' as u16,
+                    up: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn backspace_route_is_unchanged_and_keeps_gap() {
+        // Non-live, non-Chromium, and Thai-with-marks in Chromium all use Backspace.
+        let mut non_live = chromium_live_policy();
+        non_live.live = false;
+        assert!(!should_select(&non_live));
+
+        let mut notepad = chromium_live_policy();
+        notepad.exe = Some("notepad.exe");
+        assert!(!should_select(&notepad));
+
+        let mut thai_marks = chromium_live_policy();
+        thai_marks.context = Some("สวัสดี");
+        thai_marks.backspaces = 6;
+        assert!(!should_select(&thai_marks));
+
+        // Backspace fallback keeps the pre-fdcd7db gap even in Chromium.
+        let gap = delete_gap(false, false, false);
+        assert_eq!(gap, DELETE_GAP);
+        assert_eq!(delete_gap(false, true, false), crate::verify::SLOW_GAP);
+
+        let batch = build_batch(&[], false, false, 2, "ab", Some(VK_SPACE.0), gap);
+        assert_eq!(batch.split, Some(4));
+        assert_eq!(
+            decode(&batch.inputs),
+            vec![
+                Ev::Key {
+                    vk: VK_BACK.0,
+                    up: false,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: VK_BACK.0,
+                    up: true,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: VK_BACK.0,
+                    up: false,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: VK_BACK.0,
+                    up: true,
+                    extended: false,
+                },
+                Ev::Char {
+                    unit: 'a' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'a' as u16,
+                    up: true,
+                },
+                Ev::Char {
+                    unit: 'b' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'b' as u16,
+                    up: true,
+                },
+                Ev::Key {
+                    vk: VK_SPACE.0,
+                    up: false,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: VK_SPACE.0,
+                    up: true,
+                    extended: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn select_route_repeated_chars_and_surrogate_pairs_get_key_ups() {
+        let char_events = |text: &str| -> Vec<Ev> {
+            let batch = build_batch(&[], false, true, 2, text, None, Duration::ZERO);
+            decode(&batch.inputs)
+                .into_iter()
+                .filter(|e| matches!(e, Ev::Char { .. }))
+                .collect()
+        };
+
+        // Repeated ASCII: "rr" must emit key-up between the two 'r's.
+        assert_eq!(
+            char_events("rr"),
+            vec![
+                Ev::Char {
+                    unit: 'r' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'r' as u16,
+                    up: true,
+                },
+                Ev::Char {
+                    unit: 'r' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'r' as u16,
+                    up: true,
+                },
+            ]
+        );
+
+        // Repeated Thai BMP: "รร" must emit key-up between the two 'ร's.
+        let ro = 'ร' as u16;
+        assert_eq!(
+            char_events("รร"),
+            vec![
+                Ev::Char {
+                    unit: ro,
+                    up: false,
+                },
+                Ev::Char { unit: ro, up: true },
+                Ev::Char {
+                    unit: ro,
+                    up: false,
+                },
+                Ev::Char { unit: ro, up: true },
+            ]
+        );
+
+        // Repeated non-BMP surrogate pair: "😀😀" compares the full code point,
+        // so both UTF-16 units of the first emoji get key-ups before the second.
+        let mut buf = [0u16; 2];
+        let pair = '😀'.encode_utf16(&mut buf);
+        assert_eq!(pair.len(), 2);
+        assert_eq!(
+            char_events("😀😀"),
+            vec![
+                Ev::Char {
+                    unit: pair[0],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: pair[0],
+                    up: true,
+                },
+                Ev::Char {
+                    unit: pair[1],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: pair[1],
+                    up: true,
+                },
+                Ev::Char {
+                    unit: pair[0],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: pair[0],
+                    up: true,
+                },
+                Ev::Char {
+                    unit: pair[1],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: pair[1],
+                    up: true,
+                },
+            ]
+        );
+
+        // Non-repeated surrogate pair followed by ASCII only emits key-up at end.
+        assert_eq!(
+            char_events("😀😀a"),
+            vec![
+                Ev::Char {
+                    unit: pair[0],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: pair[0],
+                    up: true,
+                },
+                Ev::Char {
+                    unit: pair[1],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: pair[1],
+                    up: true,
+                },
+                Ev::Char {
+                    unit: pair[0],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: pair[1],
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'a' as u16,
+                    up: false,
+                },
+                Ev::Char {
+                    unit: 'a' as u16,
+                    up: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn right_side_and_win_modifiers_are_released_before_shift_left() {
+        let held = [0xA3u16, 0x11, 0xA1, 0x10, 0xA5, 0x12, 0x5B, 0x5C];
+        let batch = build_batch(&held, false, true, 1, "a", None, Duration::ZERO);
+        let events = decode(&batch.inputs);
+        let shift_down_pos = events
+            .iter()
+            .position(|e| {
+                *e == Ev::Key {
+                    vk: VK_SHIFT.0,
+                    up: false,
+                    extended: false,
+                }
+            })
+            .expect("Shift+Left down present");
+        let prefix = &events[..shift_down_pos];
+        assert_eq!(
+            prefix,
+            &[
+                Ev::Key {
+                    vk: VK_MENU_MASK,
+                    up: false,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: VK_MENU_MASK,
+                    up: true,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: 0xA3, // VK_RCONTROL
+                    up: true,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: 0x11, // VK_CONTROL
+                    up: true,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: 0xA1, // VK_RSHIFT
+                    up: true,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: 0x10, // VK_SHIFT
+                    up: true,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: 0xA5, // VK_RMENU
+                    up: true,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: 0x12, // VK_MENU
+                    up: true,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: 0x5B, // VK_LWIN
+                    up: true,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: 0x5C, // VK_RWIN
+                    up: true,
+                    extended: true,
+                },
+            ]
+        );
+
+        // Right Ctrl alone needs no menu mask, and releases before Shift down.
+        let rctrl_batch = build_batch(&[0xA3, 0x11], false, true, 1, "a", None, Duration::ZERO);
+        let rctrl_events = decode(&rctrl_batch.inputs);
+        assert_eq!(
+            &rctrl_events[..3],
+            &[
+                Ev::Key {
+                    vk: 0xA3,
+                    up: true,
+                    extended: true,
+                },
+                Ev::Key {
+                    vk: 0x11,
+                    up: true,
+                    extended: false,
+                },
+                Ev::Key {
+                    vk: VK_SHIFT.0,
+                    up: false,
+                    extended: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn kill_switch_off_forces_backspace_route() {
+        let mut off = chromium_live_policy();
+        off.config_enabled = false;
+        assert!(!should_select(&off));
+
+        let mut env_off = chromium_live_policy();
+        env_off.env_disabled = true;
+        assert!(!should_select(&env_off));
+    }
+
+    #[test]
+    fn google_docs_terminals_passwords_and_inline_fields_use_backspace_route() {
+        for title in [
+            "Report - Google Docs - Google Chrome",
+            "Budget - Google Sheets - Google Chrome",
+            "Deck - Google Slides - Microsoft Edge",
+            "Cloud Shell - Terminal - Google Chrome",
+            "bash - Google Chrome",
+        ] {
+            let mut p = chromium_live_policy();
+            p.window_title = title;
+            assert!(!should_select(&p), "must not select in {title:?}");
+        }
+
+        let mut domain_terminal = chromium_live_policy();
+        domain_terminal.domain = righttype::domain::DOMAIN_TERMINAL;
+        assert!(!should_select(&domain_terminal));
+
+        let mut password = chromium_live_policy();
+        password.is_password = true;
+        assert!(!should_select(&password));
+
+        let mut inline = chromium_live_policy();
+        inline.completes_inline = true;
+        assert!(!should_select(&inline));
+
+        let mut slow = chromium_live_policy();
+        slow.is_slow = true;
+        assert!(!should_select(&slow));
+
+        let mut claude = chromium_live_policy();
+        claude.exe = Some("claude.exe");
+        claude.window_title = "Claude";
+        assert!(should_select(&claude));
+    }
+
+    #[test]
+    fn partial_send_on_select_route_releases_shift_and_reports_uncertain() {
+        let batch = build_batch(&[], false, true, 2, "hi", None, Duration::ZERO);
+        let mut sent_batches: Vec<Vec<Ev>> = Vec::new();
+        let (sent, outcome) = dispatch_batch(
+            &batch.inputs,
+            batch.split,
+            batch.gap,
+            true,
+            || true,
+            |slice| {
+                sent_batches.push(decode(slice));
+                if sent_batches.len() == 1 {
+                    // Simulate partial SendInput after Shift down.
+                    2
+                } else {
+                    slice.len()
+                }
+            },
+            |_| {},
+        );
+        assert_eq!(sent, 2);
+        assert_eq!(outcome, LiveEdit::Uncertain);
+        assert_eq!(sent_batches.len(), 2);
+        assert_eq!(
+            sent_batches[1],
+            vec![Ev::Key {
+                vk: VK_SHIFT.0,
+                up: true,
+                extended: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn clear_expected_before_caret_drops_stale_context() {
+        expect_before_caret("ascii");
+        clear_expected_before_caret();
+        assert!(CONTEXT.with(|c| c.borrow().is_none()));
     }
 }

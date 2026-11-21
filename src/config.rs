@@ -193,6 +193,9 @@ pub struct Config {
     pub fix_spelling: bool,
     /// Start RightType again if it crashes (see instance.rs).
     pub restart_after_crash: bool,
+    /// Use Shift+Left selection instead of Backspaces on verified live edits
+    /// in Chromium browsers and Claude (kill switch; on by default).
+    pub chromium_select_edit: bool,
 }
 
 /// One snippet as saved.
@@ -295,6 +298,7 @@ impl Default for Config {
             enable_audio_click: false,
             offer_sound: true,
             sync_settings: false,
+            chromium_select_edit: true,
         }
     }
 }
@@ -419,6 +423,7 @@ pub fn apply(cfg: &Config) {
         cfg.restart_after_crash,
         std::sync::atomic::Ordering::Relaxed,
     );
+    crate::inject::set_chromium_select_edit(cfg.chromium_select_edit);
     crate::habits::set_enabled(cfg.predict_layout);
     righttype::layout::set_thai_variant(match cfg.thai_layout.as_deref() {
         Some("pattachote") => righttype::layout::ThaiVariant::Pattachote,
@@ -740,6 +745,7 @@ pub fn snapshot() -> Config {
             righttype::layout::ThaiVariant::Pattachote => Some("pattachote".to_string()),
             righttype::layout::ThaiVariant::Manoonchai => Some("manoonchai".to_string()),
         },
+        chromium_select_edit: crate::inject::chromium_select_edit(),
     }
 }
 
@@ -995,5 +1001,12 @@ feedback_level = \"loud\"
             assert_eq!(back.caret_hints, cfg.caret_hints);
         }
         crate::caret::set_level(FeedbackLevel::Normal);
+    }
+
+    #[test]
+    fn chromium_select_edit_defaults_true_and_loads_false() {
+        assert!(Config::default().chromium_select_edit);
+        assert!(parse("").chromium_select_edit);
+        assert!(!parse("chromium_select_edit = false\n").chromium_select_edit);
     }
 }
