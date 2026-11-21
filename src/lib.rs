@@ -82,6 +82,7 @@ pub mod recent;
 pub mod render;
 pub mod repair;
 pub mod reversal;
+pub mod review;
 pub mod safety;
 pub mod secret;
 pub mod segment;

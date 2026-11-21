@@ -22,7 +22,7 @@
 //! correction can never feed back into itself.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -898,6 +898,7 @@ pub fn is_enabled() -> bool {
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
     if !on {
+        manual::close_review();
         cancel_layout_sync();
         STATE.with(|s| {
             let mut st = s.borrow_mut();
@@ -2620,6 +2621,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 /// word in progress, a run we own (left on screen as it is), the Undo record,
 /// the recent words and a pending suggestion.
 fn caret_may_have_moved() {
+    manual::close_review();
     ghost_tail_forget();
     LAST_REWRITE.with(|l| l.set(None));
     let offered = GHOST.with(|g| g.try_borrow_mut().ok().and_then(|mut g| g.take()));
@@ -2949,6 +2951,11 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
                 return LRESULT(1);
             }
             if nested && crate::focus::waiting_on_app() {
+                if matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)
+                    && !is_modifier(kb.vkCode as u16)
+                {
+                    manual::close_review();
+                }
                 SEEN.with(|s| s.borrow_mut().push(event));
                 NESTED_KEY.with(|n| n.set(true));
                 e2e_trace(format!(
@@ -3695,6 +3702,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     if !down {
         if vk == VK_BACK.0 {
             FLIP_DOWN.with(|f| f.set(None));
+            REVIEW_BACK_HELD.with(|b| b.set(false));
         }
         shortcut_keys_released(vk);
         // Its key-down was swallowed, so the release is too; the machine
@@ -3780,6 +3788,48 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         && crate::caretlist::pin_start()
     {
         return true;
+    }
+
+    // Post-"Fix this field" review (spec 6.3): Left/Right move the marker,
+    // Shift+Backspace gives back the marked word, Esc ends, any other key ends
+    // and passes to the app unchanged. Checked only while enabled; when no
+    // review is open, one atomic load returns immediately.
+    if ENABLED.load(Ordering::Relaxed) {
+        if vk == VK_BACK.0 {
+            if repeat && REVIEW_BACK_HELD.with(|b| b.get()) {
+                return true;
+            }
+            if !repeat {
+                REVIEW_BACK_HELD.with(|b| b.set(false));
+            }
+        }
+        if manual::review_active() {
+            let win_down = is_down(VIRTUAL_KEY(0x5B)) || is_down(VIRTUAL_KEY(0x5C));
+            match manual::review_key(
+                vk,
+                shift,
+                ctrl_down,
+                alt_down,
+                win_down,
+                repeat,
+                GetForegroundWindow().0 as isize,
+                crate::focus::generation(),
+            ) {
+                manual::ReviewKeyAction::Pass => {}
+                manual::ReviewKeyAction::Swallow => return true,
+                manual::ReviewKeyAction::GiveBack => {
+                    REVIEW_BACK_HELD.with(|b| b.set(true));
+                    if let Some(guard) = take_hold_begin_review() {
+                        manual::request_review_give_back(
+                            GetForegroundWindow().0 as isize,
+                            crate::focus::generation(),
+                            guard,
+                        );
+                    }
+                    return true;
+                }
+            }
+        }
     }
 
     // Tab (alone) takes a Thai completion on offer; any other key drops it.
@@ -3939,6 +3989,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     if action == Some(Action::Panic) {
         let now_on = !ENABLED.fetch_xor(true, Ordering::Relaxed);
         if !now_on {
+            manual::close_review();
             cancel_layout_sync();
         }
         crate::overlay::show(righttype::i18n::tr(if now_on {
@@ -5788,6 +5839,7 @@ unsafe fn apply_after_number_boundary(word: &str, vk: u16) -> bool {
 /// we still hold (Undo record, last word, pending Suggest hint), so the words
 /// that came before the threshold do not outlive it in this process.
 fn forget_recent_text() {
+    manual::close_review();
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.undo = None;
@@ -6358,6 +6410,14 @@ use righttype::offers::{GuardDrop, HoldSlot, HoldState, HoldVerdict};
 /// on; a replay thread types them again, in order, and ends it only when
 /// nothing is left. The hook only ever `try_lock`s it, and never injects.
 static HOLD: Mutex<HoldSlot> = Mutex::new(HoldSlot::new());
+/// Hold id that belongs to an in-flight post-"Fix this field" review give-back
+/// (0 when none). Distinct from offer takes because `HoldSlot::next_id` starts
+/// at 1 and never repeats.
+static REVIEW_HOLD_ID: AtomicU64 = AtomicU64::new(0);
+/// Set when a key other than the review's own navigation (Left/Right) arrives
+/// during a review give-back hold, so `give_back_review` closes the review
+/// before held keys replay to the app.
+static REVIEW_HOLD_CLOSE: AtomicBool = AtomicBool::new(false);
 /// Keys were typed again after a take: what the hook follows per word
 /// (recent words, the text kept before the caret, older offers) is no longer
 /// in step. The rule: all of it is forgotten, and that take sets no Undo (the
@@ -6388,6 +6448,23 @@ pub fn take_hold_begin() -> Option<TakeGuard> {
     Some(TakeGuard(id))
 }
 
+/// Start holding keys for a post-"Fix this field" review give-back. Marks the
+/// hold id so `hold_intercept` swallows repeated/held `Shift+Backspace` and
+/// flags non-review keys to close the review before replay.
+pub fn take_hold_begin_review() -> Option<TakeGuard> {
+    let mut slot = HOLD.lock().ok()?;
+    let id = slot.begin(Instant::now())?;
+    REVIEW_HOLD_CLOSE.store(false, Ordering::Release);
+    REVIEW_HOLD_ID.store(id, Ordering::Release);
+    Some(TakeGuard(id))
+}
+
+/// Whether a non-review key (or Esc) arrived while a review give-back hold was
+/// active, requiring the review to close before replaying held keys.
+pub fn review_hold_wants_close() -> bool {
+    REVIEW_HOLD_CLOSE.load(Ordering::Acquire)
+}
+
 /// Type the keys of hold `id` again on a thread of its own (the hook thread
 /// never injects, and a hung manual worker cannot hold it up).
 fn spawn_replay(id: u64) {
@@ -6399,6 +6476,7 @@ fn spawn_replay(id: u64) {
         if let Ok(mut slot) = HOLD.lock() {
             slot.end(id);
         }
+        let _ = REVIEW_HOLD_ID.compare_exchange(id, 0, Ordering::Release, Ordering::Relaxed);
     }
 }
 
@@ -6412,6 +6490,7 @@ impl Drop for ReplayEnd {
         crate::manual::release_replay_modifiers();
         let mut slot = HOLD.lock().unwrap_or_else(|e| e.into_inner());
         slot.end(self.0);
+        let _ = REVIEW_HOLD_ID.compare_exchange(self.0, 0, Ordering::Release, Ordering::Relaxed);
     }
 }
 
@@ -6442,7 +6521,10 @@ impl Drop for TakeGuard {
             Ok(mut slot) => slot.guard_dropped(self.0),
             Err(_) => GuardDrop::Nothing,
         };
-        if step == GuardDrop::Replay {
+        if step == GuardDrop::Ended {
+            let _ =
+                REVIEW_HOLD_ID.compare_exchange(self.0, 0, Ordering::Release, Ordering::Relaxed);
+        } else if step == GuardDrop::Replay {
             spawn_replay(self.0);
         }
     }
@@ -6478,9 +6560,11 @@ unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
         return false;
     };
     let id = hold.id();
+    let is_review_hold = REVIEW_HOLD_ID.load(Ordering::Acquire) == id;
     if hold.stuck(now) {
         // The typing again does not end: let the keyboard go.
         slot.end(id);
+        let _ = REVIEW_HOLD_ID.compare_exchange(id, 0, Ordering::Release, Ordering::Relaxed);
         return false;
     }
     let mut replay = false;
@@ -6495,6 +6579,40 @@ unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
         | (if is_down(VK_MENU) { MOD_ALT } else { 0 })
         | (if is_down(VK_SHIFT) { MOD_SHIFT } else { 0 })
         | (if win { MOD_WIN } else { 0 });
+    // While a review give-back is in flight, deliberately swallow any held
+    // auto-repeat or second Shift+Backspace instead of queueing it in `HOLD`:
+    // replaying Shift+Backspace later would either misfire `Action::Flip` once
+    // the review closes, or be lost against the still-occupied hold slot.
+    // Leaving `VK_BACK` out of `hold` keeps key-up routed through `process()`
+    // so `REVIEW_BACK_HELD` and `HELD_KEY` reset cleanly on release.
+    if is_review_hold
+        && !up
+        && vk == VK_BACK.0
+        && (mods == MOD_SHIFT || REVIEW_BACK_HELD.with(|b| b.get()))
+    {
+        REVIEW_BACK_HELD.with(|b| b.set(true));
+        HELD_KEY.store(VK_BACK.0, Ordering::Relaxed);
+        drop(slot);
+        if replay {
+            spawn_replay(id);
+        }
+        return true;
+    }
+    // Plain Esc while the review has not yet been ended by another held key
+    // closes the review and is swallowed rather than leaking Esc to the app.
+    if is_review_hold
+        && !up
+        && vk == VK_ESCAPE.0
+        && (mods & (MOD_CTRL | MOD_ALT | MOD_WIN) == 0)
+        && !REVIEW_HOLD_CLOSE.load(Ordering::Acquire)
+    {
+        REVIEW_HOLD_CLOSE.store(true, Ordering::Release);
+        drop(slot);
+        if replay {
+            spawn_replay(id);
+        }
+        return true;
+    }
     // The end of a press that began before the hold went on is not ours.
     let wanted = !(up && !hold.has_down(vk));
     let ch = if wanted && !up && mods & (MOD_CTRL | MOD_ALT | MOD_WIN) == 0 {
@@ -6513,16 +6631,32 @@ unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
     };
     let swallow = match held {
         None => false,
-        Some(key) => match hold.push(key, now) {
-            HoldVerdict::Held => {
-                // Sixty-four held: type them again now (the take is given up).
-                if hold.overdue(now) {
-                    replay = hold.start_replay() || replay;
+        Some(key) => {
+            if is_review_hold && !up {
+                let is_review_nav = matches!(
+                    &key,
+                    righttype::offers::HeldKey::Raw {
+                        vk,
+                        up: false,
+                        mods: 0,
+                        ..
+                    } if *vk == VK_LEFT.0 || *vk == VK_RIGHT.0
+                );
+                if !is_review_nav {
+                    REVIEW_HOLD_CLOSE.store(true, Ordering::Release);
                 }
-                true
             }
-            HoldVerdict::Release => false,
-        },
+            match hold.push(key, now) {
+                HoldVerdict::Held => {
+                    // Sixty-four held: type them again now (the take is given up).
+                    if hold.overdue(now) {
+                        replay = hold.start_replay() || replay;
+                    }
+                    true
+                }
+                HoldVerdict::Release => false,
+            }
+        }
     };
     drop(slot);
     if replay {
@@ -6675,6 +6809,9 @@ thread_local! {
     /// When Shift+Backspace went down, and whether holding it has acted.
     static FLIP_DOWN: std::cell::Cell<Option<(Instant, bool)>> =
         const { std::cell::Cell::new(None) };
+    /// Backspace was swallowed by a review give-back; ignore auto-repeats
+    /// until Backspace is released.
+    static REVIEW_BACK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A repeat of a held Shift+Backspace: once it has been held for

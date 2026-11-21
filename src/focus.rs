@@ -822,6 +822,57 @@ pub fn select_in_field(word: &str, nth: usize) -> bool {
     select().is_some()
 }
 
+/// Place the caret (empty selection) right after the `nth` (from 0) place
+/// `word` appears in the focused field through UI Automation. Any thread but
+/// the keyboard hook's.
+pub fn place_caret_after_in_field(word: &str, nth: usize) -> bool {
+    use windows::core::BSTR;
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+        UIA_TextPatternId,
+    };
+    let place = || unsafe {
+        let element = uia_here()?.GetFocusedElement().ok()?;
+        if element.CurrentIsPassword().map_or(true, |b| b.as_bool()) {
+            return None;
+        }
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let search = pattern.DocumentRange().ok()?;
+        let needle = BSTR::from(word);
+        for i in 0..=nth {
+            let found = search.FindText(&needle, false, false).ok()?;
+            if i == nth {
+                let mut shown = found.GetText(-1).ok()?.to_string();
+                let same = shown == word;
+                zeroize::Zeroize::zeroize(&mut shown);
+                if !same {
+                    return None;
+                }
+                found
+                    .MoveEndpointByRange(
+                        TextPatternRangeEndpoint_Start,
+                        &found,
+                        TextPatternRangeEndpoint_End,
+                    )
+                    .ok()?;
+                found.Select().ok()?;
+                return Some(());
+            }
+            search
+                .MoveEndpointByRange(
+                    TextPatternRangeEndpoint_Start,
+                    &found,
+                    TextPatternRangeEndpoint_End,
+                )
+                .ok()?;
+        }
+        None
+    };
+    place().is_some()
+}
+
 /// The focused standard Windows text box (Edit, RichEdit: classic and
 /// Windows 11 Notepad, WordPad, many dialogs), which can be asked and told
 /// things directly with its own messages — Windows copies their text
@@ -948,6 +999,26 @@ impl TextBox {
             zeroize::Zeroizing::new(text.encode_utf16().chain(std::iter::once(0)).collect());
         self.ask(EM_REPLACESEL, 1, wide.as_mut_ptr() as isize)
             .is_some()
+    }
+
+    /// Place the caret at UTF-16 offset `pos` (empty selection). Outside the
+    /// keyboard hook.
+    pub fn set_caret(&self, pos: usize) -> bool {
+        const EM_SETSEL: u32 = 0x00B1;
+        if pos > 0xFFFF {
+            return false;
+        }
+        if self.rich {
+            let Some(now) = self.text() else {
+                return false;
+            };
+            let units: zeroize::Zeroizing<Vec<u16>> =
+                zeroize::Zeroizing::new(now.encode_utf16().collect());
+            if pos > units.len() || units[..pos].contains(&(b'\n' as u16)) {
+                return false;
+            }
+        }
+        self.ask(EM_SETSEL, pos, pos as isize).is_some() && self.selection() == Some((pos, pos))
     }
 
     /// The selection, in UTF-16 positions (16 bits each: EM_GETSEL's limit).
@@ -1217,6 +1288,10 @@ enum ContextAsk {
         Vec<(usize, usize)>,
         std::sync::mpsc::SyncSender<Vec<Option<windows::Win32::Foundation::RECT>>>,
     ),
+    VerifiedBoxes(
+        Vec<(Vec<(usize, usize)>, zeroize::Zeroizing<String>)>,
+        std::sync::mpsc::SyncSender<Vec<Option<windows::Win32::Foundation::RECT>>>,
+    ),
     /// Is text selected in the focused field?
     Selected(std::sync::mpsc::SyncSender<bool>),
     /// The text selected in the focused field.
@@ -1363,6 +1438,9 @@ fn context_worker() -> &'static std::sync::mpsc::SyncSender<ContextAsk> {
                         ContextAsk::Boxes(spans, reply) => {
                             let _ = reply.try_send(boxes_before_caret(&spans));
                         }
+                        ContextAsk::VerifiedBoxes(items, reply) => {
+                            let _ = reply.try_send(verified_boxes_before_caret(&items));
+                        }
                     }
                 }
             });
@@ -1447,6 +1525,117 @@ fn boxes_before_caret(spans: &[(usize, usize)]) -> Vec<Option<windows::Win32::Fo
                 r.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, len as i32)
                     .ok()?;
                 union_of_boxes(&r)
+            })
+            .collect()
+    }
+}
+
+/// Like [`boxes_before_caret_within`], but verifies each UIA range's text
+/// equals the expected word before accepting its bounding rectangle. Tries
+/// each candidate `(start, len)` span in order (e.g. grapheme clusters for
+/// Chrome/Word, then Rust `char` counts for RichEdit/Notepad) and returns
+/// `None` when none matches, so a wrong span is never tinted.
+pub fn verified_boxes_before_caret_within(
+    items: Vec<(Vec<(usize, usize)>, zeroize::Zeroizing<String>)>,
+    max: std::time::Duration,
+) -> Vec<Option<windows::Win32::Foundation::RECT>> {
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    if context_worker()
+        .try_send(ContextAsk::VerifiedBoxes(items, reply_tx))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    reply_rx.recv_timeout(max).unwrap_or_default()
+}
+
+fn verified_boxes_before_caret(
+    items: &[(Vec<(usize, usize)>, zeroize::Zeroizing<String>)],
+) -> Vec<Option<windows::Win32::Foundation::RECT>> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+        TextUnit_Character, UIA_TextPatternId,
+    };
+    let none = || vec![None; items.len()];
+    let Some(uia) = uia_here() else {
+        return none();
+    };
+    unsafe {
+        let Ok(element) = uia.GetFocusedElement() else {
+            return none();
+        };
+        if element.CurrentIsPassword().map_or(true, |b| b.as_bool()) {
+            return none();
+        }
+        let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        else {
+            return none();
+        };
+        let Some(caret) = pattern
+            .GetSelection()
+            .ok()
+            .filter(|s| s.Length().unwrap_or(0) > 0)
+            .and_then(|s| s.GetElement(0).ok())
+        else {
+            return none();
+        };
+        // An empty range at the caret.
+        let _ = caret.MoveEndpointByRange(
+            TextPatternRangeEndpoint_End,
+            &caret,
+            TextPatternRangeEndpoint_Start,
+        );
+        items
+            .iter()
+            .map(|(candidates, expected)| {
+                for &(start, len) in candidates {
+                    if start == 0 || len == 0 {
+                        continue;
+                    }
+                    let Ok(r) = caret.Clone() else {
+                        continue;
+                    };
+                    let Ok(moved_start) = r.MoveEndpointByUnit(
+                        TextPatternRangeEndpoint_Start,
+                        TextUnit_Character,
+                        -(start as i32),
+                    ) else {
+                        continue;
+                    };
+                    if moved_start != -(start as i32) {
+                        continue;
+                    }
+                    if r.MoveEndpointByRange(
+                        TextPatternRangeEndpoint_End,
+                        &r,
+                        TextPatternRangeEndpoint_Start,
+                    )
+                    .is_err()
+                    {
+                        continue;
+                    }
+                    let Ok(moved_end) = r.MoveEndpointByUnit(
+                        TextPatternRangeEndpoint_End,
+                        TextUnit_Character,
+                        len as i32,
+                    ) else {
+                        continue;
+                    };
+                    if moved_end != len as i32 {
+                        continue;
+                    }
+                    let Ok(bstr) = r.GetText(-1) else {
+                        continue;
+                    };
+                    let mut shown = bstr.to_string();
+                    let same = shown == expected.as_str();
+                    zeroize::Zeroize::zeroize(&mut shown);
+                    if same {
+                        return union_of_boxes(&r);
+                    }
+                }
+                None
             })
             .collect()
     }

@@ -75,6 +75,8 @@ const WM_HIDE_TOAST: u32 = 0x8000 + 0x526;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Bumped when the preview in particular is taken down.
 static PREVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Bumped when the field-review list is replaced or taken down.
+static REVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -98,6 +100,7 @@ pub fn note_key() {
 struct Stamp {
     soft: Option<u64>,
     preview: Option<u64>,
+    review: Option<u64>,
 }
 
 impl Stamp {
@@ -107,10 +110,17 @@ impl Stamp {
             Style::Badge => Stamp {
                 soft: Some(SOFT_GEN.load(Ordering::Acquire)),
                 preview: None,
+                review: None,
             },
             Style::Preview => Stamp {
                 soft: Some(SOFT_GEN.load(Ordering::Acquire)),
                 preview: Some(PREVIEW_GENERATION.load(Ordering::Acquire)),
+                review: None,
+            },
+            Style::ReviewList => Stamp {
+                soft: None,
+                preview: None,
+                review: Some(REVIEW_GENERATION.load(Ordering::Acquire)),
             },
             _ => Stamp::default(),
         }
@@ -123,6 +133,9 @@ impl Stamp {
             || self
                 .preview
                 .is_some_and(|g| offer_pill::is_stale(g, PREVIEW_GENERATION.load(Ordering::Acquire)))
+            || self
+                .review
+                .is_some_and(|g| offer_pill::is_stale(g, REVIEW_GENERATION.load(Ordering::Acquire)))
     }
 }
 /// Whether the pill shows a tag (TH / EN / CAPS), for its colour.
@@ -131,6 +144,8 @@ static STYLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 static DPI: AtomicU32 = AtomicU32::new(96);
 /// Whether the text is wrapped onto several lines (it did not fit one).
 static WRAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the overlay is currently showing the field-review fallback list.
+static REVIEW_LIST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Which look offers wear (an [`OfferStyle`], by its position in `ALL`).
 static OFFER_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -185,6 +200,10 @@ enum Style {
     /// An offer only the Accept hotkey takes: the same capsule without the
     /// `Tab` key cap (its text names the hotkey).
     OfferHotkey,
+    /// Multi-line review fallback (`typed → fixed`, up to 8 + `+N`) at the
+    /// caret when the app does not share word rectangles. Never logged in
+    /// notice history.
+    ReviewList,
 }
 
 /// Widest the pill gets before its text wraps onto more lines (96 dpi pixels).
@@ -203,6 +222,8 @@ const BADGE_MIN_W: i32 = 44;
 const BADGE_MS: u32 = righttype::offer_pill::TAG_MS;
 /// How long an offer for Tab is shown, and can be taken.
 pub const OFFER_MS: u32 = 2000;
+/// How long the field-review list stays visible without another move.
+const REVIEW_MS: u32 = 6000;
 
 /// Where the pill appears.
 #[derive(Clone, Copy, Debug)]
@@ -346,7 +367,13 @@ fn ensure_created() -> bool {
             }
             WM_HIDE_TOAST => {
                 // wparam 1: only if it is the preview that is showing.
-                if w != 1 || showing_kind() == Some(PillKind::Preview) {
+                // wparam 2: only if it is the review list that is showing.
+                let ok = match w {
+                    1 => showing_kind() == Some(PillKind::Preview),
+                    2 => REVIEW_LIST.load(Ordering::Relaxed),
+                    _ => true,
+                };
+                if ok {
                     unsafe { dismiss_on_ui(hwnd) };
                 }
                 Some(0)
@@ -427,6 +454,30 @@ pub fn preview_at_caret(text: &str) {
     show_styled(text, Anchor::Caret, Style::Preview, true);
 }
 
+/// Show the "Fix this field" review list (`typed → fixed`, at most 8 + `+N`)
+/// at the caret when the app does not share word rectangles. Never logged in
+/// notice history; wiped on hide.
+pub fn show_review_list(lines: &[String], marked: Option<usize>) {
+    if lines.is_empty() {
+        dismiss_review();
+        return;
+    }
+    let marked_line = marked.map(|m| m.min(lines.len() - 1));
+    let mut text = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            text.push('\n');
+        }
+        if let Some(m) = marked_line {
+            text.push_str(if i == m { "▸ " } else { "  " });
+        }
+        text.push_str(line);
+    }
+    REVIEW_GENERATION.fetch_add(1, Ordering::AcqRel);
+    show_styled(&text, Anchor::Caret, Style::ReviewList, true);
+    text.zeroize();
+}
+
 fn still_wanted(generation: u64) -> bool {
     GENERATION.load(Ordering::Acquire) == generation
 }
@@ -443,8 +494,11 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
     }
     let raw = TOAST_HWND.load(Ordering::Acquire);
     // Read out what is shown, but not the preview of a word still being
-    // typed (a tag next to it, on every key).
-    if style != Style::Preview && (style != Style::Badge || !matches!(anchor, Anchor::Near(_))) {
+    // typed (a tag next to it, on every key) or the multi-line review list.
+    if style != Style::Preview
+        && style != Style::ReviewList
+        && (style != Style::Badge || !matches!(anchor, Anchor::Near(_)))
+    {
         crate::announce::say(raw, text);
     }
     if matches!(anchor, Anchor::Caret) {
@@ -453,6 +507,7 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
         let owned = zeroize::Zeroizing::new(text.to_string());
         let generation = GENERATION.load(Ordering::Acquire);
         let preview_generation = PREVIEW_GENERATION.load(Ordering::Acquire);
+        let review_generation = REVIEW_GENERATION.load(Ordering::Acquire);
         let stamp = Stamp::now(style);
         let soft = match style {
             Style::Badge => Some(OverlayKind::LanguageTag),
@@ -466,6 +521,8 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
                 still_wanted(g)
                     && (style != Style::Preview
                         || PREVIEW_GENERATION.load(Ordering::Acquire) == preview_generation)
+                    && (style != Style::ReviewList
+                        || REVIEW_GENERATION.load(Ordering::Acquire) == review_generation)
             }),
             soft,
             key_ms: crate::caret::last_key_ms(),
@@ -561,6 +618,26 @@ pub fn dismiss_preview() {
     }
 }
 
+/// Take the review list down — and only the review list. Also cancels a
+/// review list still waiting for its cursor.
+pub fn dismiss_review() {
+    REVIEW_GENERATION.fetch_add(1, Ordering::AcqRel);
+    let raw = TOAST_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut c_void);
+    unsafe {
+        if GetCurrentThreadId() == UI_THREAD_ID.load(Ordering::Acquire) {
+            if REVIEW_LIST.load(Ordering::Relaxed) {
+                hide(hwnd);
+            }
+        } else {
+            let _ = PostMessageW(hwnd, WM_HIDE_TOAST, WPARAM(2), LPARAM(0));
+        }
+    }
+}
+
 /// The capsule on screen now (and not on its way out), if it is one.
 fn showing_kind() -> Option<PillKind> {
     ANIM.with(|c| c.get())
@@ -571,7 +648,7 @@ fn showing_kind() -> Option<PillKind> {
 /// The capsule a style is, for the order they replace one another in.
 fn pill_kind(style: Style) -> Option<PillKind> {
     match style {
-        Style::Pill => None,
+        Style::Pill | Style::ReviewList => None,
         Style::Badge => Some(PillKind::LanguageTag),
         Style::Notice => Some(PillKind::Notice),
         Style::Preview => Some(PillKind::Preview),
@@ -739,6 +816,19 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         let (w, h, corner, layout) = rich_layout(n, min_w, max_w, dpi);
         RICH.with(|r| *r.borrow_mut() = Some(layout));
         (w, h, corner, false)
+    } else if style == Style::ReviewList {
+        RICH.with(|r| *r.borrow_mut() = None);
+        let content_w = text
+            .lines()
+            .map(|l| crate::ui::text_width_at(l, DETAIL_SIZE, FONT_WEIGHT, dpi))
+            .max()
+            .unwrap_or(0);
+        let w = (content_w + px_at(2 * PAD_X, dpi)).clamp(min_w, max_w);
+        let inner = (w - px_at(2 * PAD_X, dpi)).max(1);
+        let (_, line_h) = wrapped_height("Ag", inner, DETAIL_SIZE, FONT_WEIGHT, dpi);
+        let count = (text.lines().count() as i32).clamp(1, 9);
+        let h = (count * line_h + px_at(2 * PAD_Y, dpi)).max(px_at(H, dpi));
+        (w, h, px_at(WRAP_CORNER, dpi).min(h), true)
     } else {
         RICH.with(|r| *r.borrow_mut() = None);
         if one_line <= max_w {
@@ -753,6 +843,7 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         }
     };
     WRAPPED.store(wrapped, Ordering::Relaxed);
+    REVIEW_LIST.store(style == Style::ReviewList, Ordering::Relaxed);
     let (x, y) = match &offer {
         Some((_, at)) => *at,
         None => place(monitor, anchor, w, h, dpi),
@@ -773,6 +864,7 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         // moment if nothing takes it down.
         Style::Preview => OFFER_MS,
         Style::Offer | Style::OfferHotkey => OFFER_MS,
+        Style::ReviewList => REVIEW_MS,
     };
     STYLE.store(false, Ordering::Relaxed);
     // Already on screen (and not leaving): move and hold again, without
@@ -1218,7 +1310,12 @@ unsafe fn render(hdc: HDC, w: i32, h: i32, bits: *mut u8) {
         rc.bottom -= px_at(PAD_Y, dpi);
     }
     if !drew_rich {
-        TEXT.with(|t| draw_centered(hdc, &t.borrow(), &mut rc));
+        if REVIEW_LIST.load(Ordering::Relaxed) {
+            let dpi = DPI.load(Ordering::Relaxed);
+            TEXT.with(|t| draw_review_lines(hdc, &t.borrow(), rc, dpi));
+        } else {
+            TEXT.with(|t| draw_centered(hdc, &t.borrow(), &mut rc));
+        }
     }
     SelectObject(hdc, old);
     let _ = DeleteObject(HGDIOBJ(font.0));
@@ -1472,6 +1569,42 @@ unsafe fn draw_centered(hdc: HDC, text: &str, rc: &mut RECT) {
     units.zeroize();
 }
 
+/// Draw the multi-line field-review list left-aligned inside `rc`.
+unsafe fn draw_review_lines(hdc: HDC, text: &str, rc: RECT, dpi: u32) {
+    if text.is_empty() {
+        return;
+    }
+    let font = crate::ui::make_font_at(DETAIL_SIZE, FONT_WEIGHT, dpi);
+    let old = SelectObject(hdc, HGDIOBJ(font.0));
+    let inner = (rc.right - rc.left).max(1);
+    let line_h = crate::ui::measure(hdc, "Ag", inner, font).max(1);
+    let mut y = rc.top;
+    for line in text.lines() {
+        if y >= rc.bottom {
+            break;
+        }
+        if !line.is_empty() {
+            let mut units: Vec<u16> = line.encode_utf16().collect();
+            let mut line_rc = RECT {
+                left: rc.left,
+                top: y,
+                right: rc.right,
+                bottom: (y + line_h).min(rc.bottom),
+            };
+            DrawTextW(
+                hdc,
+                &mut units,
+                &mut line_rc,
+                DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            units.zeroize();
+        }
+        y += line_h;
+    }
+    SelectObject(hdc, old);
+    let _ = DeleteObject(HGDIOBJ(font.0));
+}
+
 /// Fill and border of the pill: a tag's own colour, or dark for messages.
 fn tag_colours(text: &str, badge: bool) -> (u32, u32) {
     match (badge, text) {
@@ -1519,6 +1652,7 @@ unsafe fn hide(hwnd: HWND) {
     // A suggestion preview is typed content: do not keep it past its display.
     TEXT.with(|t| t.borrow_mut().zeroize());
     OFFER.with(|o| o.set(None));
+    REVIEW_LIST.store(false, Ordering::Relaxed);
     RICH.with(|r| {
         if let Some(rich) = r.borrow_mut().as_mut() {
             rich.wipe();

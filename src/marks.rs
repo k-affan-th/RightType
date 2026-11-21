@@ -89,9 +89,14 @@ unsafe fn make() -> Option<HWND> {
 
 /// Tint exactly `boxes` (screen pixels); any other tint goes. UI thread.
 pub fn show(boxes: &[RECT]) {
+    let valid: Vec<RECT> = boxes
+        .iter()
+        .copied()
+        .filter(|r| r.right > r.left && r.bottom > r.top)
+        .collect();
     MARKS.with(|m| {
         let mut marks = m.borrow_mut();
-        while marks.len() < boxes.len() {
+        while marks.len() < valid.len() {
             match unsafe { make() } {
                 Some(h) => marks.push(h),
                 None => break,
@@ -99,7 +104,7 @@ pub fn show(boxes: &[RECT]) {
         }
         for (i, hwnd) in marks.iter().enumerate() {
             unsafe {
-                match boxes.get(i) {
+                match valid.get(i) {
                     Some(r) => {
                         let pad = 2;
                         let _ = SetWindowPos(
@@ -112,6 +117,7 @@ pub fn show(boxes: &[RECT]) {
                             SWP_NOACTIVATE,
                         );
                         let _ = ShowWindow(*hwnd, SW_SHOWNOACTIVATE);
+                        crate::ui::redraw_all(*hwnd);
                     }
                     None => {
                         let _ = ShowWindow(*hwnd, SW_HIDE);

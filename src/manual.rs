@@ -103,6 +103,15 @@ pub enum Command {
         wait: bool,
         requested_at: Instant,
     },
+    /// Give back the currently marked word of the active post-"Fix this field"
+    /// review (spec 6.3).
+    GiveBackReview {
+        hwnd: isize,
+        focus_generation: u64,
+        /// Keys typed meanwhile are held until this is dropped.
+        guard: crate::hook::TakeGuard,
+        requested_at: Instant,
+    },
 }
 
 /// The review the palette is showing: the field it is for, and each word
@@ -122,6 +131,285 @@ impl Drop for Pending {
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// Active post-"Fix this field" review (spec 6.3): the words fixed, their
+/// screen boxes (when the app shared them), and where each sits in the field.
+/// All word text is zeroized on drop (`FixReview`'s `Drop` + `Zeroizing`).
+struct ActiveReview {
+    review: righttype::review::FixReview,
+    boxes: Vec<Option<windows::Win32::Foundation::RECT>>,
+    expected_text: zeroize::Zeroizing<String>,
+    starts: Vec<usize>,
+}
+
+static REVIEW: Mutex<Option<ActiveReview>> = Mutex::new(None);
+/// Fast atomic gate so the keyboard hook never locks `REVIEW` when none is up.
+static REVIEW_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Set when a non-blocking close (hook thread) saw `REVIEW` contended;
+/// honoured by `sync_review_ui`, `check_review_focus`, `give_back_review`, and
+/// `review_key` as soon as the lock is next acquired.
+static REVIEW_CLOSE_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// One-shot UI-thread timer that tears down the review tint/list at 6 s.
+    static REVIEW_TIMER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub use righttype::review::ReviewKeyAction;
+
+/// Fast check for the keyboard hook: whether a post-"Fix this field" review is
+/// currently open. One relaxed atomic load.
+#[inline]
+pub fn review_active() -> bool {
+    REVIEW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Hook thread (cheap fast path, non-blocking): decide how `vk` interacts with
+/// an open post-"Fix this field" review. Never waits, never calls UIA.
+#[allow(clippy::too_many_arguments)]
+pub fn review_key(
+    vk: u16,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    win: bool,
+    repeat: bool,
+    hwnd: isize,
+    generation: u64,
+) -> ReviewKeyAction {
+    use std::sync::atomic::Ordering;
+    if !REVIEW_ACTIVE.load(Ordering::Relaxed) {
+        return ReviewKeyAction::Pass;
+    }
+    if REVIEW_CLOSE_PENDING.load(Ordering::Acquire) {
+        REVIEW_ACTIVE.store(false, Ordering::Release);
+        crate::tray::on_ui(crate::tray::UI_REVIEW_SYNC);
+        return ReviewKeyAction::Pass;
+    }
+    // Pure modifiers (Shift before Shift+Backspace, Ctrl before Ctrl+Z) keep
+    // the review open until the main key arrives.
+    if righttype::offers::is_modifier_vk(vk) {
+        return ReviewKeyAction::Pass;
+    }
+    let Ok(mut slot) = REVIEW.try_lock() else {
+        // Contended while a non-modifier key is heading to the app: end the
+        // review via the pending flag so no non-review key can reach the app
+        // with a review left open.
+        REVIEW_ACTIVE.store(false, Ordering::Release);
+        REVIEW_CLOSE_PENDING.store(true, Ordering::Release);
+        crate::tray::on_ui(crate::tray::UI_REVIEW_SYNC);
+        return ReviewKeyAction::Pass;
+    };
+    let Some(active) = slot.as_mut() else {
+        REVIEW_ACTIVE.store(false, Ordering::Release);
+        return ReviewKeyAction::Pass;
+    };
+    let outcome = righttype::review::review_key_step(
+        &mut active.review,
+        vk,
+        shift,
+        ctrl,
+        alt,
+        win,
+        repeat,
+        hwnd,
+        generation,
+        Instant::now(),
+    );
+    if outcome.close {
+        *slot = None;
+        REVIEW_ACTIVE.store(false, Ordering::Release);
+        REVIEW_CLOSE_PENDING.store(false, Ordering::Release);
+    }
+    drop(slot);
+    if outcome.sync_ui {
+        crate::tray::on_ui(crate::tray::UI_REVIEW_SYNC);
+    }
+    if let Some(note) = outcome.note {
+        crate::hook::trace_note(note);
+    }
+    outcome.action
+}
+
+/// Ask the manual worker to give back the currently marked word of the active
+/// review. Non-blocking.
+pub fn request_review_give_back(
+    hwnd: isize,
+    focus_generation: u64,
+    guard: crate::hook::TakeGuard,
+) {
+    let Some(tx) = SENDER.get() else {
+        return;
+    };
+    let _ = tx.try_send(Command::GiveBackReview {
+        hwnd,
+        focus_generation,
+        guard,
+        requested_at: Instant::now(),
+    });
+}
+
+/// Close any open field review without blocking (safe on the hook thread).
+/// If `REVIEW` is contended right now, clears `REVIEW_ACTIVE`, raises
+/// `REVIEW_CLOSE_PENDING`, and schedules `UI_REVIEW_SYNC` so the UI thread or
+/// worker finishes clearing `REVIEW` as soon as the lock is free.
+pub fn close_review() {
+    use std::sync::atomic::Ordering;
+    if !REVIEW_ACTIVE.load(Ordering::Relaxed)
+        && !REVIEW_CLOSE_PENDING.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    REVIEW_ACTIVE.store(false, Ordering::Release);
+    if let Ok(mut slot) = REVIEW.try_lock() {
+        *slot = None;
+        REVIEW_CLOSE_PENDING.store(false, Ordering::Release);
+        drop(slot);
+    } else {
+        REVIEW_CLOSE_PENDING.store(true, Ordering::Release);
+    }
+    crate::tray::on_ui(crate::tray::UI_REVIEW_SYNC);
+}
+
+/// Worker/replay/UI threads only (never the hook thread): synchronously clear
+/// any active field review and schedule UI teardown.
+fn close_review_blocking() {
+    use std::sync::atomic::Ordering;
+    if !REVIEW_ACTIVE.load(Ordering::Relaxed)
+        && !REVIEW_CLOSE_PENDING.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    REVIEW_ACTIVE.store(false, Ordering::Release);
+    if let Ok(mut slot) = REVIEW.lock() {
+        *slot = None;
+        REVIEW_CLOSE_PENDING.store(false, Ordering::Release);
+    } else {
+        REVIEW_CLOSE_PENDING.store(true, Ordering::Release);
+    }
+    crate::tray::on_ui(crate::tray::UI_REVIEW_SYNC);
+}
+
+/// UI thread: close an open field review when focus moved to another window or
+/// field. Locks `REVIEW` once to avoid TOCTOU races.
+pub fn check_review_focus() {
+    use std::sync::atomic::Ordering;
+    if !REVIEW_ACTIVE.load(Ordering::Relaxed)
+        && !REVIEW_CLOSE_PENDING.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    let fg = unsafe { GetForegroundWindow() }.0 as isize;
+    let gen = focus::generation();
+    let closed = {
+        let Ok(mut slot) = REVIEW.lock() else {
+            return;
+        };
+        let close = REVIEW_CLOSE_PENDING.swap(false, Ordering::AcqRel)
+            || slot
+                .as_ref()
+                .is_some_and(|a| !a.review.is_same_context(fg, gen));
+        if close {
+            *slot = None;
+            REVIEW_ACTIVE.store(false, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    };
+    if closed {
+        sync_review_ui();
+    }
+}
+
+fn review_timer_kill() {
+    let id = REVIEW_TIMER.with(|t| t.replace(0));
+    if id != 0 {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(None, id);
+        }
+    }
+}
+
+unsafe extern "system" fn review_timer_fired(_: HWND, _: u32, id: usize, _: u32) {
+    let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(None, id);
+    if REVIEW_TIMER.with(|t| t.get()) != id {
+        return;
+    }
+    REVIEW_TIMER.with(|t| t.set(0));
+    sync_review_ui();
+}
+
+/// UI thread: refresh or tear down the review's word tint / list fallback and
+/// its 6-second expiry timer.
+pub fn sync_review_ui() {
+    use std::sync::atomic::Ordering;
+    let fg = unsafe { GetForegroundWindow() }.0 as isize;
+    let gen = focus::generation();
+    let snapshot = {
+        let Ok(mut slot) = REVIEW.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        let open = !REVIEW_CLOSE_PENDING.swap(false, Ordering::AcqRel)
+            && slot
+                .as_ref()
+                .is_some_and(|a| a.review.is_open(now) && a.review.is_same_context(fg, gen));
+        if !open {
+            *slot = None;
+            REVIEW_ACTIVE.store(false, Ordering::Release);
+            None
+        } else {
+            let active = slot.as_ref().unwrap();
+            let marked_rect = active
+                .boxes
+                .get(active.review.marker())
+                .copied()
+                .flatten();
+            let (lines, marked_pos) = if marked_rect.is_none() {
+                active.review.list_window()
+            } else {
+                (Vec::new(), None)
+            };
+            let remain_ms = active.review.remaining_ms(now);
+            Some((marked_rect, lines, marked_pos, remain_ms))
+        }
+    };
+    match snapshot {
+        None => {
+            review_timer_kill();
+            crate::marks::clear();
+            overlay::dismiss_review();
+        }
+        Some((marked_rect, mut lines, marked_pos, remain_ms)) => {
+            review_timer_kill();
+            // Pad slightly past the 6 s boundary so SetTimer's ~15.6 ms tick
+            // granularity does not wake a few ms early and re-show the overlay.
+            let wait = remain_ms.saturating_add(25).max(50);
+            let id = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetTimer(
+                    None,
+                    0,
+                    wait,
+                    Some(review_timer_fired),
+                )
+            };
+            REVIEW_TIMER.with(|t| t.set(id));
+            if let Some(rect) = marked_rect {
+                overlay::dismiss_review();
+                crate::marks::show(&[rect]);
+            } else {
+                crate::marks::clear();
+                overlay::show_review_list(&lines, marked_pos);
+            }
+            for line in &mut lines {
+                line.zeroize();
+            }
+        }
+    }
+}
 
 static SENDER: OnceLock<Sender<Command>> = OnceLock::new();
 /// See [`set_clipboard_fallback`].
@@ -372,6 +660,7 @@ unsafe fn apply_review(keep: Vec<bool>) {
         // formatting and lets its AutoFormat rewrite every quote (Word).
         let places = repaired.places_in(&text);
         let starts = repaired.starts_in(&text);
+        let mut applied = vec![false; repaired.changes.len()];
         let mut fixed = 0usize;
         for (i, change) in repaired.changes.iter().enumerate().rev() {
             if !keep.get(i).copied().unwrap_or(false) {
@@ -411,15 +700,40 @@ unsafe fn apply_review(keep: Vec<bool>) {
                 crate::hook::trace_note("fix field: a word could not be found to fix");
                 break;
             }
+            applied[i] = true;
             fixed += 1;
         }
         if fixed > 0 {
+            let expected_text = zeroize::Zeroizing::new(repaired.with_only(&applied));
+            let mut shift: isize = 0;
+            let mut review_pairs: Vec<(String, String)> = Vec::with_capacity(fixed);
+            let mut review_starts: Vec<usize> = Vec::with_capacity(fixed);
+            for (i, change) in repaired.changes.iter().enumerate() {
+                let at = (change.start as isize + shift).max(0) as usize;
+                if applied[i] {
+                    review_pairs.push((change.original.clone(), change.fixed.clone()));
+                    review_starts.push(at);
+                } else {
+                    shift += change.original.chars().count() as isize
+                        - change.fixed.chars().count() as isize;
+                }
+            }
+            let has_box = open_post_fix_review(
+                hwnd,
+                generation,
+                text_box.as_ref(),
+                review_pairs,
+                review_starts,
+                expected_text,
+            );
             crate::stats::record_manual();
             crate::hook::trace_note("fix field: words typed over one by one");
-            overlay::show(&righttype::i18n::trf(
-                T::ToastFixedWords,
-                &[("n", &fixed.to_string())],
-            ));
+            if has_box {
+                overlay::show(&righttype::i18n::trf(
+                    T::ToastFixedWords,
+                    &[("n", &fixed.to_string())],
+                ));
+            }
         } else {
             // The app cannot find its own text: the Fix text window, where
             // nothing is typed into the app.
@@ -436,6 +750,288 @@ unsafe fn apply_review(keep: Vec<bool>) {
         c.original.zeroize();
         c.fixed.zeroize();
     }
+}
+
+/// RAII guard so every plaintext `(typed, fixed)` word pair is zeroized even
+/// on early returns in [`open_post_fix_review`].
+struct SecretPairs(Vec<(String, String)>);
+
+impl Drop for SecretPairs {
+    fn drop(&mut self) {
+        for (a, b) in &mut self.0 {
+            a.zeroize();
+            b.zeroize();
+        }
+    }
+}
+
+/// After `apply_review` fixed `pairs`: place the caret after the last fixed
+/// word (so every fixed word sits before the caret for
+/// `focus::verified_boxes_before_caret_within`), look up word rectangles, and
+/// open the 6-second review. Returns whether the initially marked word has a
+/// rectangle (false => the caret list fallback will show instead).
+unsafe fn open_post_fix_review(
+    hwnd: isize,
+    generation: u64,
+    text_box: Option<&focus::TextBox>,
+    pairs: Vec<(String, String)>,
+    starts: Vec<usize>,
+    expected_text: zeroize::Zeroizing<String>,
+) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
+    let mut pairs = SecretPairs(pairs);
+    if pairs.0.is_empty() || !same_context(hwnd, generation) {
+        return false;
+    }
+    let last_idx = pairs.0.len() - 1;
+    let last_start = starts[last_idx];
+    let last_fixed = &pairs.0[last_idx].1;
+    let last_end_chars = last_start + last_fixed.chars().count();
+    // `apply_review` replaces from last word back, leaving the caret after the
+    // first fixed word when more than one changed. Move it after the last
+    // fixed word so every fixed word sits before the caret.
+    if pairs.0.len() > 1 {
+        match text_box {
+            Some(tb) => {
+                let end_utf16: usize = expected_text
+                    .chars()
+                    .take(last_end_chars)
+                    .map(char::len_utf16)
+                    .sum();
+                let _ = tb.set_caret(end_utf16);
+            }
+            None => {
+                if let Some(last_nth) =
+                    righttype::review::verified_match_at(&expected_text, last_start, last_fixed)
+                {
+                    let placed = (0..3).any(|attempt| {
+                        if attempt > 0 {
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                        same_context(hwnd, generation)
+                            && focus::place_caret_after_in_field(last_fixed, last_nth)
+                    });
+                    let confirmed = placed
+                        && focus::text_before_caret_up_to(MAX_FIELD_CHARS)
+                            .is_some_and(|b| b.chars().count() >= last_end_chars);
+                    if !confirmed
+                        && same_context(hwnd, generation)
+                        && focus::select_in_field(last_fixed, last_nth)
+                        && selection_is(last_fixed)
+                        && same_context(hwnd, generation)
+                    {
+                        let mut down = key(VK_RIGHT.0, false);
+                        down.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+                        let mut up = key(VK_RIGHT.0, true);
+                        up.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+                        let inputs = [down, up];
+                        INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
+                        SendInput(&inputs, size_of::<INPUT>() as i32);
+                        INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    }
+    if !same_context(hwnd, generation) {
+        return false;
+    }
+    let boxes = if let Some(before) = focus::text_before_caret_up_to(MAX_FIELD_CHARS) {
+        let caret_chars = before.chars().count();
+        if expected_text.starts_with(before.as_str()) {
+            // Try grapheme-cluster offsets first (Chrome/Word count Thai base +
+            // marks as one UIA TextUnit_Character), then Rust char offsets
+            // (RichEdit/Notepad); focus verifies GetText(-1) == fixed_word so a
+            // wrong span is never tinted.
+            let items: Vec<(Vec<(usize, usize)>, zeroize::Zeroizing<String>)> = starts
+                .iter()
+                .zip(&pairs.0)
+                .map(|(&start, (_, fixed_word))| {
+                    let wlen = fixed_word.chars().count();
+                    let mut candidates = Vec::with_capacity(2);
+                    if let Some(cluster_span) =
+                        righttype::review::cluster_span_before_caret(&before, start, wlen)
+                    {
+                        candidates.push(cluster_span);
+                    }
+                    if wlen > 0 && start + wlen <= caret_chars {
+                        let char_span = (caret_chars - start, wlen);
+                        if !candidates.contains(&char_span) {
+                            candidates.push(char_span);
+                        }
+                    }
+                    (candidates, zeroize::Zeroizing::new(fixed_word.clone()))
+                })
+                .collect();
+            let got = focus::verified_boxes_before_caret_within(items, Duration::from_millis(200));
+            if got.len() == pairs.0.len() {
+                got
+            } else {
+                vec![None; pairs.0.len()]
+            }
+        } else {
+            vec![None; pairs.0.len()]
+        }
+    } else {
+        vec![None; pairs.0.len()]
+    };
+    let review = righttype::review::FixReview::new(std::mem::take(&mut pairs.0), hwnd, generation);
+    let has_box = boxes.get(review.marker()).copied().flatten().is_some();
+    if let Ok(mut slot) = REVIEW.lock() {
+        *slot = Some(ActiveReview {
+            review,
+            boxes,
+            expected_text,
+            starts,
+        });
+        REVIEW_CLOSE_PENDING.store(false, std::sync::atomic::Ordering::Release);
+        REVIEW_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+    }
+    crate::tray::on_ui(crate::tray::UI_REVIEW_SYNC);
+    has_box
+}
+
+/// Worker thread: give back the currently marked word of the active review by
+/// applying `apply_review`'s per-word replace in reverse, only after confirming
+/// the field still matches `expected_text` and holds the fixed word as a whole
+/// word at that place. Never teaches the dictionary or ledger.
+unsafe fn give_back_review(
+    hwnd: isize,
+    focus_generation: u64,
+    guard: crate::hook::TakeGuard,
+) {
+    use std::sync::atomic::Ordering;
+    let target = (|| {
+        if !same_context(hwnd, focus_generation)
+            || guard.abandoned()
+            || REVIEW_CLOSE_PENDING.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        if !release_modifiers()
+            || !same_context(hwnd, focus_generation)
+            || guard.abandoned()
+            || REVIEW_CLOSE_PENDING.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        let slot = REVIEW.lock().ok()?;
+        if REVIEW_CLOSE_PENDING.load(Ordering::Acquire) {
+            return None;
+        }
+        let active = slot.as_ref()?;
+        if !active.review.is_open(Instant::now())
+            || !active.review.is_same_context(hwnd, focus_generation)
+        {
+            return None;
+        }
+        let (idx, fixed, original) = active.review.marked()?;
+        let start = *active.starts.get(idx)?;
+        Some((
+            idx,
+            start,
+            zeroize::Zeroizing::new(fixed.to_string()),
+            zeroize::Zeroizing::new(original.to_string()),
+            active.expected_text.clone(),
+        ))
+    })();
+    let Some((idx, start_char, fixed, original, expected)) = target else {
+        close_review_blocking();
+        drop(guard);
+        return;
+    };
+    let text_box = focus::TextBox::focused().ok();
+    let field_now = match &text_box {
+        Some(tb) => tb.text(),
+        None => focus::field_text(MAX_FIELD_CHARS),
+    };
+    let verified = field_now
+        .as_deref()
+        .filter(|t| t.chars().count() <= MAX_FIELD_CHARS && t.as_str() == expected.as_str())
+        .and_then(|t| {
+            righttype::review::verified_match_at(t, start_char, &fixed).map(|nth| (t, nth))
+        });
+    let done = match (verified, &text_box) {
+        (Some((field_str, _)), Some(tb)) => {
+            let from: usize = field_str
+                .chars()
+                .take(start_char)
+                .map(char::len_utf16)
+                .sum();
+            let to = from + fixed.encode_utf16().count();
+            !guard.abandoned()
+                && same_context(hwnd, focus_generation)
+                && tb.replace_range(from, to, &fixed, &original)
+        }
+        (Some((_, nth)), None) => {
+            let selected = (0..3).any(|attempt| {
+                if attempt > 0 {
+                    thread::sleep(Duration::from_millis(150));
+                }
+                !guard.abandoned()
+                    && same_context(hwnd, focus_generation)
+                    && focus::select_in_field(&fixed, nth)
+                    && same_context(hwnd, focus_generation)
+                    && selection_is(&fixed)
+            });
+            selected
+                && !guard.abandoned()
+                && same_context(hwnd, focus_generation)
+                && crate::inject::apply(0, &original, None)
+        }
+        (None, _) => {
+            crate::hook::trace_note("review: field changed or word no longer intact, left alone");
+            false
+        }
+    };
+    drop(field_now);
+    drop(expected);
+    let close_for_held = crate::hook::review_hold_wants_close();
+    if done {
+        crate::hook::trace_note("review: gave back one fixed word");
+        if let Ok(mut slot) = REVIEW.lock() {
+            if REVIEW_CLOSE_PENDING.swap(false, Ordering::AcqRel) || close_for_held {
+                *slot = None;
+                REVIEW_ACTIVE.store(false, Ordering::Release);
+            } else if let Some(active) = slot.as_mut() {
+                if active.review.is_same_context(hwnd, focus_generation)
+                    && active.review.marker() == idx
+                {
+                    if let Some((given_idx, mut f, mut o)) = active.review.give_back() {
+                        f.zeroize();
+                        o.zeroize();
+                        let mut chars: Vec<char> = active.expected_text.chars().collect();
+                        let old_len = fixed.chars().count();
+                        let new_len = original.chars().count();
+                        let end = (start_char + old_len).min(chars.len());
+                        if start_char <= end {
+                            chars.splice(start_char..end, original.chars());
+                            active.expected_text.zeroize();
+                            active.expected_text.extend(chars.iter().copied());
+                        }
+                        chars.iter_mut().for_each(|c| *c = '\0');
+                        let delta = new_len as isize - old_len as isize;
+                        for s in active.starts.iter_mut().skip(given_idx + 1) {
+                            *s = (*s as isize + delta).max(0) as usize;
+                        }
+                        for b in active.boxes.iter_mut().skip(given_idx) {
+                            *b = None;
+                        }
+                    }
+                    if !active.review.is_open(Instant::now()) {
+                        *slot = None;
+                        REVIEW_ACTIVE.store(false, Ordering::Release);
+                    }
+                }
+            }
+        }
+    } else if let Ok(mut slot) = REVIEW.lock() {
+        *slot = None;
+        REVIEW_ACTIVE.store(false, Ordering::Release);
+        REVIEW_CLOSE_PENDING.store(false, Ordering::Release);
+    }
+    crate::tray::on_ui(crate::tray::UI_REVIEW_SYNC);
+    drop(guard);
 }
 
 /// How many times Right moves the caret past `text`: one per character, but a
@@ -670,6 +1266,12 @@ pub unsafe fn type_held(keys: &[righttype::offers::HeldKey]) {
                     inputs.push(input);
                 }
             }
+        }
+        if unicode {
+            // Replayed printable characters carry INJECT_TAG and bypass
+            // `review_key`; close any open review before they reach the app so
+            // offsets never desync and a following Left is never swallowed.
+            close_review_blocking();
         }
         for batch in inputs.chunks(REPLAY_BATCH) {
             if unicode {
@@ -975,6 +1577,14 @@ fn run(rx: Receiver<Command>) {
                 requested_at,
             } if requested_at.elapsed() <= Duration::from_secs(3) => unsafe {
                 run_macro(hwnd, steps, wait)
+            },
+            Command::GiveBackReview {
+                hwnd,
+                focus_generation,
+                guard,
+                requested_at,
+            } if requested_at.elapsed() <= Duration::from_secs(3) => unsafe {
+                give_back_review(hwnd, focus_generation, guard)
             },
             Command::TakeOffer {
                 hwnd,

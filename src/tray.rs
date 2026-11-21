@@ -648,6 +648,7 @@ pub fn run() {
                 UI_FIX_WINDOW => crate::fixer::open(),
                 UI_WELCOME_DONE => overlay::show(tr(T::WelcomeInTray)),
                 UI_IGNORED_KEYS => overlay::show(tr(T::ToastIgnoredKeys)),
+                UI_REVIEW_SYNC => crate::manual::sync_review_ui(),
                 _ => {}
             }
         }
@@ -735,6 +736,8 @@ pub const UI_FIX_WINDOW: usize = 2;
 pub const UI_WELCOME_DONE: usize = 3;
 /// Say that keys sent by other programs are ignored (nothing else arrived).
 pub const UI_IGNORED_KEYS: usize = 4;
+/// Refresh or tear down the "Fix this field" review tint / list on the UI thread.
+pub const UI_REVIEW_SYNC: usize = 5;
 static TRAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// The tray window's handle (0 before the tray is up), for finding its icon.
