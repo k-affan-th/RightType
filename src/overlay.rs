@@ -56,10 +56,11 @@ const FRAME_MS: u32 = 15;
 // Sizes in 96-DPI units; scaled for the target monitor when shown.
 const W: i32 = 116;
 const H: i32 = 34;
+const RICH_MIN_W: i32 = 180;
 const MARGIN: i32 = 12;
 /// Gap between an anchor rectangle (the caret) and the pill.
 const GAP: i32 = 6;
-const FONT_SIZE: i32 = 15;
+const FONT_SIZE: i32 = 14;
 const FONT_WEIGHT: i32 = 600;
 /// The detail line under a title.
 const DETAIL_SIZE: i32 = 13;
@@ -80,9 +81,9 @@ static REVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
-static PENDING: Mutex<Option<(String, Anchor, Style, Stamp)>> = Mutex::new(None);
+static PENDING: Mutex<Option<(String, Option<String>, Anchor, Style, Stamp)>> = Mutex::new(None);
 
-/// Bumped by every key and every full dismissal: a tag or preview asked for
+/// Bumped by every key and every full dismissal: a preview asked for
 /// before is out of date (see [`offer_pill::is_stale`]).
 static SOFT_GEN: AtomicU64 = AtomicU64::new(0);
 /// Monotonic sequence incremented whenever an overlay capsule/toast is shown.
@@ -94,16 +95,17 @@ pub fn show_seq() -> u64 {
     SHOW_SEQ.load(Ordering::Acquire)
 }
 
-/// A key of the typist's went down: tags and previews asked for earlier and
-/// not yet drawn are out of date.
+/// A key of the typist's went down: previews asked for earlier and not yet
+/// drawn are out of date, and a visible language tag switches to the shorter
+/// typing timeout (`600 ms`).
 #[inline]
 pub fn note_key() {
     SOFT_GEN.fetch_add(1, Ordering::AcqRel);
 }
 
-/// What a tag or preview request was asked at: dropped by the UI thread when
-/// older than the current generations. Offers, notices and messages carry
-/// none (they are shown even if a key came since).
+/// What a preview or review-list request was asked at: dropped by the UI
+/// thread when older than the current generations. Language tags, offers,
+/// notices and messages carry none so fast typing never drops a language tag.
 #[derive(Clone, Copy, Debug, Default)]
 struct Stamp {
     soft: Option<u64>,
@@ -115,11 +117,6 @@ impl Stamp {
     /// The stamp for a request of `style` asked now.
     fn now(style: Style) -> Stamp {
         match style {
-            Style::Badge => Stamp {
-                soft: Some(SOFT_GEN.load(Ordering::Acquire)),
-                preview: None,
-                review: None,
-            },
             Style::Preview => Stamp {
                 soft: Some(SOFT_GEN.load(Ordering::Acquire)),
                 preview: Some(PREVIEW_GENERATION.load(Ordering::Acquire)),
@@ -191,43 +188,42 @@ fn area(rc: RECT) -> Area {
 /// How the pill looks and how long it stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Style {
-    /// A message: at least [`W`] wide, held longer the longer the text.
+    /// A message: `180..=340` wide, held per Spec 6.4.
     Pill,
-    /// A short tag (`TH` / `EN`) at the caret: the small capsule, gone
-    /// quickly, so it never sits over what is being typed.
+    /// A short tag (`ไทย` / `EN`) at the caret: the small capsule (`13 px`),
+    /// `600 ms` while typing continues / `1200 ms` on pause, never dropped.
     Badge,
-    /// A short notice that a state changed what the keys do (`CAPS`, `NUM`):
-    /// the small capsule like [`Style::Badge`], but shown at every level.
+    /// A short notice that a state changed what the keys do (`CAPS`, `NUM`).
     Notice,
-    /// The preview of the word being typed (`→ สวัสดี`): the normal capsule
-    /// without a key cap, gone with the word.
+    /// The preview of the word being typed: normal capsule without key cap.
     Preview,
-    /// Something Tab takes (a ghost suggestion): looks like [`Style::Pill`]
-    /// and stays exactly as long as Tab can take it ([`OFFER_MS`]).
+    /// Something Tab takes: neutral capsule with ink edge and `Tab` key cap.
     Offer,
-    /// An offer only the Accept hotkey takes: the same capsule without the
-    /// `Tab` key cap (its text names the hotkey).
+    /// An offer only the Accept hotkey takes: ink edge without `Tab` cap.
     OfferHotkey,
+    /// Moment 02 first-fix tip (`Undo` / `ย้อนคำ` + `[Shift+Backspace]`).
+    UndoTip,
+    /// Moment 08 password / guarded-field status with leading lock icon.
+    GuardedBadge,
     /// Multi-line review fallback (`typed → fixed`, up to 8 + `+N`) at the
     /// caret when the app does not share word rectangles. Never logged in
     /// notice history.
     ReviewList,
 }
 
-/// Widest the pill gets before its text wraps onto more lines (96 dpi pixels).
-const MAX_W: i32 = 360;
-/// Side and top/bottom padding of a wrapped pill.
-const PAD_X: i32 = 16;
+/// Widest the corner message pill gets before wrapping (Spec 6.4: 180..=340 px).
+const MAX_W: i32 = 340;
+/// Side and top/bottom padding of a corner message pill (Spec 6.4: 9 / 14).
+const PAD_X: i32 = 14;
 const PAD_Y: i32 = 9;
 /// Most lines a wrapped pill shows; the rest is cut with an ellipsis.
 const MAX_LINES: i32 = 4;
-/// Corner diameter of a wrapped pill: a full pill only suits one line.
-const WRAP_CORNER: i32 = 34;
-/// The space round the icon disc (96 dpi pixels), and so what the corner
-/// radius is made of: the radius is the disc's 12 plus this.
-const INSET: i32 = 5;
+/// Corner diameter for surface radius `8 px` (`round_corners` takes diameter).
+const WRAP_CORNER: i32 = righttype::theme::radii::SURFACE * 2;
 const BADGE_MIN_W: i32 = 44;
-const BADGE_MS: u32 = righttype::offer_pill::TAG_MS;
+const BADGE_MS: u32 = righttype::offer_pill::TAG_PAUSE_MS;
+const UNDO_TIP_MS: u32 = 2400;
+const GUARDED_MS: u32 = 1800;
 /// How long an offer for Tab is shown, and can be taken.
 pub const OFFER_MS: u32 = 2000;
 /// How long the field-review list stays visible without another move.
@@ -265,19 +261,20 @@ struct Toast {
 thread_local! {
     static TOAST: RefCell<Option<Toast>> = const { RefCell::new(None) };
     static TEXT: RefCell<String> = const { RefCell::new(String::new()) };
+    static CAP_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
     static RICH: RefCell<Option<Rich>> = const { RefCell::new(None) };
     static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
     static ANIM: std::cell::Cell<Option<Anim>> = const { std::cell::Cell::new(None) };
     static OFFER: std::cell::Cell<Option<OfferLayout>> = const { std::cell::Cell::new(None) };
 }
 
-/// Where the text and the `Tab` key cap of an offer sit in the bitmap, and
-/// what the capsule is painted with.
+/// Where the text, optional lock glyph, and key cap of a capsule sit in the bitmap.
 #[derive(Clone, Copy)]
 struct OfferLayout {
     geometry: Geometry,
     palette: Palette,
     text_rc: RECT,
+    icon_rc: RECT,
     cap_rc: RECT,
     /// The text's type size.
     font: i32,
@@ -298,8 +295,18 @@ struct Anim {
     /// Which capsule this is (a message is none), for the order they replace
     /// one another in.
     kind: Option<PillKind>,
-    /// Windows has animation turned off: fade only.
+    /// Windows has animation turned off: instant show/hide.
     calm: bool,
+    enter_ms: u32,
+    exit_ms: u32,
+    /// Vertical offset direction during Enter (`-1` under, `+1` above, `0` beside/corner).
+    enter_dir: i32,
+    /// Typing generation when this capsule appeared (for LanguageTag 600 vs 1200 ms).
+    shown_soft_gen: u64,
+    /// Screen rectangle of the capsule itself for cursor-approach fast exit.
+    pill_screen_rc: Option<offer_pill::Rect>,
+    /// Initial caret rect when shown so we only exit when the caret moves toward it.
+    anchor_caret: Option<RECT>,
 }
 
 /// Record the calling thread as the one that owns the overlay window. Call once
@@ -387,13 +394,18 @@ fn ensure_created() -> bool {
                 Some(0)
             }
             WM_SHOW_TOAST => {
-                if let Some((mut text, anchor, style, stamp)) = PENDING.lock().unwrap().take() {
+                if let Some((mut text, mut cap, anchor, style, stamp)) =
+                    PENDING.lock().unwrap().take()
+                {
                     if stamp.stale() {
                         crate::hook::e2e_trace(format!("overlay request dropped stale: {style:?}"));
                     } else {
-                        unsafe { show_on_ui(hwnd, &text, anchor, style) };
+                        unsafe { show_on_ui(hwnd, &text, cap.as_deref(), anchor, style) };
                     }
                     text.zeroize();
+                    if let Some(mut c) = cap.take() {
+                        c.zeroize();
+                    }
                 }
                 Some(0)
             }
@@ -450,16 +462,31 @@ pub fn notice_at_caret(text: &str) {
 }
 
 /// Flash a short tag at the text cursor, wherever it turns out to be: found
-/// on a worker, shown after a pause in typing, and not at all where there
+/// on a worker, shown without 150 ms quiet-drop, and not at all where there
 /// is no cursor.
 pub fn badge_at_caret(text: &str) {
-    show_styled(text, Anchor::Caret, Style::Badge, true);
+    show_styled_with_cap(text, None, Anchor::Caret, Style::Badge, true);
+}
+
+/// Moment 02 first-fix tip (`label` + concentric `[keys]` cap) at the cursor.
+pub fn undo_tip_at_caret(label: &str, keys: &str) {
+    show_styled_with_cap(label, Some(keys), Anchor::Caret, Style::UndoTip, true);
+}
+
+/// Moment 08 guarded-field status with leading lock glyph at `anchor`.
+pub fn guarded_badge_at(text: &str, anchor: RECT) {
+    show_styled_with_cap(text, None, Anchor::Near(anchor), Style::GuardedBadge, true);
+}
+
+/// Moment 08 guarded-field status with leading lock glyph at the text cursor.
+pub fn guarded_notice_at_caret(text: &str) {
+    show_styled_with_cap(text, None, Anchor::Caret, Style::GuardedBadge, true);
 }
 
 /// Show the preview of the word being typed at the text cursor (the normal
 /// capsule; found on a worker and shown after a pause in typing).
 pub fn preview_at_caret(text: &str) {
-    show_styled(text, Anchor::Caret, Style::Preview, true);
+    show_styled_with_cap(text, None, Anchor::Caret, Style::Preview, true);
 }
 
 /// Show the "Fix this field" review list (`typed → fixed`, at most 8 + `+N`)
@@ -491,6 +518,16 @@ fn still_wanted(generation: u64) -> bool {
 }
 
 fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
+    show_styled_with_cap(text, None, anchor, style, defer);
+}
+
+fn show_styled_with_cap(
+    text: &str,
+    cap: Option<&str>,
+    anchor: Anchor,
+    style: Style,
+    defer: bool,
+) {
     let defer = defer || matches!(anchor, Anchor::Caret);
     if TOAST_HWND.load(Ordering::Acquire) == 0 {
         if unsafe { GetCurrentThreadId() } != UI_THREAD_ID.load(Ordering::Acquire) {
@@ -514,6 +551,7 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
         // The cursor is looked up on a worker (UI Automation can take a
         // while, and this may be the keyboard hook), then shown.
         let owned = zeroize::Zeroizing::new(text.to_string());
+        let owned_cap = cap.map(|c| zeroize::Zeroizing::new(c.to_string()));
         let generation = GENERATION.load(Ordering::Acquire);
         let preview_generation = PREVIEW_GENERATION.load(Ordering::Acquire);
         let review_generation = REVIEW_GENERATION.load(Ordering::Acquire);
@@ -539,29 +577,52 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
                 let anchor = match at {
                     Some(rc) => Anchor::Near(rc),
                     // Nothing that belongs at the cursor goes to a corner.
-                    None if soft.is_some() => return,
+                    None if soft.is_some()
+                        || matches!(style, Style::UndoTip | Style::GuardedBadge) =>
+                    {
+                        return
+                    }
                     None => Anchor::Corner,
                 };
-                dispatch(raw, &owned, anchor, style, true, stamp);
+                dispatch(
+                    raw,
+                    &owned,
+                    owned_cap.as_deref().map(|s| s.as_str()),
+                    anchor,
+                    style,
+                    true,
+                    stamp,
+                );
             }),
         });
         return;
     }
     // A request with an anchor already in hand is not a soft one: shown even
     // if a key came since.
-    dispatch(raw, text, anchor, style, defer, Stamp::default());
+    dispatch(raw, text, cap, anchor, style, defer, Stamp::default());
 }
 
 /// Show now when on the UI thread (and not told to wait), else post the
 /// request to it.
-fn dispatch(raw: isize, text: &str, anchor: Anchor, style: Style, defer: bool, stamp: Stamp) {
+fn dispatch(
+    raw: isize,
+    text: &str,
+    cap: Option<&str>,
+    anchor: Anchor,
+    style: Style,
+    defer: bool,
+    stamp: Stamp,
+) {
     let hwnd = HWND(raw as *mut c_void);
     if !defer && unsafe { GetCurrentThreadId() } == UI_THREAD_ID.load(Ordering::Acquire) {
-        unsafe { show_on_ui(hwnd, text, anchor, style) };
+        unsafe { show_on_ui(hwnd, text, cap, anchor, style) };
     } else {
-        let pending = (text.to_string(), anchor, style, stamp);
-        if let Some((mut old, _, _, _)) = PENDING.lock().unwrap().replace(pending) {
+        let pending = (text.to_string(), cap.map(str::to_string), anchor, style, stamp);
+        if let Some((mut old, mut old_cap, _, _, _)) = PENDING.lock().unwrap().replace(pending) {
             old.zeroize();
+            if let Some(mut c) = old_cap.take() {
+                c.zeroize();
+            }
         }
         unsafe {
             let _ = PostMessageW(hwnd, WM_SHOW_TOAST, WPARAM(0), LPARAM(0));
@@ -586,8 +647,11 @@ pub fn announce(text: &str) {
 pub fn dismiss() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
     SOFT_GEN.fetch_add(1, Ordering::AcqRel);
-    if let Some((mut text, _, _, _)) = PENDING.lock().unwrap().take() {
+    if let Some((mut text, mut cap, _, _, _)) = PENDING.lock().unwrap().take() {
         text.zeroize();
+        if let Some(mut c) = cap.take() {
+            c.zeroize();
+        }
     }
     let raw = TOAST_HWND.load(Ordering::Acquire);
     if raw == 0 {
@@ -659,11 +723,13 @@ fn pill_kind(style: Style) -> Option<PillKind> {
     match style {
         Style::Pill | Style::ReviewList => None,
         Style::Badge => Some(PillKind::LanguageTag),
-        Style::Notice => Some(PillKind::Notice),
+        Style::Notice | Style::GuardedBadge => Some(PillKind::Notice),
         Style::Preview => Some(PillKind::Preview),
         // Which offer it is does not matter here: all of them outrank a
         // tag and a preview, and the newest of two offers wins.
-        Style::Offer | Style::OfferHotkey => Some(PillKind::Offer(OfferKind::WrongLayout)),
+        Style::Offer | Style::OfferHotkey | Style::UndoTip => {
+            Some(PillKind::Offer(OfferKind::WrongLayout))
+        }
     }
 }
 
@@ -704,9 +770,8 @@ unsafe fn tick(hwnd: HWND) {
         return;
     };
     let elapsed = a.since.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    // The pointer on the pill keeps it there (and brings it back if it was
-    // already leaving): a message takes as long to read as it takes.
-    if a.phase != motion::Phase::Enter && pointer_on(hwnd) {
+    // Pointer hover keeps corner messages legible; cursor capsules step aside.
+    if a.kind.is_none() && a.phase != motion::Phase::Enter && pointer_on(hwnd) {
         if a.phase == motion::Phase::Exit {
             present(hwnd, a.x, a.y, 255);
         }
@@ -716,6 +781,28 @@ unsafe fn tick(hwnd: HWND) {
         return;
     }
     if a.phase == motion::Phase::Hold {
+        // Language tag switches from 1200 ms pause timeout to 600 ms once typing continues.
+        if a.kind == Some(PillKind::LanguageTag)
+            && SOFT_GEN.load(Ordering::Acquire) > a.shown_soft_gen
+            && a.hold_ms > offer_pill::TAG_TYPING_MS
+        {
+            a.hold_ms = offer_pill::TAG_TYPING_MS;
+            ANIM.with(|c| c.set(Some(a)));
+        }
+        // If the text cursor moves onto or within 8 px of a cursor capsule, leave in 83 ms.
+        if let (Some(pill_rc), Some(init_c)) = (a.pill_screen_rc, a.anchor_caret) {
+            if a.kind.is_some() {
+                if let Some(c) = crate::caret::caret_rect() {
+                    if c != init_c && offer_pill::cursor_approaches(pill_rc, area(c), a.dpi) {
+                        a.phase = motion::Phase::Exit;
+                        a.since = std::time::Instant::now();
+                        a.exit_ms = motion::DUR_INSTANT_MS;
+                        ANIM.with(|c| c.set(Some(a)));
+                        return;
+                    }
+                }
+            }
+        }
         if elapsed >= a.hold_ms {
             a.phase = motion::Phase::Exit;
             a.since = std::time::Instant::now();
@@ -723,8 +810,8 @@ unsafe fn tick(hwnd: HWND) {
         }
         return;
     }
-    let f = motion::frame_for(a.phase, elapsed, a.calm);
-    let drop = (f.drop_px * a.dpi as f32 / 96.0).round() as i32;
+    let f = motion::frame_with_durations(a.phase, elapsed, a.enter_ms, a.exit_ms, a.calm);
+    let drop = a.enter_dir * (f.drop_px * a.dpi as f32 / 96.0).round() as i32;
     let slide = if a.slide {
         (f.slide_px * a.dpi as f32 / 96.0).round() as i32
     } else {
@@ -743,7 +830,13 @@ unsafe fn tick(hwnd: HWND) {
     }
 }
 
-unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
+unsafe fn show_on_ui(
+    hwnd: HWND,
+    text: &str,
+    cap: Option<&str>,
+    anchor: Anchor,
+    style: Style,
+) {
     // The cursor of a `Caret` anchor is found on a worker before this runs
     // (see `show_styled`); one that gets here unresolved goes to the corner.
     let anchor = match anchor {
@@ -770,11 +863,12 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         t.zeroize();
         *t = text.to_string();
     });
-    // Width grows with the message (suggestion previews are longer than the
-    // original mode labels) but stays a compact pill.
-    // Measured, not estimated: Thai tone marks and vowels take no width.
+    CAP_TEXT.with(|c| {
+        let mut c = c.borrow_mut();
+        c.zeroize();
+        *c = cap.unwrap_or(CAP_LABEL).to_string();
+    });
     let monitor = match anchor {
-        // (Caret was resolved above.)
         Anchor::Corner | Anchor::Caret => {
             MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY)
         }
@@ -789,10 +883,10 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
     let dpi = crate::ui::monitor_dpi(monitor);
     DPI.store(dpi, Ordering::Relaxed);
     let min_w = px_at(
-        if matches!(style, Style::Badge | Style::Notice) {
-            BADGE_MIN_W
-        } else {
-            W
+        match style {
+            Style::Badge | Style::Notice => BADGE_MIN_W,
+            Style::Pill => RICH_MIN_W,
+            _ => W,
         },
         dpi,
     );
@@ -800,8 +894,6 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
     let max_w = px_at(MAX_W, dpi).min((wa.right - wa.left - 2 * px_at(MARGIN, dpi)).max(min_w));
     let one_line =
         crate::ui::text_width_at(text, FONT_SIZE, FONT_WEIGHT, dpi) + px_at(2 * PAD_X, dpi);
-    // One line when it fits: the full pill. Longer text wraps inside a
-    // narrower, taller rounded rectangle instead of running out of a pill.
     let rich = (style == Style::Pill).then(|| {
         let n = notice::compose(text);
         notice::record(&n);
@@ -809,11 +901,17 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
     });
     let capsule = matches!(
         style,
-        Style::Offer | Style::OfferHotkey | Style::Badge | Style::Notice | Style::Preview
+        Style::Offer
+            | Style::OfferHotkey
+            | Style::UndoTip
+            | Style::Badge
+            | Style::Notice
+            | Style::Preview
+            | Style::GuardedBadge
     );
-    let offer = capsule.then(|| offer_layout(text, style, anchor, wa, dpi));
-    OFFER.with(|o| o.set(offer.map(|(layout, _)| layout)));
-    let (w, h, corner, wrapped) = if let Some((layout, _)) = &offer {
+    let offer = capsule.then(|| offer_layout(text, cap, style, anchor, wa, dpi));
+    OFFER.with(|o| o.set(offer.map(|(layout, _, _, _)| layout)));
+    let (w, h, corner, wrapped) = if let Some((layout, _, _, _)) = &offer {
         RICH.with(|r| *r.borrow_mut() = None);
         (
             layout.geometry.w,
@@ -853,9 +951,13 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
     };
     WRAPPED.store(wrapped, Ordering::Relaxed);
     REVIEW_LIST.store(style == Style::ReviewList, Ordering::Relaxed);
-    let (x, y) = match &offer {
-        Some((_, at)) => *at,
-        None => place(monitor, anchor, w, h, dpi),
+    let ((x, y), pill_screen_rc, enter_dir) = match &offer {
+        Some((_, at, pill_rc, dir)) => (*at, *pill_rc, *dir),
+        None => (place(monitor, anchor, w, h, dpi), None, 0),
+    };
+    let anchor_caret = match anchor {
+        Anchor::Near(rc) | Anchor::WordStart(rc) => Some(rc),
+        _ => None,
     };
     // For the real-app capture: what was shown, where, and by which cursor.
     crate::hook::e2e_trace(format!(
@@ -869,15 +971,17 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
     let hold = match style {
         Style::Pill => rich.as_ref().map_or(SHOW_MS_BASE, notice::hold_ms),
         Style::Badge | Style::Notice => BADGE_MS,
-        // The preview goes with the word (it is taken down), or after a
-        // moment if nothing takes it down.
-        Style::Preview => OFFER_MS,
-        Style::Offer | Style::OfferHotkey => OFFER_MS,
+        Style::UndoTip => UNDO_TIP_MS,
+        Style::GuardedBadge => GUARDED_MS,
+        Style::Preview | Style::Offer | Style::OfferHotkey => OFFER_MS,
         Style::ReviewList => REVIEW_MS,
     };
     STYLE.store(false, Ordering::Relaxed);
-    // Already on screen (and not leaving): move and hold again, without
-    // fading in a second time — a flicker on every keystroke otherwise.
+    let enter_ms = if style == Style::Pill && matches!(anchor, Anchor::Corner) {
+        motion::DUR_GENTLE_MS
+    } else {
+        motion::ENTER_MS
+    };
     let showing = ANIM
         .with(|c| c.get())
         .is_some_and(|a| a.phase != motion::Phase::Exit);
@@ -892,13 +996,18 @@ unsafe fn show_on_ui(hwnd: HWND, text: &str, anchor: Anchor, style: Style) {
         x,
         y,
         dpi,
-        // Only a message slides in; a capsule fades and moves two pixels.
         slide: matches!(anchor, Anchor::Corner) && style == Style::Pill,
         kind,
         calm: !client_animation_on(),
+        enter_ms,
+        exit_ms: motion::EXIT_MS,
+        enter_dir,
+        shown_soft_gen: SOFT_GEN.load(Ordering::Acquire),
+        pill_screen_rc,
+        anchor_caret,
     };
-    let first = motion::frame_for(anim.phase, 0, anim.calm);
-    let drop = (first.drop_px * dpi as f32 / 96.0).round() as i32;
+    let first = motion::frame_with_durations(anim.phase, 0, anim.enter_ms, anim.exit_ms, anim.calm);
+    let drop = anim.enter_dir * (first.drop_px * dpi as f32 / 96.0).round() as i32;
     let slide = if anim.slide {
         (first.slide_px * dpi as f32 / 96.0).round() as i32
     } else {
@@ -945,24 +1054,19 @@ impl Rich {
     }
 }
 
-/// Lay out a message: an icon disc, a title, and under it the detail. One
-/// short line is a full pill; anything taller is a rounded rectangle. Returns
-/// width, height, corner diameter and the layout.
+/// Lay out a corner message: 16 px icon glyph coloured by kind, Title 14/600,
+/// optional Detail 13/400, radius `8 px`, width `180..=340`, padding `9 / 14`.
 unsafe fn rich_layout(
     n: &notice::Notice,
     min_w: i32,
     max_w: i32,
     dpi: u32,
 ) -> (i32, i32, i32, Rich) {
-    // Corners are concentric with the icon: the pill's corner radius is the
-    // icon's radius plus the gap kept round it, and that gap is the same above
-    // and to the left of the icon, so the corner arc and the disc share a
-    // centre in a pill of one line and of several alike.
-    let inset = px_at(INSET, dpi);
-    let pad_l = inset;
-    let icon_d = px_at(24, dpi);
+    let pad_l = px_at(PAD_X, dpi);
+    let pad_y = px_at(PAD_Y, dpi);
+    let icon_d = px_at(16, dpi);
     let gap = px_at(10, dpi);
-    let pad_r = px_at(16, dpi);
+    let pad_r = px_at(PAD_X, dpi);
     let line_gap = px_at(2, dpi);
     let min_h = px_at(H, dpi);
     let text_max = (max_w - pad_l - icon_d - gap - pad_r).max(px_at(80, dpi));
@@ -972,27 +1076,23 @@ unsafe fn rich_layout(
         .as_deref()
         .map_or(0, |d| crate::ui::text_width_at(d, DETAIL_SIZE, 400, dpi));
     let text_w = title_w.max(detail_w).min(text_max);
-    let w = (pad_l + icon_d + gap + text_w + pad_r).max(min_w);
+    let w = (pad_l + icon_d + gap + text_w + pad_r).clamp(min_w, max_w);
 
     let (title_all, title_line) = wrapped_height(&n.title, text_w, FONT_SIZE, FONT_WEIGHT, dpi);
     let title_h = title_all.min(title_line * 2);
+    let title_lines = ((title_h + title_line - 1) / title_line.max(1)).clamp(1, 2);
+    let rem_lines = (3 - title_lines).max(1);
     let detail_h = n.detail.as_deref().map_or(0, |d| {
         let (all, line) = wrapped_height(d, text_w, DETAIL_SIZE, 400, dpi);
-        all.min(line * 2)
+        all.min(line * rem_lines)
     });
     let single = detail_h == 0 && title_h <= title_line;
     let block = title_h + if detail_h > 0 { line_gap + detail_h } else { 0 };
-    // The text's first line sits level with the icon's centre; the same space
-    // is kept under the last line.
-    let text_top = inset + ((icon_d - title_line) / 2).max(0);
-    let h = (block + 2 * text_top).max(min_h);
+    let h = (block + 2 * pad_y).max(min_h);
     let corner = px_at(WRAP_CORNER, dpi).min(h);
     let text_left = pad_l + icon_d + gap;
-    let (title_top, icon_top) = if single {
-        ((h - title_h) / 2, (h - icon_d) / 2)
-    } else {
-        (text_top, inset)
-    };
+    let title_top = if single { (h - title_h) / 2 } else { pad_y };
+    let icon_top = title_top + ((title_line - icon_d) / 2).max(0);
     let rect = |l: i32, t: i32, r: i32, b: i32| RECT {
         left: l,
         top: t,
@@ -1058,8 +1158,8 @@ fn place(monitor: HMONITOR, anchor: Anchor, w: i32, h: i32, dpi: u32) -> (i32, i
 /// The widest an offer's text gets before it is cut with an ellipsis.
 const OFFER_MAX_W: i32 = 480;
 const OFFER_FONT: i32 = 14;
-/// The language tag's type, in the small capsule.
-const TAG_FONT: i32 = 12;
+/// The language tag's type, in the small capsule (`13 px` Thai floor).
+const TAG_FONT: i32 = 13;
 const CAP_FONT: i32 = 12;
 const CAP_LABEL: &str = "Tab";
 
@@ -1072,85 +1172,49 @@ fn offer_label(text: &str) -> &str {
     }
 }
 
-/// The colour of the text box at `rc`: what most of a few points on it show.
-/// `None` when the screen cannot be read.
-unsafe fn background_at(rc: RECT) -> Option<(u8, u8, u8)> {
-    use windows::Win32::Graphics::Gdi::GetPixel;
-    let x = rc.left + 3;
-    let (top, bottom) = (rc.top + 1, (rc.bottom - 2).max(rc.top + 1));
-    let points = [
-        (x, top),
-        (x, bottom),
-        (x + 2, top),
-        (x + 2, bottom),
-        (x + 1, (top + bottom) / 2),
-    ];
-    let screen = GetDC(None);
-    let mut seen: Vec<(u32, u8)> = Vec::new();
-    for (px, py) in points {
-        let colour = GetPixel(screen, px, py).0;
-        if colour == 0xFFFF_FFFF {
-            continue;
-        }
-        match seen.iter_mut().find(|(c, _)| *c == colour) {
-            Some((_, n)) => *n += 1,
-            None => seen.push((colour, 1)),
-        }
-    }
-    ReleaseDC(None, screen);
-    let (colour, _) = seen.into_iter().max_by_key(|(_, n)| *n)?;
-    // COLORREF is 0x00BBGGRR.
-    Some((colour as u8, (colour >> 8) as u8, (colour >> 16) as u8))
-}
-
-/// Lay out a capsule: `text` at its left and, for an offer, a `Tab` key cap
-/// after it (the preview is the same capsule without one; the language tag
-/// the small one). Returns the layout (bitmap coordinates, the bitmap being
-/// the capsule plus room for its shadow) and the screen position of that
-/// bitmap. Where it goes is [`offer_pill::place_pill`]'s: above the line with
-/// the gap the spec asks for, below it when there is no room above.
+/// Lay out a capsule: optional lock glyph, `text`, and optional key cap.
+/// Returns the bitmap layout, screen top-left of the bitmap, capsule screen
+/// rectangle (for cursor approach), and enter-travel sign.
 unsafe fn offer_layout(
     text: &str,
+    cap: Option<&str>,
     style: Style,
     anchor: Anchor,
     wa: RECT,
     dpi: u32,
-) -> (OfferLayout, (i32, i32)) {
-    let (size, font, with_cap) = match style {
-        Style::Badge | Style::Notice => (CapsuleSize::Small, TAG_FONT, false),
-        Style::Preview | Style::OfferHotkey => (CapsuleSize::Normal, OFFER_FONT, false),
-        _ => (CapsuleSize::Normal, OFFER_FONT, true),
+) -> (OfferLayout, (i32, i32), Option<offer_pill::Rect>, i32) {
+    let (size, font, with_cap, with_lock) = match style {
+        Style::Badge | Style::Notice => (CapsuleSize::Small, TAG_FONT, false, false),
+        Style::GuardedBadge => (CapsuleSize::Normal, OFFER_FONT, false, true),
+        Style::Preview | Style::OfferHotkey => (CapsuleSize::Normal, OFFER_FONT, false, false),
+        Style::Offer | Style::UndoTip => (CapsuleSize::Normal, OFFER_FONT, true, false),
+        Style::Pill | Style::ReviewList => (CapsuleSize::Normal, OFFER_FONT, false, false),
     };
+    let cap_str = cap.unwrap_or(CAP_LABEL);
     let cap_w =
-        with_cap.then(|| crate::ui::text_width_at(CAP_LABEL, CAP_FONT, FONT_WEIGHT, dpi) + px_at(14, dpi));
-    // The widest text: the capsule's other parts come off the room.
-    let probe = offer_pill::capsule_layout(0, cap_w, size, dpi);
+        with_cap.then(|| crate::ui::text_width_at(cap_str, CAP_FONT, FONT_WEIGHT, dpi) + px_at(14, dpi));
+    let lock_glyph_ok = with_lock && crate::ui::make_icon_font_at(13, dpi).is_some_and(|f| {
+        let _ = DeleteObject(HGDIOBJ(f.0));
+        true
+    });
+    let (icon_w, icon_gap) = if lock_glyph_ok {
+        (px_at(13, dpi), px_at(8, dpi))
+    } else {
+        (0, 0)
+    };
+    let probe = offer_pill::capsule_layout(icon_w + icon_gap, cap_w, size, dpi);
     let max_w = px_at(OFFER_MAX_W, dpi).min((wa.right - wa.left - 2 * px_at(MARGIN, dpi)).max(0));
     let text_max = (max_w - (probe.geometry.pill.right - probe.geometry.pill.left)).max(px_at(40, dpi));
     let text_w = crate::ui::text_width_at(text, font, FONT_WEIGHT, dpi).min(text_max);
-    let capsule = offer_pill::capsule_layout(text_w, cap_w, size, dpi);
+    let capsule = offer_pill::capsule_layout(icon_w + icon_gap + text_w, cap_w, size, dpi);
     let geometry = capsule.geometry;
     let (pill_w, pill_h) = (
         geometry.pill.right - geometry.pill.left,
         geometry.pill.bottom - geometry.pill.top,
     );
 
-    // The text box's colour decides the lit edge; the app's theme stands in
-    // when the screen cannot be read.
-    let rect = match anchor {
-        Anchor::Near(rc) | Anchor::WordStart(rc) => Some(rc),
-        _ => None,
-    };
-    let background = rect.and_then(|rc| background_at(rc));
-    let dark_box = match background {
-        Some((r, g, b)) => (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 128,
-        None => crate::ui::is_dark(),
-    };
-    let accent = righttype::liquid_ink::accent_for(Some(background.unwrap_or(if dark_box {
-        (0, 0, 0)
-    } else {
-        (255, 255, 255)
-    })));
+    let actionable = matches!(style, Style::Offer | Style::OfferHotkey | Style::UndoTip);
+    let offer_edge = righttype::theme::rgb_bytes(crate::ui::pal().offer_edge);
     let contrast = crate::ui::high_contrast().then(|| {
         use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT};
         let rgb = |c: u32| {
@@ -1165,7 +1229,7 @@ unsafe fn offer_layout(
             text: rgb(GetSysColor(COLOR_WINDOWTEXT)),
         }
     });
-    let palette = offer_pill::palette(offer_style(), dark_box, accent, contrast);
+    let palette = offer_pill::palette_for(offer_style(), actionable, offer_edge, contrast);
 
     let rc = |a: Area| RECT {
         left: a.left,
@@ -1173,41 +1237,62 @@ unsafe fn offer_layout(
         right: a.right,
         bottom: a.bottom,
     };
+    let icon_rc = if icon_w > 0 {
+        RECT {
+            left: capsule.text.left,
+            top: capsule.text.top,
+            right: capsule.text.left + icon_w,
+            bottom: capsule.text.bottom,
+        }
+    } else {
+        RECT::default()
+    };
+    let text_rc = RECT {
+        left: capsule.text.left + icon_w + icon_gap,
+        ..rc(capsule.text)
+    };
     let layout = OfferLayout {
         geometry,
         palette,
-        text_rc: rc(capsule.text),
+        text_rc,
+        icon_rc,
         cap_rc: rc(geometry.cap),
         font,
     };
 
     let work = area(wa);
-    let at = match anchor {
-        // The word's start: the capsule's left edge is there.
+    let (pill_screen, enter_dir) = match anchor {
         Anchor::WordStart(r) => {
             let field = crate::caret::field_rect(r).map(area);
             let p = offer_pill::place_pill_in(r.left, area(r), (pill_w, pill_h), work, dpi, field);
-            (p.left, p.top)
+            (Some(p), offer_pill::enter_direction_sign(p, area(r)))
         }
-        // No word start known: the capsule's right edge is at the cursor.
         Anchor::Near(r) => {
             let field = crate::caret::field_rect(r).map(area);
-            let p = offer_pill::place_pill_in(
-                r.left - pill_w,
-                area(r),
-                (pill_w, pill_h),
-                work,
-                dpi,
-                field,
-            );
-            (p.left, p.top)
+            let word_x = if style == Style::GuardedBadge {
+                (r.left - pill_w).max(work.left)
+            } else {
+                r.left
+            };
+            let p = offer_pill::place_pill_in(word_x, area(r), (pill_w, pill_h), work, dpi, field);
+            (Some(p), offer_pill::enter_direction_sign(p, area(r)))
         }
         Anchor::Corner | Anchor::Caret => {
             let m = px_at(MARGIN, dpi);
-            (wa.right - pill_w - m, wa.bottom - pill_h - m)
+            let p = Area {
+                left: wa.right - pill_w - m,
+                top: wa.bottom - pill_h - m,
+                right: wa.right - m,
+                bottom: wa.bottom - m,
+            };
+            (Some(p), 0)
         }
     };
-    (layout, (at.0 - geometry.pill.left, at.1 - geometry.pill.top))
+    let at = match pill_screen {
+        Some(p) => (p.left - geometry.pill.left, p.top - geometry.pill.top),
+        None => (0, 0),
+    };
+    (layout, at, pill_screen, enter_dir)
 }
 
 /// Paint an offer into the bitmap at `bits`: GDI draws the glyphs white on
@@ -1219,6 +1304,21 @@ unsafe fn render_offer(hdc: HDC, layout: &OfferLayout, bits: *mut u8) {
     px.fill(0);
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, COLORREF(0x00FF_FFFF));
+    if layout.icon_rc.right > layout.icon_rc.left {
+        if let Some(icon_font) = crate::ui::make_icon_font_at(13, dpi) {
+            let old = SelectObject(hdc, HGDIOBJ(icon_font.0));
+            let mut units: Vec<u16> = icons::PRIVACY.to_string().encode_utf16().collect();
+            let mut rc = layout.icon_rc;
+            DrawTextW(
+                hdc,
+                &mut units,
+                &mut rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(hdc, old);
+            let _ = DeleteObject(HGDIOBJ(icon_font.0));
+        }
+    }
     let draw = |text: &str, size: i32, mut rc: RECT, flags| {
         if text.is_empty() {
             return;
@@ -1240,12 +1340,14 @@ unsafe fn render_offer(hdc: HDC, layout: &OfferLayout, bits: *mut u8) {
         )
     });
     if layout.cap_rc.right > layout.cap_rc.left {
-        draw(
-            CAP_LABEL,
-            CAP_FONT,
-            layout.cap_rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+        CAP_TEXT.with(|c| {
+            draw(
+                &c.borrow(),
+                CAP_FONT,
+                layout.cap_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        });
     }
     let _ = GdiFlush();
     let mut mask: Vec<u8> = px
@@ -1260,7 +1362,7 @@ unsafe fn render_offer(hdc: HDC, layout: &OfferLayout, bits: *mut u8) {
 }
 
 /// Draw the whole pill, `w`×`h`, opaque, into `hdc`.
-unsafe fn render(hdc: HDC, w: i32, h: i32, bits: *mut u8) {
+unsafe fn render(hdc: HDC, w: i32, h: i32, _bits: *mut u8) {
     let mut rc = RECT {
         left: 0,
         top: 0,
@@ -1268,10 +1370,11 @@ unsafe fn render(hdc: HDC, w: i32, h: i32, bits: *mut u8) {
         bottom: h,
     };
 
-    // Dark pill; the TH / EN / CAPS tags each in a colour of their own, so
-    // the language reads at a glance (COLORREF is 0x00BBGGRR).
     let (fill, edge, ink) = if crate::ui::high_contrast() {
         contrast_colours(STYLE.load(Ordering::Relaxed))
+    } else if RICH.with(|r| r.borrow().is_some()) {
+        // Spec Section 11: neutral #5C5B63 corner message with white text (COLORREF 0x00BBGGRR).
+        (0x0063_5B5C, 0x008E_8D95, 0x00FF_FFFF)
     } else {
         let (fill, edge) = TEXT.with(|t| tag_colours(&t.borrow(), STYLE.load(Ordering::Relaxed)));
         (fill, edge, 0x00FF_FFFF)
@@ -1279,27 +1382,20 @@ unsafe fn render(hdc: HDC, w: i32, h: i32, bits: *mut u8) {
     let brush = CreateSolidBrush(COLORREF(fill));
     FillRect(hdc, &rc, brush);
     let _ = DeleteObject(HGDIOBJ(brush.0));
-    // Flat: no lit edge round the pill. Only High Contrast draws one, as the
-    // theme asks, since there the fill alone would not show where it ends.
     if crate::ui::high_contrast() {
         let border = CreateSolidBrush(COLORREF(edge));
         FrameRect(hdc, &rc, border);
+        let inner = RECT {
+            left: rc.left + 1,
+            top: rc.top + 1,
+            right: (rc.right - 1).max(rc.left),
+            bottom: (rc.bottom - 1).max(rc.top),
+        };
+        FrameRect(hdc, &inner, border);
         let _ = DeleteObject(HGDIOBJ(border.0));
     }
 
-    // The icon disc goes straight into the pixels, smooth at its edge; the
-    // glyph and text are drawn over it.
-    if !crate::ui::high_contrast() {
-        RICH.with(|r| {
-            if let Some(rich) = r.borrow().as_ref() {
-                let _ = GdiFlush();
-                let px = std::slice::from_raw_parts_mut(bits, (w * h * 4) as usize);
-                blend_disc(px, w, h, rich.icon, kind_colours(rich.kind).0);
-            }
-        });
-    }
-
-    // White, centred text in the interface typeface.
+    // White text in the interface typeface (Spec 6.4: 16 px icon glyph coloured by kind, no disc).
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, COLORREF(ink));
     let font = crate::ui::make_font_at(FONT_SIZE, FONT_WEIGHT, DPI.load(Ordering::Relaxed));
@@ -1377,6 +1473,7 @@ fn coverage(x: i32, y: i32, w: i32, h: i32, r: f32) -> f32 {
 /// Paint a disc filling `icon` (a square) into `px` (BGRA, `w`×`h`) in
 /// `colour` (a COLORREF), blending the edge pixels by how much of each the
 /// disc covers.
+#[cfg(test)]
 fn blend_disc(px: &mut [u8], w: i32, h: i32, icon: RECT, colour: u32) {
     let r = (icon.right - icon.left) as f32 / 2.0;
     let (cx, cy) = (icon.left as f32 + r, icon.top as f32 + r);
@@ -1401,19 +1498,26 @@ fn blend_disc(px: &mut [u8], w: i32, h: i32, icon: RECT, colour: u32) {
 }
 
 /// Give every pixel of `px` (BGRA, `w`×`h`, drawn opaque) its alpha from
-/// [`coverage`] and premultiply its colour by it.
-fn round_corners(px: &mut [u8], w: i32, h: i32, corner: i32) {
+/// [`coverage`] scaled by `opacity` (0..=255) and premultiply its colour by it.
+fn round_corners_alpha(px: &mut [u8], w: i32, h: i32, corner: i32, opacity: u8) {
     let r = corner as f32 / 2.0;
+    let op = opacity as u32;
     for y in 0..h {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
-            let a = (coverage(x, y, w, h, r) * 255.0).round() as u32;
+            let cov = (coverage(x, y, w, h, r) * 255.0).round() as u32;
+            let a = (cov * op + 127) / 255;
             for c in &mut px[i..i + 3] {
                 *c = (*c as u32 * a / 255) as u8;
             }
             px[i + 3] = a as u8;
         }
     }
+}
+
+#[cfg(test)]
+fn round_corners(px: &mut [u8], w: i32, h: i32, corner: i32) {
+    round_corners_alpha(px, w, h, corner, 255);
 }
 
 /// Draw the pill into a new surface of `w`×`h` with corner diameter `corner`.
@@ -1446,11 +1550,17 @@ unsafe fn build_surface(w: i32, h: i32, corner: i32) -> Option<Surface> {
         render_offer(dc, &layout, bits as *mut u8);
     } else {
         render(dc, w, h, bits as *mut u8);
-        round_corners(
+        let opacity = if !crate::ui::high_contrast() && RICH.with(|r| r.borrow().is_some()) {
+            (255.0 * righttype::theme::capsule::TOAST_ALPHA).round() as u8
+        } else {
+            255
+        };
+        round_corners_alpha(
             std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize),
             w,
             h,
             corner,
+            opacity,
         );
     }
     Some(Surface { dc, bmp, old, w, h })
@@ -1493,15 +1603,14 @@ unsafe fn paint(hwnd: HWND) {
     let _ = EndPaint(hwnd, &ps);
 }
 
-/// The icon disc and glyph colours of a kind, as COLORREFs: the disc fill and
-/// the glyph on it.
-fn kind_colours(kind: Kind) -> (u32, u32) {
+/// The icon glyph colour (COLORREF `0x00BBGGRR`) for each corner-message kind
+/// on `#5C5B63` neutral fill (Spec 6.4).
+fn kind_glyph_colour(kind: Kind) -> u32 {
     match kind {
-        Kind::Done => (0x003E_6B2F, 0x00E0_F5D9),
-        Kind::Undo => (0x0014_5A7A, 0x00B7_E9FB),
-        Kind::Info => (0x0080_4D25, 0x00FB_E6D6),
-        Kind::Attention => (0x0016_3A8A, 0x00CB_DCFD),
-        Kind::Problem => (0x0024_248A, 0x00D3_D3FB),
+        Kind::Done | Kind::Info => crate::ui::colorref(crate::ui::pal().offer_edge).0,
+        Kind::Undo => 0x00E8_E4E4,
+        Kind::Attention => 0x005B_B9F0,
+        Kind::Problem => 0x008F_9CFF,
     }
 }
 
@@ -1515,16 +1624,16 @@ fn kind_glyph(kind: Kind) -> char {
     }
 }
 
-/// Draw a message pill's icon, title and detail on the dark pill.
+/// Draw a corner message's 16 px icon glyph (coloured by kind), title, and detail.
 unsafe fn draw_rich(hdc: HDC, rich: &Rich, ink: u32, high_contrast: bool) {
     let dpi = DPI.load(Ordering::Relaxed);
     let glyph_ink = if high_contrast {
         ink
     } else {
-        kind_colours(rich.kind).1
+        kind_glyph_colour(rich.kind)
     };
     let i = rich.icon;
-    if let Some(font) = crate::ui::make_icon_font(13) {
+    if let Some(font) = crate::ui::make_icon_font_at(16, dpi) {
         let old = SelectObject(hdc, HGDIOBJ(font.0));
         SetTextColor(hdc, COLORREF(glyph_ink));
         let mut glyph: Vec<u16> = kind_glyph(rich.kind).to_string().encode_utf16().collect();
@@ -1553,7 +1662,7 @@ unsafe fn draw_rich(hdc: HDC, rich: &Rich, ink: u32, high_contrast: bool) {
         draw(&rich.title, FONT_SIZE, FONT_WEIGHT, ink, rich.title_rc);
     }
     if let Some(detail) = rich.detail.as_deref() {
-        let dim = if high_contrast { ink } else { 0x00C0_B9B9 };
+        let dim = if high_contrast { ink } else { 0x00E8_E4E4 };
         draw(detail, DETAIL_SIZE, 400, dim, rich.detail_rc);
     }
 }
@@ -1660,6 +1769,7 @@ unsafe fn hide(hwnd: HWND) {
     });
     // A suggestion preview is typed content: do not keep it past its display.
     TEXT.with(|t| t.borrow_mut().zeroize());
+    CAP_TEXT.with(|c| c.borrow_mut().zeroize());
     OFFER.with(|o| o.set(None));
     REVIEW_LIST.store(false, Ordering::Relaxed);
     RICH.with(|r| {

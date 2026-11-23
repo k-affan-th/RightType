@@ -21,7 +21,7 @@
 //! - Positions are clamped to the virtual screen; a cursor that jumps more
 //!   than [`CARET_JUMP_THRESHOLD_PX`] cancels the morph.
 
-use std::sync::atomic::{AtomicBool as StillFlag, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool as StillFlag, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroize;
 
@@ -205,34 +205,57 @@ pub fn render_morph_frame(
 /// How a correction is shown. The user picks one in Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InkStyle {
-    /// A band of light runs across the corrected word once. The default:
-    /// it hides nothing and needs to know nothing about the app.
-    Shine,
-    /// The corrected word fades in.
-    Fade,
-    /// The corrected word is revealed by a soft edge, left to right.
-    Wipe,
-    /// A thin line is drawn under the corrected word, then fades.
+    /// A thin line is drawn under the corrected word, then fades. The default:
+    /// proofreader's mark that covers no glyphs.
     Underline,
     /// A translucent marker shows behind the corrected word, then fades.
     Highlight,
-    /// The corrected word forms grain by grain.
+    /// A band of light runs across the corrected word once.
+    Shine,
+    /// Lab: the corrected word forms grain by grain (dithering veil).
     Grain,
-    /// A chip above the cursor: the typed word turns into the corrected one.
+    /// Lab: the corrected word fades in from box colour.
+    Fade,
+    /// Lab: the corrected word is revealed by a soft edge, left to right.
+    Wipe,
+    /// Lab: a chip above the cursor: the typed word turns into the corrected one.
     Chip,
 }
 
 impl InkStyle {
-    /// Every style, in the order Settings offers them.
+    /// Every style, in picker order (Stable first, then Lab).
     pub const ALL: [InkStyle; 7] = [
-        InkStyle::Shine,
-        InkStyle::Fade,
-        InkStyle::Wipe,
         InkStyle::Underline,
         InkStyle::Highlight,
+        InkStyle::Shine,
         InkStyle::Grain,
+        InkStyle::Fade,
+        InkStyle::Wipe,
         InkStyle::Chip,
     ];
+
+    /// Stable in-place effects that never paint the app's background over glyphs.
+    pub const STABLE: [InkStyle; 3] = [
+        InkStyle::Underline,
+        InkStyle::Highlight,
+        InkStyle::Shine,
+    ];
+
+    /// Experimental ("Lab") effects that overwrite or float outside the line.
+    pub const LAB: [InkStyle; 4] = [
+        InkStyle::Grain,
+        InkStyle::Fade,
+        InkStyle::Wipe,
+        InkStyle::Chip,
+    ];
+
+    /// Whether this style belongs in the experimental "Lab" section.
+    pub const fn is_lab(self) -> bool {
+        matches!(
+            self,
+            InkStyle::Grain | InkStyle::Fade | InkStyle::Wipe | InkStyle::Chip
+        )
+    }
 
     /// The name kept in the settings file.
     pub const fn name(self) -> &'static str {
@@ -247,12 +270,12 @@ impl InkStyle {
         }
     }
 
-    /// The style a settings file names; anything else is the default.
+    /// The style a settings file names; anything else is the default (`Underline`).
     pub fn parse(name: &str) -> InkStyle {
         Self::ALL
             .into_iter()
             .find(|style| style.name() == name)
-            .unwrap_or(InkStyle::Shine)
+            .unwrap_or(InkStyle::Underline)
     }
 
     /// The style after this one, round and round.
@@ -281,7 +304,7 @@ impl InkStyle {
     pub const fn still_hold_ms(self) -> u64 {
         match self {
             InkStyle::Chip => LINGER_MS,
-            _ => self.duration_ms(),
+            _ => STILL_HOLD_MS,
         }
     }
 
@@ -299,6 +322,9 @@ impl InkStyle {
     }
 }
 
+/// How long an animation-off still marker frame holds behind the word (ms).
+pub const STILL_HOLD_MS: u64 = 600;
+
 /// The moment of `style` to draw when it is `elapsed_ms` old, or `None` once
 /// it is over. With `still` (Windows' "Show animations" off) the first and
 /// only frame is [`InkStyle::still_ms`], held for [`InkStyle::still_hold_ms`]:
@@ -312,6 +338,8 @@ pub fn frame_time(style: InkStyle, elapsed_ms: u64, still: bool) -> Option<u64> 
 }
 
 static STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static ACCENT_LIGHT: AtomicU32 = AtomicU32::new(0x002F_45B5);
+static ACCENT_DARK: AtomicU32 = AtomicU32::new(0x00AA_B8FF);
 
 /// The style corrections are shown in.
 pub fn style() -> InkStyle {
@@ -324,22 +352,35 @@ pub fn set_style(style: InkStyle) {
     STYLE.store(at as u8, Ordering::Relaxed);
 }
 
-/// The light the styles that add colour draw with, where the text box's
-/// colour is not known.
-pub const INK_ACCENT: (u8, u8, u8) = (79, 141, 253);
+/// Update the active theme's ink accent pair (0xRRGGBB for light/dark text boxes).
+pub fn set_accent_pair(light: u32, dark: u32) {
+    ACCENT_LIGHT.store(light, Ordering::Relaxed);
+    ACCENT_DARK.store(dark, Ordering::Relaxed);
+}
 
-/// The light for a text box of colour `background`: RightType's accent for
-/// a dark surface on a dark box, for a light surface on a light one, so it
-/// shows on either.
+#[inline]
+fn unpack_rgb(rgb: u32) -> (u8, u8, u8) {
+    (
+        ((rgb >> 16) & 0xFF) as u8,
+        ((rgb >> 8) & 0xFF) as u8,
+        (rgb & 0xFF) as u8,
+    )
+}
+
+/// Default light-box ink accent (RightType Indigo).
+pub const INK_ACCENT: (u8, u8, u8) = (0x2F, 0x45, 0xB5);
+
+/// The ink for a text box of colour `background`: active template's dark-box
+/// ink on a dark box, light-box ink on a light one.
 pub fn accent_for(background: Option<(u8, u8, u8)>) -> (u8, u8, u8) {
     match background {
-        None => INK_ACCENT,
+        None => unpack_rgb(ACCENT_LIGHT.load(Ordering::Relaxed)),
         Some((r, g, b)) => {
             let luminance = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
             if luminance < 128 {
-                (0x60, 0xCD, 0xFF)
+                unpack_rgb(ACCENT_DARK.load(Ordering::Relaxed))
             } else {
-                (0x00, 0x67, 0xC0)
+                unpack_rgb(ACCENT_LIGHT.load(Ordering::Relaxed))
             }
         }
     }
@@ -405,7 +446,10 @@ pub fn compose_effect_frame(
                     let a = if on_line && inside { 0.9 } else { 0.0 };
                     (accent, a * (1.0 - smooth(0.7, 1.0, t)))
                 }
-                InkStyle::Highlight => (accent, 0.3 * (1.0 - smooth(0.35, 1.0, t)) * ends),
+                InkStyle::Highlight => (
+                    accent,
+                    0.3 * smooth(0.0, 0.1, t) * (1.0 - smooth(0.35, 1.0, t)) * ends,
+                ),
                 InkStyle::Grain | InkStyle::Chip => (background, 0.0),
             };
             let a = a.clamp(0.0, 1.0);
@@ -415,6 +459,36 @@ pub fn compose_effect_frame(
                     | part(colour.0) << 16
                     | part(colour.1) << 8
                     | part(colour.2),
+            );
+        }
+    }
+    Some(MorphBitmap {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Static animation-off marker behind the corrected word: feathered ends at
+/// `accent` 0.30 opacity (held `600 ms`, Spec 6.3).
+pub fn compose_still_frame(width: i32, height: i32, accent: (u8, u8, u8)) -> Option<MorphBitmap> {
+    if width < 1 || height < 1 {
+        return None;
+    }
+    let feather = veil_feather(height) as f32;
+    let w = width as f32;
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for _y in 0..height {
+        for x in 0..width {
+            let fx = x as f32 + 0.5;
+            let ends = (fx / feather).min((w - fx) / feather).clamp(0.0, 1.0);
+            let a = (0.3 * ends).clamp(0.0, 1.0);
+            let part = |c: u8| (c as f32 * a).round() as u32;
+            pixels.push(
+                ((a * 255.0).round() as u32) << 24
+                    | part(accent.0) << 16
+                    | part(accent.1) << 8
+                    | part(accent.2),
             );
         }
     }
@@ -887,7 +961,7 @@ impl LiquidInkController {
     fn start_effect(&self, style: InkStyle, rect: (i32, i32, i32, i32), beside: MorphMetrics) {
         let background = platform::background_beside(beside);
         let style = if style.hides_the_word() && background.is_none() {
-            InkStyle::Shine
+            InkStyle::Underline
         } else {
             style
         };
@@ -932,24 +1006,29 @@ impl LiquidInkController {
             state.veil = Some(veil);
         }
         let hwnd = self.inner.ensure_window();
-        // With animation off the first frame is the still one, not t=0.
+        // With animation off the first frame is the static marker, not t=0.
         let still = self.inner.still.load(Ordering::Relaxed);
         if let Some(ms) = frame_time(veil.style, 0, still) {
-            self.show_veil(hwnd, veil, ms);
+            self.show_veil(hwnd, veil, ms, still);
         }
     }
 
     /// Draw the veil as it is `elapsed_ms` in. `false` once it is over.
-    fn show_veil(&self, hwnd: isize, veil: Veil, elapsed_ms: u64) -> bool {
+    fn show_veil(&self, hwnd: isize, veil: Veil, elapsed_ms: u64, still: bool) -> bool {
         let (x, y, width, height) = veil.rect;
-        match compose_effect_frame(
-            veil.style,
-            width,
-            height,
-            veil.colour,
-            veil.accent,
-            elapsed_ms,
-        ) {
+        let bmp = if still && veil.style != InkStyle::Chip {
+            compose_still_frame(width, height, veil.accent)
+        } else {
+            compose_effect_frame(
+                veil.style,
+                width,
+                height,
+                veil.colour,
+                veil.accent,
+                elapsed_ms,
+            )
+        };
+        match bmp {
             Some(bitmap) => {
                 platform::present(hwnd, &bitmap, x, y);
                 true
@@ -1019,7 +1098,7 @@ impl LiquidInkController {
             let elapsed = veil.started.elapsed().as_millis() as u64;
             let still = self.inner.still.load(Ordering::Relaxed);
             if let Some(ms) = frame_time(veil.style, elapsed, still) {
-                if self.show_veil(hwnd, veil, ms) {
+                if self.show_veil(hwnd, veil, ms, still) {
                     return true;
                 }
             }

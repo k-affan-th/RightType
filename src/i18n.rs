@@ -121,7 +121,7 @@ texts! {
     ToastModeManual => "Manual mode", "โหมดกดแก้เอง";
     ToastLearnOn => "Learning new words", "เปิดการเรียนรู้คำใหม่";
     ToastLearnOff => "Not learning new words", "ปิดการเรียนรู้คำใหม่";
-    ToastUndo => "Undone", "ย้อนกลับแล้ว";
+    ToastUndo => "Put back", "คืนคำเดิมแล้ว";
     ToastFlippedWords => "Flipped back {n} words", "แก้ย้อน {n} คำแล้ว";
     ToastFlippedOne => "Flipped 1 word", "แก้ 1 คำแล้ว";
     ToastFlippedOneBack => "Flipped 1 word · again to put it back", "แก้ 1 คำแล้ว · กดอีกครั้งเพื่อคืนค่าเดิม";
@@ -159,7 +159,8 @@ texts! {
     WarnSwitchGrave => "Windows switches language with the grave key, which RightType now types. Use Alt+Shift instead.", "Windows ใช้ปุ่มตัวหนอนสลับภาษา แต่ตอนนี้ RightType ใช้ปุ่มนี้พิมพ์ตัวอักษร ใช้ Alt+Shift แทน";
     BtnUseAltShift => "Use Alt+Shift", "ใช้ Alt+Shift";
     ConfirmSwitchKey => "This changes Windows' language-switch key for this PC to Alt+Shift, for every app. Change it?", "การทำต่อจะเปลี่ยนปุ่มสลับภาษาของ Windows บนเครื่องนี้เป็น Alt+Shift กับทุกแอป เปลี่ยนไหม?";
-    TipShiftBackspace => "↶ Shift+Backspace", "↶ Shift+Backspace ย้อนได้";
+    TipShiftBackspace => "Undo", "ย้อนคำ";
+    NoticePasswordOffHere => "Off here", "ไม่แก้ที่นี่";
     PaletteFixField => "Fix this field", "ซ่อมทั้งช่องนี้";
     ErrFieldTooLong => "This field is too long to fix here — use Fix text", "ช่องนี้ยาวเกินไป ใช้หน้าต่างซ่อมข้อความแทน";
     ToastNothingToFix => "Nothing to fix in this field", "ไม่มีคำที่ต้องแก้ในช่องนี้";
@@ -262,7 +263,7 @@ texts! {
     ToastSuggestAccept => "Alt+CapsLock", "Alt+CapsLock";
     ErrUndoInject => "RightType: could not undo", "RightType: ย้อนกลับไม่สำเร็จ";
     ErrSuggestInject => "RightType: could not apply the suggestion", "RightType: ใช้คำแนะนำไม่สำเร็จ";
-    ErrCorrectionInject => "RightType: could not fix the word", "RightType: แก้คำไม่สำเร็จ";
+    ErrCorrectionInject => "Couldn't fix this word · it is still as you typed it", "แก้คำนี้ไม่สำเร็จ · คำยังอยู่ตามที่คุณพิมพ์";
     ErrClipboardBusy => "RightType: the clipboard is busy — try again", "RightType: คลิปบอร์ดกำลังถูกใช้ ลองอีกครั้ง";
     ErrSelectionNotShared => "RightType: this app does not share the selected text — use Fix text… in the tray", "RightType: แอปนี้ไม่ส่งข้อความที่เลือกให้ ใช้ ซ่อมข้อความ… ที่ถาดไอคอนแทน";
     ErrClipboardNotPlain => "RightType: converting a selection needs a plain-text clipboard", "RightType: การแปลงข้อความที่เลือกต้องใช้คลิปบอร์ดที่เป็นข้อความธรรมดา";

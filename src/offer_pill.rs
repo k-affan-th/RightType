@@ -1,10 +1,12 @@
 //! The offer pill's look, as pure functions (no Windows calls): where it sits,
-//! its two styles, and the pixels of the capsule and its `Tab` key cap.
+//! its two styles, and the pixels of the capsule and its key cap.
 //!
 //! `overlay` measures the text, has GDI draw the glyphs into a coverage mask,
 //! and hands both to [`compose`], which returns the premultiplied BGRA bitmap
 //! `UpdateLayeredWindow` wants. Keeping this apart from the window code lets
 //! the tests check the geometry and the colours without a screen.
+
+use crate::theme::{capsule, radii};
 
 /// How an offer looks. The user picks one in Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -53,8 +55,8 @@ fn gap_for(h: i32) -> i32 {
 }
 
 /// Top-left of a `pill` (w, h) for a word starting at `word_left` on a line
-/// spanning `line_top..line_bottom`: its left edge at the word, above the
-/// line, below it when there is no room above, and always inside `work`.
+/// spanning `line_top..line_bottom`: its left edge at the word, **under** the
+/// line, above when there is no room under, and always inside `work`.
 pub fn offer_origin_on_line(
     word_left: i32,
     line_top: i32,
@@ -64,11 +66,11 @@ pub fn offer_origin_on_line(
 ) -> (i32, i32) {
     let (w, h) = pill;
     let gap = gap_for(h);
-    let above = line_top - gap - h;
-    let y = if above >= work.top {
-        above
+    let below = line_bottom + gap;
+    let y = if below + h <= work.bottom {
+        below
     } else {
-        line_bottom + gap
+        line_top - gap - h
     };
     (
         word_left.clamp(work.left, (work.right - w).max(work.left)),
@@ -146,10 +148,11 @@ pub fn keeps_pending(pending: OverlayKind, new: OverlayKind) -> bool {
     }
 }
 
-/// Whether a request of `kind` waits for a pause in typing (rule 7): tags and
-/// previews do; a notice, an offer and the effect do not.
+/// Whether a request of `kind` waits for a pause in typing (150 ms quiet rule):
+/// only the optional live preview does. Language tags, notices, offers, and
+/// the effect are never dropped by fast typing.
 pub const fn waits_for_quiet(kind: OverlayKind) -> bool {
-    matches!(kind, OverlayKind::LanguageTag | OverlayKind::Preview)
+    matches!(kind, OverlayKind::Preview)
 }
 
 impl FeedbackLevel {
@@ -259,21 +262,27 @@ pub const fn is_stale(request_gen: u64, current_gen: u64) -> bool {
 pub const FADE_MS: u32 = 120;
 /// The most a capsule moves while it appears (96-dpi pixels).
 pub const RISE_PX: i32 = 2;
-/// How long the language tag stays (ms).
-pub const TAG_MS: u32 = 450;
-/// The room kept between a capsule and the line it is about (96-dpi
-/// pixels): what the user asked for, "the Tab edge must not touch the caret".
-pub const CLEARANCE_PX: i32 = 8;
-/// The gap a capsule rests at: the clearance plus the [`RISE_PX`] it moves
-/// while appearing, so even the first frame keeps the clearance.
-pub const REST_GAP_PX: i32 = CLEARANCE_PX + RISE_PX;
+/// How long the language tag stays while typing continues (ms).
+pub const TAG_TYPING_MS: u32 = 600;
+/// How long the language tag stays on a pause in typing (ms).
+pub const TAG_PAUSE_MS: u32 = 1200;
+/// Default hold lifetime for the language tag (ms).
+pub const TAG_MS: u32 = TAG_PAUSE_MS;
+/// The room kept between a capsule and the line it sits under/above (96-dpi px).
+pub const CLEARANCE_PX: i32 = 6;
+/// The resting gap kept under or above the line (96-dpi px).
+pub const REST_GAP_PX: i32 = CLEARANCE_PX;
+/// Horizontal gap when a capsule sits beside the cursor on the same line (96-dpi px).
+pub const BESIDE_GAP_PX: i32 = 14;
+/// Margin around a capsule that triggers fast exit if the cursor approaches (96-dpi px).
+pub const APPROACH_MARGIN_PX: i32 = 8;
 /// How far the cursor's rectangle is grown on every side before a capsule
 /// is kept off it (96-dpi pixels).
 pub const CARET_GROW_PX: i32 = 4;
-/// The key cap's distance from the capsule's edge, and from the text.
-pub const CAP_EDGE_PX: i32 = 6;
+/// The key cap's concentric distance from the capsule's edge, and from the text.
+pub const CAP_EDGE_PX: i32 = radii::CAPSULE_KEYCAP_PAD;
 pub const CAP_TEXT_PX: i32 = 4;
-/// A tag or a preview waits for this long without another key (ms).
+/// A preview waits for this long without another key (ms).
 pub const QUIET_MS: u64 = 150;
 
 /// `px` 96-dpi pixels at `dpi`, rounded to the nearest pixel.
@@ -294,28 +303,46 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
-/// Whether `pill` keeps the clearance from the text cursor `caret` at `dpi`:
-/// at least 8 px (scaled) between them vertically, and no overlap with the
-/// cursor's rectangle grown by 4 px (scaled) on every side.
+/// Whether `pill` keeps clear of `caret` at `dpi`: either vertically (`6 px`)
+/// or beside it horizontally (`14 px`), and never overlapping `caret` grown
+/// by `4 px`.
 pub fn clearance_ok(pill: Rect, caret: Rect, dpi: u32) -> bool {
-    let gap = scaled(CLEARANCE_PX, dpi);
-    let vertical = pill.bottom + gap <= caret.top || pill.top >= caret.bottom + gap;
-    vertical && !overlaps(pill, grown(caret, scaled(CARET_GROW_PX, dpi)))
+    let vgap = scaled(CLEARANCE_PX, dpi);
+    let hgap = scaled(BESIDE_GAP_PX, dpi);
+    let vertical = pill.bottom + vgap <= caret.top || pill.top >= caret.bottom + vgap;
+    let horizontal = pill.left >= caret.right + hgap || pill.right + hgap <= caret.left;
+    (vertical || horizontal) && !overlaps(pill, grown(caret, scaled(CARET_GROW_PX, dpi)))
+}
+
+/// Whether `caret` has reached within [`APPROACH_MARGIN_PX`] of `pill` so the
+/// capsule should vacate quickly (`83 ms`).
+pub fn cursor_approaches(pill: Rect, caret: Rect, dpi: u32) -> bool {
+    overlaps(grown(pill, scaled(APPROACH_MARGIN_PX, dpi)), caret)
+}
+
+/// Vertical travel sign during [`motion::Phase::Enter`] so a capsule leaves
+/// the line it is about: `-1` when placed under the line (settles downward),
+/// `+1` when placed above (settles upward), `0` when beside on the same line.
+pub const fn enter_direction_sign(pill: Rect, caret: Rect) -> i32 {
+    if pill.top >= caret.bottom {
+        -1
+    } else if pill.bottom <= caret.top {
+        1
+    } else {
+        0
+    }
 }
 
 /// Where a capsule of `pill` (w, h) goes for a word starting at `word_left`
-/// on the line of `caret`: left edge at the word, above the line, below it
-/// with the same gap when there is no room above, always inside `work`, and
-/// never on the cursor (spec rule 2). When neither above nor below has room
-/// the capsule goes beside the cursor instead.
+/// on the line of `caret`: under the line (`6 px` gap) -> beside cursor
+/// (`14 px` after) -> above the line (`6 px` gap), always clamped inside
+/// `work` and keeping clear of `caret`.
 pub fn place_pill(word_left: i32, caret: Rect, pill: (i32, i32), work: Rect, dpi: u32) -> Rect {
     place_pill_in(word_left, caret, pill, work, dpi, None)
 }
 
-/// [`place_pill`] knowing the text field's rectangle: "above the line" must
-/// still be inside the field (a line at the very top of a page has the
-/// browser's toolbar above it, not text), so a capsule that would stick out
-/// above the field's top edge goes below the line with the same gap.
+/// [`place_pill`] knowing the text field's rectangle: "above the line"
+/// stays inside `field.top` when room allows so the capsule avoids toolbars.
 pub fn place_pill_in(
     word_left: i32,
     caret: Rect,
@@ -325,32 +352,67 @@ pub fn place_pill_in(
     field: Option<Rect>,
 ) -> Rect {
     let (w, h) = pill;
-    let gap = scaled(REST_GAP_PX, dpi);
+    let vgap = scaled(REST_GAP_PX, dpi);
+    let hgap = scaled(BESIDE_GAP_PX, dpi);
+    let guard = grown(caret, scaled(CARET_GROW_PX, dpi));
     let x = word_left.clamp(work.left, (work.right - w).max(work.left));
-    let at = |x: i32, y: i32| Rect {
-        left: x,
-        top: y,
-        right: x + w,
-        bottom: y + h,
+    let at = |px_x: i32, px_y: i32| Rect {
+        left: px_x,
+        top: px_y,
+        right: px_x + w,
+        bottom: px_y + h,
     };
-    let above = caret.top - gap - h;
+
+    // 1. Under the line, aligned with word start.
+    let below = caret.bottom + vgap;
+    if below + h <= work.bottom {
+        let rc = at(x, below);
+        if !overlaps(rc, guard) {
+            return rc;
+        }
+    }
+
+    // 2. Beside the cursor on the same line (14 px after caret).
+    let y_mid = ((caret.top + caret.bottom - h) / 2).clamp(work.top, (work.bottom - h).max(work.top));
+    let right_of = caret.right + hgap;
+    if right_of + w <= work.right {
+        let rc = at(right_of, y_mid);
+        if !overlaps(rc, guard) {
+            return rc;
+        }
+    }
+
+    // 3. Above the line inside field bounds.
+    let above = caret.top - vgap - h;
     let top_limit = field.map_or(work.top, |f| f.top.max(work.top));
     if above >= top_limit {
-        return at(x, above);
+        let rc = at(x, above);
+        if !overlaps(rc, guard) {
+            return rc;
+        }
     }
-    let below = caret.bottom + gap;
-    if below + h <= work.bottom {
-        return at(x, below);
-    }
-    // No room above or below: beside the cursor, clear of its grown box.
-    let keep = scaled(CARET_GROW_PX, dpi) + scaled(CLEARANCE_PX, dpi);
-    let y = ((caret.top + caret.bottom - h) / 2).clamp(work.top, (work.bottom - h).max(work.top));
-    let left_of = caret.left - keep - w;
+
+    // 4. Fallback: beside on the left before crossing `field.top`.
+    let left_of = caret.left - hgap - w;
     if left_of >= work.left {
-        return at(left_of, y);
+        let rc = at(left_of, y_mid);
+        if !overlaps(rc, guard) {
+            return rc;
+        }
     }
-    let right_of = (caret.right + keep).min((work.right - w).max(work.left));
-    at(right_of, y)
+
+    if above >= work.top {
+        let rc = at(x, above);
+        if !overlaps(rc, guard) {
+            return rc;
+        }
+    }
+
+    // 5. Degenerate work area fallback: clamp strictly inside work.
+    at(
+        x,
+        below.min(above).clamp(work.top, (work.bottom - h).max(work.top)),
+    )
 }
 
 /// The two sizes of the capsule family.
@@ -370,16 +432,14 @@ pub struct Capsule {
 }
 
 /// Lay out a capsule for text `text_w` wide, with a key cap `cap_w` wide
-/// after it when there is one, at `dpi`. The bitmap is the capsule plus room
-/// for its shadow on every side. The key cap keeps [`CAP_EDGE_PX`] between
-/// its edge and the capsule's (right, top and bottom) and [`CAP_TEXT_PX`]
-/// or more between it and the text.
+/// after it when there is one, at `dpi`. Uses concentric corners (`10 px`
+/// capsule with `5 px` padding around a `5 px` key cap, or `7 px` for small tags).
 pub fn capsule_layout(text_w: i32, cap_w: Option<i32>, size: CapsuleSize, dpi: u32) -> Capsule {
     let s = |px: i32| scaled(px, dpi);
-    let shadow_pad = s(9);
-    let (pill_h, pad_l, pad_r) = match size {
-        CapsuleSize::Small => (s(24), s(10), s(10)),
-        CapsuleSize::Normal => (s(30), s(14), s(14)),
+    let shadow_pad = s(8);
+    let (pill_h, pad_l, pad_r, pill_radius) = match size {
+        CapsuleSize::Small => (s(24), s(10), s(10), s(radii::TAG)),
+        CapsuleSize::Normal => (s(30), s(14), s(14), s(radii::CAPSULE)),
     };
     let inset = s(CAP_EDGE_PX);
     let gap = s(10).max(s(CAP_TEXT_PX));
@@ -415,10 +475,15 @@ pub fn capsule_layout(text_w: i32, cap_w: Option<i32>, size: CapsuleSize, dpi: u
                 right: shadow_pad + pill_w,
                 bottom: shadow_pad + pill_h,
             },
+            pill_radius,
             cap: cap_area,
-            cap_radius: s(6),
+            cap_radius: if cap_w.is_some() {
+                s(radii::CAPSULE_KEYCAP)
+            } else {
+                0
+            },
             shadow_dy: s(2),
-            shadow_blur: s(7),
+            shadow_blur: s(6),
         },
         text: Area {
             left: shadow_pad + pad_l,
@@ -465,6 +530,8 @@ pub struct Tint(pub (u8, u8, u8), pub f32);
 pub struct Palette {
     pub fill: Tint,
     pub edge: Tint,
+    /// Border stroke thickness in bitmap pixels (e.g. `1.5` for offers, `2.0` in High Contrast).
+    pub edge_width: f32,
     pub ink: (u8, u8, u8),
     pub cap_fill: Tint,
     pub cap_edge: Tint,
@@ -480,18 +547,25 @@ pub struct Contrast {
     pub text: (u8, u8, u8),
 }
 
-/// The colours for `style` over a text box that is `dark_box` (or not), with
-/// `accent` the lit edge Glow wears for that box.
-pub fn palette(
+const CAPSULE_RGB: (u8, u8, u8) = (
+    ((capsule::BG >> 16) & 0xFF) as u8,
+    ((capsule::BG >> 8) & 0xFF) as u8,
+    (capsule::BG & 0xFF) as u8,
+);
+
+/// Neutral `#5C5B63` capsule palette for Solid (`Glow`) and Sheer (`Glass`),
+/// highlighting actionable capsules (`Offer`, `UndoTip`) with `offer_edge`.
+pub fn palette_for(
     style: OfferStyle,
-    dark_box: bool,
-    accent: (u8, u8, u8),
+    actionable: bool,
+    offer_edge: (u8, u8, u8),
     contrast: Option<Contrast>,
 ) -> Palette {
     if let Some(c) = contrast {
         return Palette {
             fill: Tint(c.window, 1.0),
             edge: Tint(c.text, 1.0),
+            edge_width: 2.0,
             ink: c.text,
             cap_fill: Tint(c.window, 1.0),
             cap_edge: Tint(c.text, 1.0),
@@ -501,28 +575,44 @@ pub fn palette(
     }
     match style {
         OfferStyle::Glow => Palette {
-            fill: Tint((0x14, 0x15, 0x1a), 0.97),
-            edge: Tint(accent, 0.9),
-            ink: (0xF2, 0xF4, 0xF8),
-            cap_fill: Tint((0xFF, 0xFF, 0xFF), 0.12),
-            cap_edge: Tint((0xFF, 0xFF, 0xFF), 0.28),
-            cap_ink: (0xC9, 0xCE, 0xD8),
-            shadow: 0.5,
+            fill: Tint(CAPSULE_RGB, capsule::SOLID_ALPHA as f32),
+            edge: if actionable {
+                Tint(offer_edge, 0.95)
+            } else {
+                Tint((0xFF, 0xFF, 0xFF), 0.36)
+            },
+            edge_width: if actionable { 1.5 } else { 1.0 },
+            ink: (0xFF, 0xFF, 0xFF),
+            cap_fill: Tint((0xFF, 0xFF, 0xFF), 0.16),
+            cap_edge: Tint((0xFF, 0xFF, 0xFF), 0.50),
+            cap_ink: (0xFF, 0xFF, 0xFF),
+            shadow: 0.22,
         },
         OfferStyle::Glass => Palette {
-            fill: Tint((0xFA, 0xFB, 0xFD), 0.74),
-            edge: if dark_box {
-                Tint((0xFF, 0xFF, 0xFF), 0.8)
+            fill: Tint(CAPSULE_RGB, capsule::SHEER_ALPHA as f32),
+            edge: if actionable {
+                Tint(offer_edge, 0.95)
             } else {
-                Tint((0x00, 0x00, 0x00), 0.16)
+                Tint((0xFF, 0xFF, 0xFF), 0.55)
             },
-            ink: (0x1C, 0x1E, 0x24),
-            cap_fill: Tint((0x00, 0x00, 0x00), 0.07),
-            cap_edge: Tint((0x00, 0x00, 0x00), 0.2),
-            cap_ink: (0x3C, 0x40, 0x48),
-            shadow: 0.2,
+            edge_width: if actionable { 1.5 } else { 1.0 },
+            ink: (0xFF, 0xFF, 0xFF),
+            cap_fill: Tint((0xFF, 0xFF, 0xFF), 0.16),
+            cap_edge: Tint((0xFF, 0xFF, 0xFF), 0.50),
+            cap_ink: (0xFF, 0xFF, 0xFF),
+            shadow: 0.0,
         },
     }
+}
+
+/// Legacy wrapper for actionable capsules (delegates to [`palette_for`]).
+pub fn palette(
+    style: OfferStyle,
+    _dark_box: bool,
+    accent: (u8, u8, u8),
+    contrast: Option<Contrast>,
+) -> Palette {
+    palette_for(style, true, accent, contrast)
 }
 
 /// Where things sit in the bitmap, in its pixels.
@@ -531,11 +621,13 @@ pub struct Geometry {
     /// Bitmap size: the pill plus room for the shadow on every side.
     pub w: i32,
     pub h: i32,
-    /// The capsule (corner radius is half its height).
+    /// The capsule.
     pub pill: Area,
-    /// The `Tab` key cap inside it.
+    /// Concentric corner radius of the capsule (`0` falls back to pill `height / 2`).
+    pub pill_radius: i32,
+    /// The key cap inside it.
     pub cap: Area,
-    /// Corner radius of the key cap.
+    /// Concentric corner radius of the key cap.
     pub cap_radius: i32,
     /// How far the shadow is pushed down, and how far it spreads.
     pub shadow_dy: i32,
@@ -578,7 +670,12 @@ fn over(dst: &mut Px, rgb: (u8, u8, u8), alpha: f32) {
 pub fn compose(geometry: Geometry, palette: Palette, mask: &[u8]) -> Vec<u8> {
     let (w, h) = (geometry.w.max(0), geometry.h.max(0));
     let mut out = vec![0u8; (w * h * 4) as usize];
-    let radius = (geometry.pill.bottom - geometry.pill.top) as f32 / 2.0;
+    let half_h = (geometry.pill.bottom - geometry.pill.top) as f32 / 2.0;
+    let radius = if geometry.pill_radius > 0 {
+        (geometry.pill_radius as f32).min(half_h)
+    } else {
+        half_h
+    };
     let shifted = Area {
         top: geometry.pill.top + geometry.shadow_dy,
         bottom: geometry.pill.bottom + geometry.shadow_dy,
@@ -617,8 +714,9 @@ pub fn compose(geometry: Geometry, palette: Palette, mask: &[u8]) -> Vec<u8> {
                     palette.cap_edge.0,
                     palette.cap_edge.1 * cap_edge * inside,
                 );
-                // The lit edge: the outermost pixel of the capsule.
-                let edge = (inside - cover(d + 1.0)).max(0.0);
+                // The capsule border stroke (1.0 / 1.5 / 2.0 px).
+                let ew = palette.edge_width.max(1.0);
+                let edge = (inside - cover(d + ew)).max(0.0);
                 over(&mut px, palette.edge.0, palette.edge.1 * edge);
                 // Glyphs.
                 let t = mask

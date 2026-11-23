@@ -1,12 +1,14 @@
 //! One look for everything that pops up: the clearance rules, the feedback
 //! levels and the priority of capsules (pure; no screen).
 
-use righttype::offer_pill::{
-    capsule_layout, clearance_ok, is_stale, keeps_pending, overlay_priority, place_pill,
-    place_pill_in, quiet_check, scaled, waits_for_quiet, CapsuleSize, FeedbackLevel, OverlayKind,
-    PillKind, Quiet, Rect,
+use righttype::liquid_ink::{
+    compose_still_frame, frame_time, InkStyle, LINGER_MS, MORPH_DURATION_MS, STILL_HOLD_MS,
 };
-use righttype::liquid_ink::{frame_time, InkStyle, LINGER_MS, MORPH_DURATION_MS};
+use righttype::offer_pill::{
+    capsule_layout, clearance_ok, cursor_approaches, enter_direction_sign, is_stale, keeps_pending,
+    overlay_priority, place_pill, place_pill_in, quiet_check, scaled, waits_for_quiet, CapsuleSize,
+    FeedbackLevel, OverlayKind, PillKind, Quiet, Rect,
+};
 use righttype::offers::OfferKind;
 
 fn work() -> Rect {
@@ -31,19 +33,20 @@ fn caret(x: i32, y: i32, h: i32) -> Rect {
 const DPIS: [u32; 5] = [96, 120, 144, 192, 240];
 
 #[test]
-fn clearance_keeps_eight_pixels_above_the_line() {
+fn clearance_keeps_six_pixels_under_or_above_the_line() {
     let c = caret(500, 400, 20);
     let pill = place_pill(420, c, (120, 30), work(), 96);
-    assert!(pill.bottom <= c.top - 8, "at least 8 px above: {pill:?}");
+    assert!(pill.top >= c.bottom + 6, "at least 6 px below: {pill:?}");
     assert!(clearance_ok(pill, c, 96));
     assert_eq!(pill.left, 420, "the left edge is at the word");
-    // A capsule that sits closer than that fails the check.
+    assert_eq!(enter_direction_sign(pill, c), -1, "below settles downward");
+    // A capsule that sits closer than 6 px fails the check.
     let close = Rect {
-        top: c.top - 7 - 30,
-        bottom: c.top - 7,
+        top: c.bottom + 5,
+        bottom: c.bottom + 35,
         ..pill
     };
-    assert!(!clearance_ok(close, c, 96), "7 px is too near");
+    assert!(!clearance_ok(close, c, 96), "5 px is too near");
 }
 
 #[test]
@@ -74,21 +77,38 @@ fn pill_never_overlaps_the_caret_grown_by_four() {
 }
 
 #[test]
-fn pill_moves_below_with_the_same_gap_when_no_room_above() {
-    let above = place_pill(400, caret(500, 400, 20), (120, 30), work(), 96);
-    let c = caret(500, 12, 20);
-    let below = place_pill(400, c, (120, 30), work(), 96);
-    assert!(below.top >= c.bottom + 8, "below the line: {below:?}");
-    assert!(clearance_ok(below, c, 96));
-    let gap_above = 400 - above.bottom;
-    let gap_below = below.top - c.bottom;
-    assert_eq!(gap_above, gap_below, "the same gap on either side");
+fn pill_goes_beside_then_above_when_under_the_line_has_no_room() {
+    // Near bottom of work area: no room under -> goes beside caret (+14 px).
+    let c_bottom = caret(500, 1005, 20);
+    let beside = place_pill(400, c_bottom, (120, 30), work(), 96);
+    assert_eq!(beside.left, c_bottom.right + 14, "beside cursor on same line: {beside:?}");
+    assert!(clearance_ok(beside, c_bottom, 96));
+    assert_eq!(enter_direction_sign(beside, c_bottom), 0);
+
+    // Near bottom AND near right edge: neither under nor beside-right fits -> goes above!
+    let c_corner = caret(1850, 1005, 20);
+    let above = place_pill(1750, c_corner, (120, 30), work(), 96);
+    assert!(above.bottom <= c_corner.top - 6, "above when under & beside don't fit: {above:?}");
+    assert!(clearance_ok(above, c_corner, 96));
+    assert_eq!(enter_direction_sign(above, c_corner), 1, "above settles upward");
 }
 
 #[test]
-fn a_line_at_the_top_of_the_field_gets_the_capsule_below_not_over_the_toolbar() {
-    // Chrome: the page starts at y=97; the line's top is at y=131, so
-    // "above" (131 - 8 - 30 = 93) would sit on the toolbar.
+fn cursor_approaches_within_eight_pixels_triggers_fast_exit() {
+    let pill = Rect {
+        left: 400,
+        top: 430,
+        right: 520,
+        bottom: 460,
+    };
+    // Caret arrowed down near pill within 8 px margin -> triggers exit.
+    assert!(cursor_approaches(pill, caret(420, 423, 20), 96));
+    // Caret well away -> stays open.
+    assert!(!cursor_approaches(pill, caret(420, 390, 20), 96));
+}
+
+#[test]
+fn a_line_at_the_top_of_the_field_gets_the_capsule_under_not_over_the_toolbar() {
     let c = caret(194, 131, 28);
     let field = Rect {
         left: 8,
@@ -96,56 +116,60 @@ fn a_line_at_the_top_of_the_field_gets_the_capsule_below_not_over_the_toolbar() 
         right: 900,
         bottom: 700,
     };
-    let old = place_pill(100, c, (56, 30), work(), 96);
-    assert!(old.top < field.top, "without the field it floats above it");
     let p = place_pill_in(100, c, (56, 30), work(), 96, Some(field));
-    assert!(p.top >= field.top, "inside the field: {p:?}");
+    assert!(p.top >= c.bottom + 6 && p.top >= field.top, "under line inside field: {p:?}");
     assert!(clearance_ok(p, c, 96));
-    // With room above inside the field it stays above, with the same gap.
-    let low = caret(194, 300, 28);
-    let q = place_pill_in(100, low, (56, 30), work(), 96, Some(field));
-    assert!(low.top - q.bottom >= 8);
-    assert_eq!(p.top - c.bottom, low.top - q.bottom, "the same gap below");
-    // No field known: the old rule.
-    assert_eq!(place_pill_in(100, low, (56, 30), work(), 96, None), q);
+    // When under and beside-right are blocked, above respects field.top rather than toolbar.
+    let squeezed = caret(860, 131, 28);
+    let tight_work = Rect {
+        left: 0,
+        top: 0,
+        right: 900,
+        bottom: 165,
+    };
+    let q = place_pill_in(800, squeezed, (56, 30), tight_work, 96, Some(field));
+    assert!(q.top >= field.top || q.right <= squeezed.left - 14);
 }
 
 #[test]
 fn gap_scales_with_dpi() {
     let mut last = 0;
     for dpi in DPIS {
-        let c = caret(500, 500, scaled(20, dpi));
+        let c = caret(500, 400, scaled(20, dpi));
         let pill = place_pill(400, c, (scaled(120, dpi), scaled(30, dpi)), work(), dpi);
-        let gap = c.top - pill.bottom;
-        assert!(gap >= scaled(8, dpi), "dpi {dpi}: gap {gap}");
+        let gap = pill.top - c.bottom;
+        assert!(gap >= scaled(6, dpi), "dpi {dpi}: gap {gap}");
         assert!(gap > last, "a bigger scale keeps a bigger gap");
         assert!(clearance_ok(pill, c, dpi));
         last = gap;
     }
-    assert_eq!(scaled(8, 96), 8);
-    assert_eq!(scaled(8, 192), 16);
+    assert_eq!(scaled(6, 96), 6);
+    assert_eq!(scaled(6, 192), 12);
 }
 
 #[test]
-fn key_cap_keeps_its_padding() {
+fn key_cap_keeps_concentric_padding_and_radii() {
     for dpi in DPIS {
         let cap_w = scaled(36, dpi);
         let text_w = scaled(80, dpi);
         let cap = capsule_layout(text_w, Some(cap_w), CapsuleSize::Normal, dpi);
         let (g, t) = (cap.geometry, cap.text);
-        assert!(g.pill.right - g.cap.right >= scaled(6, dpi), "right edge, dpi {dpi}");
-        assert!(g.cap.top - g.pill.top >= scaled(6, dpi), "top edge, dpi {dpi}");
-        assert!(g.pill.bottom - g.cap.bottom >= scaled(6, dpi), "bottom edge, dpi {dpi}");
+        assert!(g.pill.right - g.cap.right >= scaled(5, dpi), "right edge, dpi {dpi}");
+        assert!(g.cap.top - g.pill.top >= scaled(5, dpi), "top edge, dpi {dpi}");
+        assert!(g.pill.bottom - g.cap.bottom >= scaled(5, dpi), "bottom edge, dpi {dpi}");
         assert!(g.cap.left - t.right >= scaled(4, dpi), "text to cap, dpi {dpi}");
         assert_eq!(g.cap.right - g.cap.left, cap_w);
+        assert_eq!(g.pill_radius, scaled(10, dpi));
+        assert_eq!(g.cap_radius, scaled(5, dpi));
         // The text is inside the capsule, and the bitmap holds the capsule.
         assert!(t.left >= g.pill.left && t.right <= g.cap.left);
         assert!(g.pill.left >= 0 && g.pill.right <= g.w && g.pill.bottom <= g.h);
     }
-    // The small capsule (language tag) has no key cap and is shorter.
+    // The small capsule (language tag) uses 7 px radius, has no key cap, and is shorter.
     let small = capsule_layout(40, None, CapsuleSize::Small, 96);
     let normal = capsule_layout(40, None, CapsuleSize::Normal, 96);
     assert_eq!(small.geometry.cap.right, small.geometry.cap.left);
+    assert_eq!(small.geometry.pill_radius, 7);
     assert!(small.geometry.pill.bottom - small.geometry.pill.top
         < normal.geometry.pill.bottom - normal.geometry.pill.top);
 }
@@ -251,17 +275,16 @@ fn notices_show_at_every_level() {
 }
 
 #[test]
-fn a_notice_is_not_dropped_by_the_150_ms_rule() {
-    // Tags and previews wait for a pause in typing; a notice does not, so
-    // fast keypad typing still gets its NUM / CAPS notice.
-    assert!(waits_for_quiet(OverlayKind::LanguageTag));
+fn only_preview_waits_for_quiet_so_language_tag_and_notices_never_drop() {
+    // Only the optional live preview waits for a 150 ms pause. Language tags,
+    // notices, offers, and the correction effect are never dropped while typing.
+    assert!(!waits_for_quiet(OverlayKind::LanguageTag));
     assert!(waits_for_quiet(OverlayKind::Preview));
     assert!(!waits_for_quiet(OverlayKind::Notice));
     assert!(!waits_for_quiet(OverlayKind::Offer));
     assert!(!waits_for_quiet(OverlayKind::Effect));
-    // A key 40 ms later would drop a tag...
+    // A key 40 ms later would drop a preview...
     assert_eq!(quiet_check(1000, 1040, 1045), Quiet::Drop);
-    // ...which is why a notice never goes through quiet_check.
 }
 
 #[test]
@@ -327,10 +350,17 @@ fn with_animation_off_every_style_draws_one_still_frame_and_nothing_before_it() 
         // And it is gone after the hold, with no fade frames.
         assert_eq!(frame_time(style, style.still_hold_ms(), true), None, "{style:?}");
         assert_eq!(frame_time(style, style.still_hold_ms() + 500, true), None);
+        if style != InkStyle::Chip {
+            assert_eq!(style.still_hold_ms(), STILL_HOLD_MS);
+        }
     }
     // The chip's one frame is the fully morphed chip, held for its linger time.
     assert_eq!(frame_time(InkStyle::Chip, 0, true), Some(MORPH_DURATION_MS));
     assert_eq!(InkStyle::Chip.still_hold_ms(), LINGER_MS);
+
+    let still_bmp = compose_still_frame(120, 28, (0x2F, 0x45, 0xB5)).unwrap();
+    let mid_alpha = still_bmp.pixels[(14 * 120 + 60) as usize] >> 24;
+    assert!((72..=82).contains(&mid_alpha), "still frame marker at ~0.30 alpha: {mid_alpha}");
 }
 
 #[test]

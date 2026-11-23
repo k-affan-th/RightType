@@ -424,7 +424,7 @@ unsafe fn caps_switch() -> bool {
     if switched && crate::caret::is_enabled() && !caps_in_password_field() {
         crate::overlay::badge_at_caret(match to {
             policy::InputLayout::ThaiKedmanee => "ไทย",
-            policy::InputLayout::UsQwerty => "ENG",
+            policy::InputLayout::UsQwerty => "EN",
         });
     }
     switched
@@ -4840,6 +4840,19 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         || crate::focus::is_password_field()
     {
         cancel_layout_sync();
+        if !repeat
+            && !STATE.with(|s| s.borrow().sensitive_app)
+            && !safety::is_full_screen()
+            && matches!(
+                action,
+                Some(Action::Flip | Action::Selection | Action::Undo | Action::Accept)
+            )
+            && (safety::is_password_field() || crate::focus::is_password_field())
+        {
+            crate::overlay::guarded_notice_at_caret(righttype::i18n::tr(
+                righttype::i18n::T::NoticePasswordOffHere,
+            ));
+        }
         e2e_trace(format!(
             "key passed through: sensitive_app={} native_password={} uia_protected={}",
             STATE.with(|s| s.borrow().sensitive_app),
@@ -6106,9 +6119,11 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                     .is_ok();
                 if tip_due {
-                    crate::overlay::badge_at_caret(righttype::i18n::tr(
-                        righttype::i18n::T::TipShiftBackspace,
-                    ));
+                    let keys = hotkeys().chord(Action::Undo).format();
+                    crate::overlay::undo_tip_at_caret(
+                        righttype::i18n::tr(righttype::i18n::T::TipShiftBackspace),
+                        &keys,
+                    );
                 }
             }
             if done && caps_accident {

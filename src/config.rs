@@ -697,7 +697,7 @@ pub fn snapshot() -> Config {
         auto_bracket: hook::auto_bracket(),
         enable_liquid_ink: righttype::feedback::liquid_ink(),
         liquid_ink_style: match righttype::liquid_ink::style() {
-            righttype::liquid_ink::InkStyle::Shine => String::new(),
+            righttype::liquid_ink::InkStyle::Underline => String::new(),
             other => other.name().to_string(),
         },
         offer_style: match crate::overlay::offer_style() {
@@ -1102,5 +1102,22 @@ feedback_level = \"loud\"
             let decoded = parse(&encoded);
             assert_eq!(AccentTemplate::parse(&decoded.accent_theme), tmpl);
         }
+    }
+
+    #[test]
+    fn liquid_ink_style_defaults_to_underline_and_preserves_shine() {
+        use righttype::liquid_ink::InkStyle;
+
+        let def = Config::default();
+        assert_eq!(InkStyle::parse(&def.liquid_ink_style), InkStyle::Underline);
+        assert_eq!(InkStyle::parse(&parse("").liquid_ink_style), InkStyle::Underline);
+
+        let shine = Config {
+            liquid_ink_style: InkStyle::Shine.name().to_string(),
+            ..Config::default()
+        };
+        let encoded = toml::to_string_pretty(&shine).unwrap();
+        let decoded = parse(&encoded);
+        assert_eq!(InkStyle::parse(&decoded.liquid_ink_style), InkStyle::Shine);
     }
 }

@@ -652,18 +652,43 @@ fn test_ink_styles_have_names_and_an_order() {
     for style in InkStyle::ALL {
         assert_eq!(InkStyle::parse(style.name()), style);
     }
-    // An empty or unknown name is the default.
-    assert_eq!(InkStyle::parse(""), InkStyle::Shine);
-    assert_eq!(InkStyle::parse("sparkles"), InkStyle::Shine);
+    // An empty or unknown name is the default (Underline).
+    assert_eq!(InkStyle::parse(""), InkStyle::Underline);
+    assert_eq!(InkStyle::parse("sparkles"), InkStyle::Underline);
+    // Stable and Lab partition ALL cleanly without overlap.
+    assert_eq!(InkStyle::STABLE.len() + InkStyle::LAB.len(), InkStyle::ALL.len());
+    for s in InkStyle::STABLE {
+        assert!(!s.is_lab(), "{s:?} is Stable");
+    }
+    for s in InkStyle::LAB {
+        assert!(s.is_lab(), "{s:?} is Lab");
+    }
     // Stepping visits every style and comes back.
-    let mut seen = vec![InkStyle::Shine];
-    let mut at = InkStyle::Shine.next();
-    while at != InkStyle::Shine {
+    let mut seen = vec![InkStyle::Underline];
+    let mut at = InkStyle::Underline.next();
+    while at != InkStyle::Underline {
         assert!(!seen.contains(&at));
         seen.push(at);
         at = at.next();
     }
     assert_eq!(seen.len(), InkStyle::ALL.len());
+}
+
+#[test]
+fn test_accent_pair_and_highlight_ease_in() {
+    use righttype::liquid_ink::{accent_for, compose_effect_frame, set_accent_pair, InkStyle};
+
+    set_accent_pair(0x0E7490, 0x67E8F9);
+    assert_eq!(accent_for(Some((255, 255, 255))), (0x0E, 0x74, 0x90));
+    assert_eq!(accent_for(Some((20, 20, 20))), (0x67, 0xE8, 0xF9));
+    // Restore default Indigo pair.
+    set_accent_pair(0x2F45B5, 0xAAB8FF);
+
+    let start = compose_effect_frame(InkStyle::Highlight, 120, 28, (255, 255, 255), (0x2F, 0x45, 0xB5), 8).unwrap();
+    let peak = compose_effect_frame(InkStyle::Highlight, 120, 28, (255, 255, 255), (0x2F, 0x45, 0xB5), 180).unwrap();
+    let a_start = start.pixels[(14 * 120 + 60) as usize] >> 24;
+    let a_peak = peak.pixels[(14 * 120 + 60) as usize] >> 24;
+    assert!(a_start < a_peak, "Highlight eases in before peak ({a_start} < {a_peak})");
 }
 
 #[test]

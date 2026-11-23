@@ -135,11 +135,11 @@ pub fn classify(text: &str) -> Kind {
         .map_or(Kind::Info, |t| t.kind)
 }
 
-/// How long the pill stays for `notice`: long enough to read, in
-/// milliseconds. A problem stays a little longer.
+/// How long the pill stays for `notice`: `1600 ms + 55 ms` per character over
+/// 20, capped at 6 s (Spec 6.4). Problems and warnings get a brief extra buffer.
 pub fn hold_ms(notice: &Notice) -> u32 {
     let chars = notice.line().chars().count() as u32;
-    let base = (1200 + chars * 45).min(6000);
+    let base = (1600 + chars.saturating_sub(20) * 55).min(6000);
     match notice.kind {
         Kind::Problem | Kind::Attention => (base + 600).min(6000),
         _ => base,

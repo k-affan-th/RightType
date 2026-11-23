@@ -219,14 +219,20 @@ fn store_palette(fresh: Palette) {
 }
 
 fn rebuild_palette() {
+    let tmpl = accent_template();
+    let sys = (tmpl == AccentTemplate::System)
+        .then(windows_accent_rgb)
+        .flatten();
+    let light_ink = theme::tokens(tmpl, false, sys).ink;
+    let dark_ink = theme::tokens(tmpl, true, sys).ink;
+    righttype::liquid_ink::set_accent_pair(light_ink, dark_ink);
+
     if HIGH_CONTRAST.load(Ordering::Relaxed) {
-        store_palette(contrast_palette());
+        let hc = contrast_palette();
+        righttype::liquid_ink::set_accent_pair(hc.accent, hc.accent);
+        store_palette(hc);
     } else {
         let dark = is_dark();
-        let tmpl = accent_template();
-        let sys = (tmpl == AccentTemplate::System)
-            .then(windows_accent_rgb)
-            .flatten();
         store_palette(Palette::from_tokens(theme::tokens(tmpl, dark, sys)));
     }
 }
@@ -752,12 +758,17 @@ fn installed(face: &str) -> bool {
     }
 }
 
-/// The icon font at `size` 96-DPI pixels, if Windows has one.
+/// The icon font at `size` 96-DPI pixels on current display, if Windows has one.
 pub fn make_icon_font(size: i32) -> Option<HFONT> {
+    make_icon_font_at(size, DPI.load(Ordering::Relaxed))
+}
+
+/// The icon font at `size` 96-DPI pixels on a display of `dpi`, if Windows has one.
+pub fn make_icon_font_at(size: i32, dpi: u32) -> Option<HFONT> {
     let face: Vec<u16> = format!("{}\0", icon_face()?).encode_utf16().collect();
     Some(unsafe {
         CreateFontW(
-            -px(size),
+            -px_at(size, dpi).max(1),
             0,
             0,
             0,

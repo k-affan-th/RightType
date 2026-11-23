@@ -108,7 +108,7 @@ fn check() {
             bottom: field.bottom,
         };
         crate::hook::e2e_trace(format!("password tag: {text}"));
-        crate::overlay::badge_at(text, at);
+        crate::overlay::guarded_badge_at(text, at);
     }
 }
 

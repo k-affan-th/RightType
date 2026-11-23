@@ -330,7 +330,7 @@ pub fn layout_switched(layout: InputLayout) {
     }
     overlay::badge_at_caret(match layout {
         InputLayout::ThaiKedmanee => "ไทย",
-        InputLayout::UsQwerty => "ENG",
+        InputLayout::UsQwerty => "EN",
     });
 }
 

@@ -99,6 +99,18 @@ pub fn frame(phase: Phase, elapsed_ms: u32) -> Frame {
 /// [`frame`], or with `calm` the version for reduced motion: instant show/hide
 /// with zero travel.
 pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
+    frame_with_durations(phase, elapsed_ms, ENTER_MS, EXIT_MS, calm)
+}
+
+/// [`frame_for`] with explicit enter and exit durations (e.g. `250 ms` toast
+/// entrance, `83 ms` quick exit after Tab or cursor approach).
+pub fn frame_with_durations(
+    phase: Phase,
+    elapsed_ms: u32,
+    enter_ms: u32,
+    exit_ms: u32,
+    calm: bool,
+) -> Frame {
     if calm {
         return match phase {
             Phase::Enter => Frame {
@@ -123,7 +135,7 @@ pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
     }
     match phase {
         Phase::Enter => {
-            let t = progress(elapsed_ms, ENTER_MS);
+            let t = progress(elapsed_ms, enter_ms.max(1));
             let e = ease_enter(t);
             Frame {
                 alpha: (255.0 * e).round() as u8,
@@ -139,7 +151,7 @@ pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
             done: false,
         },
         Phase::Exit => {
-            let t = progress(elapsed_ms, EXIT_MS);
+            let t = progress(elapsed_ms, exit_ms.max(1));
             let e = ease_exit(t);
             Frame {
                 alpha: (255.0 * (1.0 - e)).round() as u8,
