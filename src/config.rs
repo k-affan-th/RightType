@@ -111,6 +111,11 @@ pub struct Config {
     /// name); empty is the default, Glow.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub offer_style: String,
+    /// Accent colour template (`righttype::theme::AccentTemplate` by name:
+    /// `indigo`, `teal`, `forest`, `amber`, `crimson`, `plum`, `system`).
+    /// Empty is the default (`indigo`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accent_theme: String,
     /// Wave 1: audio micro-click on corrections/switches. Opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_audio_click: bool,
@@ -303,6 +308,7 @@ impl Default for Config {
             enable_liquid_ink: false,
             liquid_ink_style: String::new(),
             offer_style: String::new(),
+            accent_theme: String::new(),
             enable_audio_click: false,
             offer_sound: true,
             sync_settings: false,
@@ -380,6 +386,7 @@ pub fn apply(cfg: &Config) {
         &cfg.liquid_ink_style,
     ));
     crate::overlay::set_offer_style(crate::overlay::OfferStyle::parse(&cfg.offer_style));
+    crate::ui::set_accent_template(righttype::theme::AccentTemplate::parse(&cfg.accent_theme));
     hook::set_deletes_thai_words(cfg.delete_thai_words);
     hook::set_guards_enter(cfg.guard_enter);
     hook::set_chat_apps(cfg.chat_apps.clone());
@@ -695,6 +702,10 @@ pub fn snapshot() -> Config {
         },
         offer_style: match crate::overlay::offer_style() {
             crate::overlay::OfferStyle::Glow => String::new(),
+            other => other.name().to_string(),
+        },
+        accent_theme: match crate::ui::accent_template() {
+            righttype::theme::AccentTemplate::Indigo => String::new(),
             other => other.name().to_string(),
         },
         enable_audio_click: righttype::feedback::audio_click(),
@@ -1065,5 +1076,31 @@ feedback_level = \"loud\"
         let decoded = parse(&encoded);
         assert_eq!(OfferStyle::parse(&decoded.offer_style), OfferStyle::Glass);
         assert!(!decoded.offer_sound);
+    }
+
+    #[test]
+    fn accent_theme_default_and_round_trip() {
+        use righttype::theme::AccentTemplate;
+
+        let def = Config::default();
+        assert_eq!(
+            AccentTemplate::parse(&def.accent_theme),
+            AccentTemplate::Indigo
+        );
+        assert_eq!(
+            AccentTemplate::parse(&parse("").accent_theme),
+            AccentTemplate::Indigo
+        );
+        assert_eq!(AccentTemplate::parse("unknown"), AccentTemplate::Indigo);
+
+        for tmpl in AccentTemplate::ALL {
+            let custom = Config {
+                accent_theme: tmpl.name().to_string(),
+                ..Config::default()
+            };
+            let encoded = toml::to_string_pretty(&custom).unwrap();
+            let decoded = parse(&encoded);
+            assert_eq!(AccentTemplate::parse(&decoded.accent_theme), tmpl);
+        }
     }
 }

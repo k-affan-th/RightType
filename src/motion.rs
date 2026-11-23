@@ -1,9 +1,20 @@
-//! How the overlay pill moves: a short ease-out entrance (fade in while rising
-//! a few pixels into place), a hold, and an ease-in fade-out.
+//! How the overlay pill and controls move: Windows motion durations and cubic
+//! Bezier curves (no spring or overshoot).
 //!
 //! Every frame is computed from the time since the phase started, not by
 //! stepping a counter, so a late timer tick (Windows timers run at ~15.6 ms
 //! and can slip) only skips a frame instead of slowing the whole animation.
+
+/// Opacity-only micro-interactions: hover, text cross-fade in a capsule, quick dismiss.
+pub const DUR_INSTANT_MS: u32 = 83;
+/// Quick transitions: capsule entrance/exit.
+pub const DUR_QUICK_MS: u32 = 120;
+/// Standard control motion: switch knob, segment thumb, nav bar, capsule resize.
+pub const DUR_BASE_MS: u32 = 167;
+/// Transient surface entrance: corner messages, popovers, dialogs.
+pub const DUR_GENTLE_MS: u32 = 250;
+/// Upper limit for user-caused motion: onboarding step transitions.
+pub const DUR_SLOW_MS: u32 = 333;
 
 /// How long the pill takes to appear.
 pub const ENTER_MS: u32 = crate::offer_pill::FADE_MS;
@@ -14,9 +25,53 @@ pub const RISE_PX: f32 = crate::offer_pill::RISE_PX as f32;
 /// How far to the right of its place a corner pill starts (96-DPI pixels):
 /// at most 2, nothing slides in (spec rule 4); the fade stays.
 pub const SLIDE_PX: f32 = 2.0;
-/// How long a fade takes for someone who turned animation off in Windows:
-/// opacity only, no movement.
+/// How long a fade takes for someone who turned animation off in Windows
+/// (`dock` fades quickly without moving).
 pub const CALM_MS: u32 = 90;
+
+/// Evaluate a CSS-style 1D cubic Bezier curve `cubic-bezier(x1, y1, x2, y2)` at
+/// normalized time `t` using 16-step bisection on curve parameter `u`.
+pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let sample = |p1: f32, p2: f32, u: f32| -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+    };
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if sample(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    sample(y1, y2, 0.5 * (lo + hi)).clamp(0.0, 1.0)
+}
+
+/// Windows fast-in decelerate curve: `cubic-bezier(0, 0, 0, 1)`.
+#[inline]
+pub fn ease_enter(t: f32) -> f32 {
+    bezier(0.0, 0.0, 0.0, 1.0, t)
+}
+
+/// Windows soft-out accelerate curve: `cubic-bezier(1, 0, 1, 1)`.
+#[inline]
+pub fn ease_exit(t: f32) -> f32 {
+    bezier(1.0, 0.0, 1.0, 1.0, t)
+}
+
+/// Windows point-to-point move curve: `cubic-bezier(0.55, 0.55, 0, 1)`.
+#[inline]
+pub fn ease_move(t: f32) -> f32 {
+    bezier(0.55, 0.55, 0.0, 1.0, t)
+}
 
 /// Where in its life the pill is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +96,8 @@ pub fn frame(phase: Phase, elapsed_ms: u32) -> Frame {
     frame_for(phase, elapsed_ms, false)
 }
 
-/// [`frame`], or with `calm` the version for reduced motion: only the opacity
-/// changes, and quickly.
+/// [`frame`], or with `calm` the version for reduced motion: instant show/hide
+/// with zero travel.
 pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
     if calm {
         return match phase {
@@ -69,7 +124,7 @@ pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
     match phase {
         Phase::Enter => {
             let t = progress(elapsed_ms, ENTER_MS);
-            let e = ease_out_cubic(t);
+            let e = ease_enter(t);
             Frame {
                 alpha: (255.0 * e).round() as u8,
                 drop_px: RISE_PX * (1.0 - e),
@@ -85,8 +140,9 @@ pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
         },
         Phase::Exit => {
             let t = progress(elapsed_ms, EXIT_MS);
+            let e = ease_exit(t);
             Frame {
-                alpha: (255.0 * (1.0 - ease_in_quad(t))).round() as u8,
+                alpha: (255.0 * (1.0 - e)).round() as u8,
                 drop_px: 0.0,
                 slide_px: 0.0,
                 done: t >= 1.0,
@@ -170,13 +226,13 @@ fn ease_in_out_quad(t: f32) -> f32 {
     }
 }
 
-/// How long a selection takes to slide to the next row.
-pub const SLIDE_MS: u32 = 110;
+/// How long a selection, knob, or thumb takes to move to its new place.
+pub const SLIDE_MS: u32 = DUR_BASE_MS;
 
 /// How far (0 to 1) a slide that started `elapsed_ms` ago has gone,
-/// easing out: quick at first, settling gently.
+/// using `ease_move`.
 pub fn slide(elapsed_ms: u32) -> f32 {
-    ease_out_cubic(progress(elapsed_ms, SLIDE_MS))
+    ease_move(progress(elapsed_ms, SLIDE_MS))
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -192,20 +248,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_curves_match_spec_endpoints_and_shapes() {
+        for f in [ease_enter, ease_exit, ease_move] {
+            assert_eq!(f(-0.2), 0.0);
+            assert_eq!(f(0.0), 0.0);
+            assert_eq!(f(1.0), 1.0);
+            assert_eq!(f(1.5), 1.0);
+            let mut prev = -0.1;
+            for i in 0..=50 {
+                let v = f(i as f32 / 50.0);
+                assert!(v >= prev, "monotonic decrease at {i}: {v} < {prev}");
+                prev = v;
+            }
+        }
+        assert!(ease_enter(0.5) > 0.8, "fast-in: {}", ease_enter(0.5));
+        assert!(ease_exit(0.5) < 0.15, "soft-out: {}", ease_exit(0.5));
+        assert!(
+            ease_move(0.5) > 0.5,
+            "point-to-point leads past midpoint: {}",
+            ease_move(0.5)
+        );
+    }
+
+    #[test]
     fn it_rises_into_place_and_fades_out() {
         let start = frame(Phase::Enter, 0);
         assert_eq!(
             (start.alpha, start.drop_px, start.done),
             (0, RISE_PX, false)
         );
-        // Ease-out: most of the way there early on.
+        // Ease-enter: most of the way there early on.
         assert!(frame(Phase::Enter, ENTER_MS / 2).alpha > 200);
         let end = frame(Phase::Enter, ENTER_MS);
         assert_eq!((end.alpha, end.drop_px, end.done), (255, 0.0, true));
 
-        // Ease-in: barely fading at first, then quickly.
-        assert!(frame(Phase::Exit, EXIT_MS / 4).alpha > 230);
-        assert!(frame(Phase::Exit, EXIT_MS * 3 / 4).alpha < 130);
+        // Ease-exit: barely fading at first, then drops sharply near the end.
+        assert!(frame(Phase::Exit, EXIT_MS / 4).alpha > 235);
+        assert!(frame(Phase::Exit, EXIT_MS * 9 / 10).alpha < 130);
         let gone = frame(Phase::Exit, EXIT_MS + 50);
         assert_eq!((gone.alpha, gone.done), (0, true));
     }
@@ -242,7 +321,7 @@ mod tests {
     #[test]
     fn a_slide_settles() {
         assert_eq!(slide(0), 0.0);
-        assert!(slide(SLIDE_MS / 3) > 0.5);
+        assert!(slide(SLIDE_MS / 2) > 0.5);
         assert_eq!(slide(SLIDE_MS), 1.0);
         assert_eq!(slide(SLIDE_MS * 4), 1.0);
     }

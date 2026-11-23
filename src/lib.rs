@@ -33,6 +33,7 @@
 //! - [`sim`] — the hook's Auto pipeline replayed on a string, for benchmarks and tests.
 //! - [`audio`] — psychoacoustic micro-click tactile audio feedback.
 //! - [`liquid_ink`] — fluid DirectComposition caret overlay masking backspace flicker.
+//! - [`theme`] — pure design tokens, OKLCH accent solver, concentric radii, and WCAG contrast.
 
 pub mod abbrev;
 pub mod accents;
@@ -95,6 +96,7 @@ pub mod spelling;
 pub mod summon;
 pub mod syncer;
 pub mod thai_text;
+pub mod theme;
 pub mod timing;
 pub mod trainer;
 pub mod usage;

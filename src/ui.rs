@@ -21,8 +21,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use std::sync::OnceLock;
+
+use righttype::theme::{self, type_scale, AccentTemplate, ThemeTokens};
 
 use native_windows_gui as nwg;
 use windows::core::PCWSTR;
@@ -85,103 +87,165 @@ pub fn blend(a: Rgb, b: Rgb, percent: u8) -> Rgb {
 /// Every colour the windows use.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Palette {
-    /// Window background.
+    /// Window background and navigation rail.
     pub bg: Rgb,
-    /// Cards and the navigation's selected item.
+    /// Content pane, buttons, fields.
     pub surface: Rgb,
-    /// A card row under the mouse.
+    /// Row or nav item under the pointer.
     pub surface_hover: Rgb,
-    /// Inset fields: the segmented picker's track, text boxes.
+    /// Inset fields: segmented track, text boxes.
     pub inset: Rgb,
-    /// Hairlines around cards and fields.
+    /// Outline of a control (switch off, field, button, key cap).
     pub border: Rgb,
+    /// Rules between rows (decorative).
+    pub hairline: Rgb,
     pub text: Rgb,
     pub text_dim: Rgb,
+    /// Inactive control text.
+    pub disabled: Rgb,
     pub accent: Rgb,
     pub accent_hover: Rgb,
     pub accent_pressed: Rgb,
+    /// Accent wash behind selected rows/chips.
+    pub wash: Rgb,
     /// Text and knobs drawn on the accent colour.
     pub on_accent: Rgb,
+    /// Warning text/icon and row background.
+    pub attention: Rgb,
+    pub attention_fill: Rgb,
+    /// Error text/icon and row background.
+    pub danger: Rgb,
+    pub danger_fill: Rgb,
+    /// Hyperlink text ("More", links).
+    pub link: Rgb,
     /// Secondary buttons.
     pub button: Rgb,
     pub button_hover: Rgb,
     pub button_pressed: Rgb,
+    pub btn_text: Rgb,
+    /// Segmented control track and active thumb.
+    pub seg_track: Rgb,
+    pub seg_thumb: Rgb,
     /// An "off" switch's outline and knob.
     pub toggle_off: Rgb,
-    /// Key caps on the hotkeys page.
+    /// Key caps on the hotkeys page and figures.
     pub keycap: Rgb,
     pub keycap_border: Rgb,
+    /// Offer capsule accent border edge.
+    pub offer_edge: Rgb,
 }
 
-const DARK: Palette = Palette {
-    bg: 0x1E1E1E,
-    surface: 0x2B2B2B,
-    surface_hover: 0x363636,
-    inset: 0x222222,
-    border: 0x3D3D3D,
-    text: 0xF3F3F3,
-    text_dim: 0x9D9D9D,
-    accent: 0x60CDFF,
-    accent_hover: 0x7AD5FF,
-    accent_pressed: 0x48BCE8,
-    on_accent: 0x000000,
-    button: 0x333333,
-    button_hover: 0x3D3D3D,
-    button_pressed: 0x292929,
-    toggle_off: 0x8A8A8A,
-    keycap: 0x333333,
-    keycap_border: 0x4D4D4D,
-};
-
-const LIGHT: Palette = Palette {
-    bg: 0xF3F3F3,
-    surface: 0xFFFFFF,
-    surface_hover: 0xF8F8F8,
-    inset: 0xEEEEEE,
-    border: 0xE5E5E5,
-    text: 0x1A1A1A,
-    text_dim: 0x616161,
-    accent: 0x0067C0,
-    accent_hover: 0x1875D1,
-    accent_pressed: 0x005AA2,
-    on_accent: 0xFFFFFF,
-    button: 0xFBFCFD,
-    button_hover: 0xF3F4F6,
-    button_pressed: 0xECEEF1,
-    toggle_off: 0x8A8A8A,
-    keycap: 0xF7F8FA,
-    keycap_border: 0xD3D7DC,
-};
+impl Palette {
+    fn from_tokens(t: ThemeTokens) -> Self {
+        Self {
+            bg: t.bg,
+            surface: t.surface,
+            surface_hover: t.hover,
+            inset: t.seg_track,
+            border: t.border,
+            hairline: t.hairline,
+            text: t.text,
+            text_dim: t.text2,
+            disabled: t.disabled,
+            accent: t.ink,
+            accent_hover: t.ink_hover,
+            accent_pressed: t.ink_pressed,
+            wash: t.wash,
+            on_accent: t.on_ink,
+            attention: t.attention,
+            attention_fill: t.attention_fill,
+            danger: t.danger,
+            danger_fill: t.danger_fill,
+            link: t.ink,
+            button: t.surface,
+            button_hover: t.hover,
+            button_pressed: t.seg_track,
+            btn_text: t.text,
+            seg_track: t.seg_track,
+            seg_thumb: t.seg_thumb,
+            toggle_off: t.border,
+            keycap: t.keycap,
+            keycap_border: t.border,
+            offer_edge: t.offer_edge,
+        }
+    }
+}
 
 static DARK_MODE: AtomicBool = AtomicBool::new(true);
 /// Windows' High Contrast is on: every colour comes from the system's
 /// contrast theme instead (see [`contrast_palette`]).
 static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
-/// The palette built from the contrast theme last time it was read. Kept
-/// (leaked) for the `'static` borrows of [`pal`]; a new one is made only when
-/// the theme's colours change.
-static CONTRAST_PAL: std::sync::atomic::AtomicPtr<Palette> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static ACCENT_TEMPLATE: AtomicU8 = AtomicU8::new(0);
+static TEXT_SCALE: AtomicU32 = AtomicU32::new(100);
+/// Currently active palette pointer. Only replaced (never freed, `'static`
+/// borrows) when computed tokens differ from what is currently active.
+static ACTIVE_PAL: AtomicPtr<Palette> = AtomicPtr::new(std::ptr::null_mut());
 static DPI: AtomicU32 = AtomicU32::new(96);
 
-/// Re-read the Windows theme and DPI. Call when a window opens: it will open
-/// on the monitor under the mouse (see [`size_and_center`]), at that monitor's
-/// DPI.
+/// Active accent template.
+pub fn accent_template() -> AccentTemplate {
+    let idx = ACCENT_TEMPLATE.load(Ordering::Relaxed) as usize;
+    AccentTemplate::ALL.get(idx).copied().unwrap_or_default()
+}
+
+/// Set the active accent template and rebuild the live palette immediately.
+pub fn set_accent_template(template: AccentTemplate) {
+    let at = AccentTemplate::ALL
+        .iter()
+        .position(|t| *t == template)
+        .unwrap_or(0);
+    ACCENT_TEMPLATE.store(at as u8, Ordering::Relaxed);
+    rebuild_palette();
+}
+
+/// Whether Windows' High Contrast was active at the last [`refresh`].
+#[allow(dead_code)]
+pub fn is_high_contrast() -> bool {
+    HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
+/// Current Windows Accessibility text scale percentage (`100..=225`).
+pub fn text_scale_pct() -> u32 {
+    TEXT_SCALE.load(Ordering::Relaxed)
+}
+
+fn store_palette(fresh: Palette) {
+    let old = ACTIVE_PAL.load(Ordering::Acquire);
+    if !old.is_null() && unsafe { &*old } == &fresh {
+        return;
+    }
+    let next = Box::into_raw(Box::new(fresh));
+    let _ = ACTIVE_PAL.swap(next, Ordering::AcqRel);
+}
+
+fn rebuild_palette() {
+    if HIGH_CONTRAST.load(Ordering::Relaxed) {
+        store_palette(contrast_palette());
+    } else {
+        let dark = is_dark();
+        let tmpl = accent_template();
+        let sys = (tmpl == AccentTemplate::System)
+            .then(windows_accent_rgb)
+            .flatten();
+        store_palette(Palette::from_tokens(theme::tokens(tmpl, dark, sys)));
+    }
+}
+
+/// Re-read the Windows theme, accent colour, text scale, and DPI. Call when a
+/// window opens: it will open on the monitor under the mouse (see
+/// [`size_and_center`]), at that monitor's DPI.
 pub fn refresh() {
     let contrast = high_contrast();
     HIGH_CONTRAST.store(contrast, Ordering::Relaxed);
-    if contrast {
-        let fresh = contrast_palette();
-        let old = CONTRAST_PAL.load(Ordering::Acquire);
-        if old.is_null() || unsafe { &*old } != &fresh {
-            CONTRAST_PAL.store(Box::into_raw(Box::new(fresh)), Ordering::Release);
-        }
-        DARK_MODE.store(luminance(pal().bg) < 0x80, Ordering::Relaxed);
-        DPI.store(monitor_dpi(cursor_monitor()), Ordering::Relaxed);
-        return;
-    }
-    DARK_MODE.store(preferred_dark(), Ordering::Relaxed);
+    TEXT_SCALE.store(read_text_scale(), Ordering::Relaxed);
     DPI.store(monitor_dpi(cursor_monitor()), Ordering::Relaxed);
+    if !contrast {
+        DARK_MODE.store(preferred_dark(), Ordering::Relaxed);
+    }
+    rebuild_palette();
+    if contrast {
+        DARK_MODE.store(luminance(pal().bg) < 0x80, Ordering::Relaxed);
+    }
 }
 
 /// The theme to use: Windows' app setting. A debug build takes
@@ -281,44 +345,66 @@ fn luminance(rgb: Rgb) -> u32 {
 /// outlines instead of subtle fills (which a contrast theme does not have).
 fn contrast_palette() -> Palette {
     use windows::Win32::Graphics::Gdi::{
-        COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+        COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+        COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
     };
     let window = sys_rgb(COLOR_WINDOW);
     let text = sys_rgb(COLOR_WINDOWTEXT);
     let hi = sys_rgb(COLOR_HIGHLIGHT);
+    let hi_text = sys_rgb(COLOR_HIGHLIGHTTEXT);
+    let btn_face = sys_rgb(COLOR_BTNFACE);
     Palette {
         bg: window,
         surface: window,
         surface_hover: window,
         inset: window,
         border: text,
+        hairline: text,
         text,
         text_dim: text,
+        disabled: sys_rgb(COLOR_GRAYTEXT),
         accent: hi,
         accent_hover: hi,
         accent_pressed: hi,
-        on_accent: sys_rgb(COLOR_HIGHLIGHTTEXT),
-        button: sys_rgb(COLOR_BTNFACE),
-        button_hover: sys_rgb(COLOR_BTNFACE),
-        button_pressed: sys_rgb(COLOR_BTNFACE),
+        wash: window,
+        on_accent: hi_text,
+        attention: text,
+        attention_fill: window,
+        danger: text,
+        danger_fill: window,
+        link: sys_rgb(COLOR_HOTLIGHT),
+        button: btn_face,
+        button_hover: btn_face,
+        button_pressed: btn_face,
+        btn_text: sys_rgb(COLOR_BTNTEXT),
+        seg_track: window,
+        seg_thumb: hi,
         toggle_off: text,
         keycap: window,
         keycap_border: text,
+        offer_edge: hi,
     }
 }
 
 /// The palette for the current theme.
 pub fn pal() -> &'static Palette {
-    if HIGH_CONTRAST.load(Ordering::Relaxed) {
-        let p = CONTRAST_PAL.load(Ordering::Acquire);
-        if !p.is_null() {
-            return unsafe { &*p };
-        }
+    let p = ACTIVE_PAL.load(Ordering::Acquire);
+    if !p.is_null() {
+        return unsafe { &*p };
     }
-    if is_dark() {
-        &DARK
-    } else {
-        &LIGHT
+    let fresh = Palette::from_tokens(theme::tokens(accent_template(), is_dark(), None));
+    let ptr = Box::into_raw(Box::new(fresh));
+    match ACTIVE_PAL.compare_exchange(
+        std::ptr::null_mut(),
+        ptr,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => unsafe { &*ptr },
+        Err(existing) => {
+            unsafe { drop(Box::from_raw(ptr)) };
+            unsafe { &*existing }
+        }
     }
 }
 
@@ -379,6 +465,31 @@ fn windows_prefers_dark() -> bool {
     status.is_ok() && data == 0
 }
 
+/// Windows DWM accent colour (`0xAABBGGRR` -> `0xRRGGBB`), if available.
+fn windows_accent_rgb() -> Option<Rgb> {
+    let abgr = user_dword("Software\\Microsoft\\Windows\\DWM", "AccentColor")?;
+    let r = abgr & 0xFF;
+    let g = (abgr >> 8) & 0xFF;
+    let b = (abgr >> 16) & 0xFF;
+    Some((r << 16) | (g << 8) | b)
+}
+
+/// Windows Ease-of-Access text scale (`100..=225`), overridable in debug builds
+/// or tests via `RIGHTTYPE_TEXT_SCALE`.
+fn read_text_scale() -> u32 {
+    if let Ok(raw) = std::env::var("RIGHTTYPE_TEXT_SCALE") {
+        if let Ok(pct) = raw.trim().parse::<u32>() {
+            return type_scale::clamp_text_scale(pct);
+        }
+    }
+    user_dword(
+        "Software\\Microsoft\\Accessibility",
+        "TextScaleFactor",
+    )
+    .map(type_scale::clamp_text_scale)
+    .unwrap_or(100)
+}
+
 /// Scale a 96-DPI length to the display.
 pub fn px(v: i32) -> i32 {
     px_at(v, DPI.load(Ordering::Relaxed))
@@ -387,6 +498,21 @@ pub fn px(v: i32) -> i32 {
 /// Scale a 96-DPI length to a display of `dpi`.
 pub fn px_at(v: i32, dpi: u32) -> i32 {
     (v * dpi as i32 + 48) / 96
+}
+
+/// Scale a 96-DPI font length by both current display DPI and Windows text scale.
+#[allow(dead_code)]
+pub fn text_px(v: i32) -> i32 {
+    text_px_at(v, DPI.load(Ordering::Relaxed), text_scale_pct())
+}
+
+/// Scale a 96-DPI font length by `dpi` and `text_scale` (`100..=225`).
+pub fn text_px_at(v: i32, dpi: u32, text_scale: u32) -> i32 {
+    let scale = type_scale::clamp_text_scale(text_scale) as i64;
+    let d = dpi.max(1) as i64;
+    let n = v as i64 * d * scale;
+    let half = 4800i64 * n.signum();
+    ((n + half) / 9600) as i32
 }
 
 fn pxf(v: f32) -> f32 {
@@ -403,16 +529,18 @@ fn argb(rgb: Rgb) -> u32 {
 
 // ------------------------------------------------------------------ fonts
 
-/// The fonts one window uses, sized for the current DPI.
+/// The fonts one window uses, sized for the current DPI and Windows text scale.
 pub struct Fonts {
     pub body: HFONT,
     pub body_strong: HFONT,
     pub small: HFONT,
+    pub caption_strong: HFONT,
+    pub micro: HFONT,
     pub subtitle: HFONT,
     pub title: HFONT,
     pub display: HFONT,
-    /// Windows' icon font for palette rows and headings; `None` where the
-    /// system has none (before Windows 10).
+    /// Windows' icon font for navigation and controls (not text-scaled);
+    /// `None` where the system has none.
     pub icons: Option<HFONT>,
     pub icons_small: Option<HFONT>,
 }
@@ -420,12 +548,14 @@ pub struct Fonts {
 impl Fonts {
     pub fn new() -> Fonts {
         Fonts {
-            body: make_font(14, 400),
-            body_strong: make_font(14, 600),
-            small: make_font(12, 400),
-            subtitle: make_font(17, 600),
-            title: make_font(24, 600),
-            display: make_font(34, 600),
+            body: make_font(type_scale::BODY, 400),
+            body_strong: make_font(type_scale::BODY, 600),
+            small: make_font(type_scale::CAPTION, 400),
+            caption_strong: make_font(type_scale::CAPTION, 600),
+            micro: make_font(type_scale::MICRO, 600),
+            subtitle: make_heading_font(type_scale::SUBTITLE, 600),
+            title: make_heading_font(type_scale::TITLE, 600),
+            display: make_heading_font(type_scale::TITLE, 600),
             icons: make_icon_font(16),
             icons_small: make_icon_font(13),
         }
@@ -438,6 +568,8 @@ impl Drop for Fonts {
             self.body,
             self.body_strong,
             self.small,
+            self.caption_strong,
+            self.micro,
             self.subtitle,
             self.title,
             self.display,
@@ -453,63 +585,86 @@ impl Drop for Fonts {
     }
 }
 
-/// The interface typeface: IBM Plex Sans Thai (SIL OFL, `assets/fonts`),
-/// embedded in the binary. One family draws both Thai and Latin, so a mixed
-/// line such as `เปิดพร้อม Windows` is set in one consistent design instead of
-/// Segoe UI with a Thai fallback font. Two weights are bundled; GDI names the
-/// semibold one as its own family.
+/// The interface typefaces (SIL OFL 1.1, `assets/fonts`), embedded in the binary:
+/// - **IBM Plex Sans Thai Looped** for body text, descriptions, controls, and capsules
+/// - **IBM Plex Sans Thai** (Loopless) for titles and subtitles
+///
+/// GDI registers each weight/cut under its own 31-char-safe family name.
 static FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexSansThai-Regular.ttf");
 static FONT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/IBMPlexSansThai-SemiBold.ttf");
+static FONT_LOOPED_REGULAR: &[u8] =
+    include_bytes!("../assets/fonts/IBMPlexSansThaiLooped-Regular.ttf");
+static FONT_LOOPED_SEMIBOLD: &[u8] =
+    include_bytes!("../assets/fonts/IBMPlexSansThaiLooped-SemiBold.ttf");
 const FACE_REGULAR: &str = "IBM Plex Sans Thai";
 const FACE_SEMIBOLD: &str = "IBM Plex Sans Thai SmBld";
+const FACE_LOOPED_REGULAR: &str = "IBM Plex Sans Thai Looped";
+const FACE_LOOPED_SEMIBOLD: &str = "IBM Plex Sans Thai Looped SmBld";
 /// Used if the embedded fonts could not be registered.
 const FACE_FALLBACK: &str = "Segoe UI";
 
+static FONTS_INIT: OnceLock<bool> = OnceLock::new();
 static FONTS_LOADED: AtomicBool = AtomicBool::new(false);
 
-/// Make the embedded typeface available to this process (only). Call once at
-/// startup, before any window or toast is created.
+/// Make the embedded typefaces available to this process (only). Safe to call
+/// multiple times; initialization runs once before any window or toast opens.
 pub fn load_fonts() {
-    let mut ok = true;
-    for data in [FONT_REGULAR, FONT_SEMIBOLD] {
-        let mut count = 0u32;
-        let handle = unsafe {
-            windows::Win32::Graphics::Gdi::AddFontMemResourceEx(
-                data.as_ptr() as *const c_void,
-                data.len() as u32,
-                None,
-                // Written by the call despite the `*const` in the binding.
-                std::ptr::addr_of_mut!(count).cast_const(),
-            )
-        };
-        ok &= !handle.is_invalid() && count > 0;
-    }
+    let ok = *FONTS_INIT.get_or_init(|| {
+        let mut loaded = true;
+        for data in [
+            FONT_REGULAR,
+            FONT_SEMIBOLD,
+            FONT_LOOPED_REGULAR,
+            FONT_LOOPED_SEMIBOLD,
+        ] {
+            let mut count = 0u32;
+            let handle = unsafe {
+                windows::Win32::Graphics::Gdi::AddFontMemResourceEx(
+                    data.as_ptr() as *const c_void,
+                    data.len() as u32,
+                    None,
+                    // Written by the call despite the `*const` in the binding.
+                    std::ptr::addr_of_mut!(count).cast_const(),
+                )
+            };
+            loaded &= !handle.is_invalid() && count > 0;
+        }
+        loaded
+    });
     FONTS_LOADED.store(ok, Ordering::Relaxed);
 }
 
-/// A font of the interface typeface at `size` 96-DPI pixels of character
-/// height; `weight` ≥ 600 selects the semibold cut.
-pub fn make_font(size: i32, weight: i32) -> HFONT {
-    make_font_at(size, weight, DPI.load(Ordering::Relaxed))
-}
-
-/// [`make_font`] for a display of `dpi`.
-pub fn make_font_at(size: i32, weight: i32, dpi: u32) -> HFONT {
-    let (face, weight) = if !FONTS_LOADED.load(Ordering::Relaxed) {
+/// Create an embedded typeface handle for `size` (96-DPI px), `weight`,
+/// `looped` (Looped vs Loopless), `dpi`, and `text_scale` (`100..=225`).
+pub fn make_font_styled(
+    size: i32,
+    weight: i32,
+    looped: bool,
+    dpi: u32,
+    text_scale: u32,
+) -> HFONT {
+    let (face, w) = if !FONTS_LOADED.load(Ordering::Relaxed) {
         (FACE_FALLBACK, weight)
+    } else if looped {
+        if weight >= 600 {
+            (FACE_LOOPED_SEMIBOLD, 400)
+        } else {
+            (FACE_LOOPED_REGULAR, 400)
+        }
     } else if weight >= 600 {
         (FACE_SEMIBOLD, 400)
     } else {
         (FACE_REGULAR, 400)
     };
     let face: Vec<u16> = format!("{face}\0").encode_utf16().collect();
+    let height = text_px_at(size, dpi, text_scale).max(1);
     unsafe {
         CreateFontW(
-            -px_at(size, dpi),
+            -height,
             0,
             0,
             0,
-            weight,
+            w,
             0,
             0,
             0,
@@ -521,6 +676,36 @@ pub fn make_font_at(size: i32, weight: i32, dpi: u32) -> HFONT {
             PCWSTR(face.as_ptr()),
         )
     }
+}
+
+/// A body/control font (Looped) at `size` 96-DPI pixels scaled by current DPI
+/// and Windows text scale; `weight` >= 600 selects SemiBold.
+pub fn make_font(size: i32, weight: i32) -> HFONT {
+    make_font_styled(
+        size,
+        weight,
+        true,
+        DPI.load(Ordering::Relaxed),
+        text_scale_pct(),
+    )
+}
+
+/// A heading font (Loopless) at `size` 96-DPI pixels scaled by current DPI and
+/// Windows text scale; `weight` >= 600 selects SemiBold.
+pub fn make_heading_font(size: i32, weight: i32) -> HFONT {
+    make_font_styled(
+        size,
+        weight,
+        false,
+        DPI.load(Ordering::Relaxed),
+        text_scale_pct(),
+    )
+}
+
+/// Body/overlay font (Looped) at `size` 96-DPI pixels on a display of `dpi`
+/// without Windows window text scaling (for fixed-size cursor capsules).
+pub fn make_font_at(size: i32, weight: i32, dpi: u32) -> HFONT {
+    make_font_styled(size, weight, true, dpi, 100)
 }
 
 /// The icon font this Windows has: Segoe Fluent Icons (Windows 11), else
@@ -2215,7 +2400,7 @@ impl Surface {
         let f = self.fonts.borrow();
         fill(hdc, rc, bg);
         let Some(g) = Gfx::new(hdc) else { return };
-        let radius = pxf(4.0);
+        let radius = pxf(theme::radii::CONTROL as f32);
         let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 
         match kind {
@@ -2248,9 +2433,9 @@ impl Surface {
                 g.fill_round(rc, radius, edge);
                 g.fill_round(inset(rc, px(1)), radius, fillc);
                 let ink = if hot || pressed {
-                    p.text
+                    p.btn_text
                 } else {
-                    blend(p.text, fillc, fade)
+                    blend(p.btn_text, fillc, fade)
                 };
                 label_with_icon(hdc, &f, &label, *icon, rc, f.body, ink);
             }
@@ -3169,6 +3354,66 @@ pub fn track(g: &Gfx, rc: RECT) {
 /// A text field's frame, drawn around an edit control at `rc`.
 pub fn field(g: &Gfx, rc: RECT) {
     let p = pal();
-    g.fill_round(rc, pxf(4.0), p.border);
-    g.fill_round(inset(rc, px(1)), pxf(3.0), p.inset);
+    let r = pxf(theme::radii::CONTROL as f32);
+    g.fill_round(rc, r, p.border);
+    g.fill_round(inset(rc, px(1)), (r - 1.0).max(2.0), p.inset);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gdi_face_of(font: HFONT) -> String {
+        unsafe {
+            let hdc = windows::Win32::Graphics::Gdi::GetDC(None);
+            let old = SelectObject(hdc, HGDIOBJ(font.0));
+            let mut got = [0u16; 64];
+            let n = windows::Win32::Graphics::Gdi::GetTextFaceW(hdc, Some(&mut got));
+            SelectObject(hdc, old);
+            windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc);
+            let n = (n.max(1) as usize - 1).min(got.len());
+            String::from_utf16_lossy(&got[..n])
+        }
+    }
+
+    #[test]
+    fn embedded_looped_and_loopless_fonts_load_in_gdi() {
+        load_fonts();
+        assert!(FONTS_LOADED.load(Ordering::Relaxed), "AddFontMemResourceEx failed");
+
+        for (size, weight, looped, expected) in [
+            (type_scale::BODY, 400, true, FACE_LOOPED_REGULAR),
+            (type_scale::BODY, 600, true, FACE_LOOPED_SEMIBOLD),
+            (type_scale::TITLE, 600, false, FACE_SEMIBOLD),
+        ] {
+            let font = make_font_styled(size, weight, looped, 96, 100);
+            let face = gdi_face_of(font);
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(font.0));
+            }
+            assert_eq!(face, expected, "GDI resolved {face:?} instead of {expected:?}");
+        }
+    }
+
+    #[test]
+    fn draw_text_wordbreak_wraps_thai_with_stacked_marks() {
+        load_fonts();
+        let font = make_font_styled(type_scale::CAPTION, 400, true, 96, 100);
+        let sample = "ผู้ใหญ่ ญี่ปุ่น ฐิติ ฏู ปิ่น น้ำ กู้";
+        unsafe {
+            let hdc = windows::Win32::Graphics::Gdi::GetDC(None);
+            let single = measure(hdc, sample, 600, font);
+            let wrapped = measure(hdc, sample, 100, font);
+            windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc);
+            let _ = DeleteObject(HGDIOBJ(font.0));
+            assert!(
+                single >= 20,
+                "expected natural ~1.65em line height >= 20 px at 13 px, got {single}"
+            );
+            assert!(
+                wrapped > single,
+                "expected DT_WORDBREAK to wrap Thai string at 100 px (single={single}, wrapped={wrapped})"
+            );
+        }
+    }
 }

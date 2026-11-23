@@ -1,6 +1,6 @@
 Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
 
-Files: IBMPlexSansThai-Regular.ttf, IBMPlexSansThai-SemiBold.ttf (unmodified)
+Files: IBMPlexSansThai-Regular.ttf, IBMPlexSansThai-SemiBold.ttf, IBMPlexSansThaiLooped-Regular.ttf, IBMPlexSansThaiLooped-SemiBold.ttf (unmodified)
 
 
 This Font Software is licensed under the SIL Open Font License,
