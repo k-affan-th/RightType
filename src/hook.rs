@@ -901,6 +901,7 @@ pub fn set_enabled(on: bool) {
         manual::close_review();
         cancel_layout_sync();
         completion_clear();
+        line_tracker_reset();
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.buf.clear();
@@ -1443,6 +1444,24 @@ fn warn_once(last: &std::sync::Mutex<Option<Instant>>, tag: &str, message: right
 
 /// Offer the rest of a long word (Tab takes it): on for new installs.
 static COMPLETE_THAI: AtomicBool = AtomicBool::new(true);
+/// Remember lines typed often (10–120 chars, 3 sightings -> phrases.txt) and
+/// offer the rest for Tab. Off by default for everyone.
+static REMEMBER_LINES: AtomicBool = AtomicBool::new(false);
+/// Fast atomic mirror of `!PHRASES.is_empty()` so per-key phrase checks skip
+/// locking `PHRASES` when no lines have been remembered yet.
+static HAS_REMEMBERED_PHRASES: AtomicBool = AtomicBool::new(false);
+/// Signals the hook thread to zeroize its thread-local `LINE_TRACKER` after
+/// another thread (e.g. Settings UI) disables `remember_lines` or clears
+/// remembered lines.
+static LINE_TRACKER_RESET: AtomicBool = AtomicBool::new(false);
+/// Remembered lines store (candidates in memory, remembered lines persisted to
+/// `%APPDATA%\RightType\phrases.txt`). Hook reads/writes use non-blocking
+/// `try_read`/`try_write` only.
+static PHRASES: std::sync::RwLock<righttype::phrases::Phrases> =
+    std::sync::RwLock::new(righttype::phrases::Phrases::new());
+/// Coalescing background persistence worker for `phrases.txt` (never does disk
+/// I/O on the keyboard hook thread).
+static PHRASES_SAVE_TX: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
 
 /// Serializes unit tests that mutate global completion / hold / snippet locks
 /// so parallel `cargo test --features winos` runs never race each other.
@@ -1456,7 +1475,110 @@ pub fn completes_thai() -> bool {
 pub fn set_completes_thai(on: bool) {
     COMPLETE_THAI.store(on, Ordering::Relaxed);
     if !on {
-        completion_clear();
+        completion_clear_kind(CompletionKind::LongWord);
+    }
+}
+
+pub fn remembers_lines() -> bool {
+    REMEMBER_LINES.load(Ordering::Relaxed)
+}
+
+pub fn set_remembers_lines(on: bool) {
+    REMEMBER_LINES.store(on, Ordering::Relaxed);
+    if !on {
+        LINE_TRACKER_RESET.store(true, Ordering::Release);
+        completion_clear_kind(CompletionKind::RememberedLine);
+        line_tracker_reset();
+        if let Ok(mut p) = PHRASES.write() {
+            p.clear_candidates();
+        }
+    }
+}
+
+fn phrases_path() -> Option<std::path::PathBuf> {
+    let mut p = crate::data_dir::righttype_dir()?;
+    p.push("phrases.txt");
+    Some(p)
+}
+
+fn phrases_save_now() {
+    let Some(path) = phrases_path() else {
+        return;
+    };
+    if let Ok(p) = PHRASES.read() {
+        let _ = p.save(&path);
+    }
+}
+
+fn phrases_persist_async() {
+    let tx = PHRASES_SAVE_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let _ = std::thread::Builder::new()
+            .name("righttype-phrases".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    phrases_save_now();
+                }
+            });
+        tx
+    });
+    let _ = tx.try_send(());
+}
+
+/// Load remembered lines from `%APPDATA%\RightType\phrases.txt` at startup.
+/// Missing file leaves the list empty and writes nothing.
+pub fn phrases_load() {
+    let loaded = phrases_path()
+        .map(righttype::phrases::Phrases::load)
+        .unwrap_or_default();
+    let has = !loaded.is_empty();
+    if let Ok(mut p) = PHRASES.write() {
+        *p = loaded;
+    }
+    HAS_REMEMBERED_PHRASES.store(has, Ordering::Release);
+}
+
+/// All remembered lines, for Settings.
+pub fn phrases_list() -> Vec<String> {
+    PHRASES.read().map(|p| p.list()).unwrap_or_default()
+}
+
+/// Remove one remembered line by index (Settings) and update `phrases.txt`.
+pub fn phrases_remove(i: usize) {
+    let empty = if let Ok(mut p) = PHRASES.write() {
+        p.remove(i);
+        p.is_empty()
+    } else {
+        return;
+    };
+    HAS_REMEMBERED_PHRASES.store(!empty, Ordering::Release);
+    if empty {
+        completion_clear_kind(CompletionKind::RememberedLine);
+    }
+    if let Some(path) = phrases_path() {
+        if empty {
+            if path.exists() && std::fs::remove_file(&path).is_err() {
+                let _ = std::fs::write(&path, "");
+            }
+        } else {
+            phrases_save_now();
+        }
+    }
+}
+
+/// Forget every remembered line and candidate (Settings) and clear `phrases.txt`.
+pub fn phrases_clear() {
+    if let Ok(mut p) = PHRASES.write() {
+        p.clear();
+    }
+    HAS_REMEMBERED_PHRASES.store(false, Ordering::Release);
+    LINE_TRACKER_RESET.store(true, Ordering::Release);
+    completion_clear_kind(CompletionKind::RememberedLine);
+    line_tracker_reset();
+    if let Some(path) = phrases_path() {
+        if path.exists() && std::fs::remove_file(&path).is_err() {
+            let _ = std::fs::write(&path, "");
+        }
     }
 }
 
@@ -1465,8 +1587,15 @@ pub fn set_completes_thai(on: bool) {
 /// completion.
 const COMPLETION_OPEN: Duration = Duration::from_millis(crate::overlay::OFFER_MS as u64);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompletionKind {
+    LongWord,
+    RememberedLine,
+}
+
 struct Completion {
-    /// What Tab types: the letters after those typed.
+    kind: CompletionKind,
+    /// What Tab types: the characters after those typed.
     rest: String,
     hwnd: isize,
     focus_generation: u64,
@@ -1481,6 +1610,10 @@ impl Drop for Completion {
 
 thread_local! {
     static COMPLETION: RefCell<Option<Completion>> = const { RefCell::new(None) };
+    /// Line typed so far in the current field (at most 120 chars, zeroized;
+    /// zero heap allocation while `remember_lines` is off).
+    static LINE_TRACKER: RefCell<righttype::phrases::LineTracker> =
+        const { RefCell::new(righttype::phrases::LineTracker::new()) };
 }
 
 /// Drop any pending completion and dismiss its pill so no stale offer remains
@@ -1494,18 +1627,293 @@ fn completion_clear() {
     }
 }
 
-/// True when completion work must not run: the setting is off, a key hold,
-/// replay, offer take or field review is active, or the event is a modifier
-/// or replayed key.
+/// Drop any pending completion of `kind` only and dismiss its pill.
+fn completion_clear_kind(kind: CompletionKind) {
+    let taken = COMPLETION.with(|c| {
+        let Ok(mut slot) = c.try_borrow_mut() else {
+            return false;
+        };
+        if slot.as_ref().is_some_and(|o| o.kind == kind) {
+            slot.take();
+            true
+        } else {
+            false
+        }
+    });
+    if taken {
+        crate::overlay::dismiss();
+    }
+}
+
+fn line_begin_key() {
+    LINE_TRACKER.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            t.begin_key();
+        }
+    });
+}
+
+fn line_settle(swallowed: bool) {
+    LINE_TRACKER.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            t.settle(swallowed);
+        }
+    });
+}
+
+fn line_tracker_reset() {
+    LINE_TRACKER.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            t.reset();
+        }
+    });
+}
+
+fn line_tracker_poison() {
+    LINE_TRACKER.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            t.poison();
+        }
+    });
+}
+
+fn line_current_empty() -> bool {
+    LINE_TRACKER.with(|t| t.try_borrow().map_or(true, |t| t.current().is_empty()))
+}
+
+fn line_applied(backspaces: usize, text: &str, trailing_vk: Option<u16>) {
+    use righttype::ghost::Then;
+    let then = match trailing_vk {
+        None => Then::Nothing,
+        Some(vk) if vk == VK_SPACE.0 => Then::Space,
+        Some(_) => Then::Other,
+    };
+    LINE_TRACKER.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            t.written(backspaces, text, then);
+        }
+    });
+}
+
+/// Build the phrase-observation guard for the current editing context.
+unsafe fn current_phrase_guard(
+    mode_now: Mode,
+    is_terminal_or_code: bool,
+) -> righttype::phrases::FieldGuard {
+    let (sensitive_app, code_editor, completes_inline, seed_guarding) = STATE.with(|s| {
+        s.try_borrow().map_or((true, true, true, true), |st| {
+            (
+                st.sensitive_app,
+                st.app_exe
+                    .as_deref()
+                    .is_some_and(righttype::code::is_code_editor),
+                completion_inline_blocked(&st),
+                st.seed.guarding(),
+            )
+        })
+    });
+    righttype::phrases::FieldGuard {
+        sensitive_app,
+        password_field: safety::is_password_field() || crate::focus::is_password_field(),
+        terminal_or_code: is_terminal_or_code || mode_now == Mode::Code,
+        code_editor,
+        completes_inline,
+        seed_guarding,
+        full_screen: safety::is_full_screen(),
+    }
+}
+
+/// Feed one translated keystroke to [`LINE_TRACKER`] when `remember_lines` is
+/// on and the current field is not guarded.
+unsafe fn line_track(key: Key, vk: u16, mode_now: Mode, is_terminal_or_code: bool) {
+    let guard = current_phrase_guard(mode_now, is_terminal_or_code);
+    if guard.is_blocked() {
+        line_tracker_reset();
+        return;
+    }
+    LINE_TRACKER.with(|t| {
+        let Ok(mut t) = t.try_borrow_mut() else {
+            return;
+        };
+        match key {
+            Key::Char(c) => {
+                let shown = if caps_on() && c.is_ascii_alphabetic() {
+                    if c.is_ascii_lowercase() {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                } else {
+                    c
+                };
+                t.typed(shown);
+            }
+            Key::Backspace => t.backspace(),
+            Key::Boundary if vk == VK_SPACE.0 => t.typed(' '),
+            Key::Boundary if vk == VK_RETURN.0 => {
+                // Finished at the end of `process()` once we know Enter was
+                // not swallowed and did not trigger secret/seed guards.
+            }
+            _ => t.reset(),
+        }
+    });
+}
+
+/// Finish the tracked line on Enter and observe it in [`PHRASES`], saving
+/// asynchronously on a worker thread when a line reaches 3 sightings.
+unsafe fn line_finish_and_observe(mode_now: Mode, is_terminal_or_code: bool) {
+    if !remembers_lines() {
+        return;
+    }
+    let guard = current_phrase_guard(mode_now, is_terminal_or_code);
+    if guard.is_blocked() {
+        line_tracker_reset();
+        return;
+    }
+    let Some(mut line) =
+        LINE_TRACKER.with(|t| t.try_borrow_mut().ok().and_then(|mut t| t.finish()))
+    else {
+        return;
+    };
+    let promoted = match PHRASES.try_write() {
+        Ok(mut p) => p.observe(&line),
+        Err(_) => false,
+    };
+    line.zeroize();
+    if promoted {
+        HAS_REMEMBERED_PHRASES.store(true, Ordering::Release);
+        phrases_persist_async();
+    }
+}
+
+/// Runtime conditions that block both long-word and remembered-line completions.
 #[inline]
-fn completion_blocked(is_replay_or_mod: bool) -> bool {
+fn completion_runtime_blocked(is_replay_or_mod: bool) -> bool {
     is_replay_or_mod
-        || !completes_thai()
         || hold_on()
         || INJECTING.load(Ordering::Relaxed)
         || HELD_REPLAYED.load(Ordering::Relaxed)
         || WORKER_TOOK_PENDING.load(Ordering::Relaxed)
         || manual::review_active()
+}
+
+/// True when neither long-word nor remembered-line completion may run.
+#[inline]
+fn any_completion_blocked(is_replay_or_mod: bool) -> bool {
+    (!completes_thai() && !remembers_lines()) || completion_runtime_blocked(is_replay_or_mod)
+}
+
+/// True when long-word completion work must not run.
+#[inline]
+fn completion_blocked(is_replay_or_mod: bool) -> bool {
+    !completes_thai() || completion_runtime_blocked(is_replay_or_mod)
+}
+
+/// True when remembered-line completion work must not run.
+#[inline]
+fn phrase_completion_blocked(is_replay_or_mod: bool) -> bool {
+    !remembers_lines() || completion_runtime_blocked(is_replay_or_mod)
+}
+
+/// Offer the rest of a remembered line when 6+ characters at the start of a
+/// line uniquely match one remembered line. Returns `true` when an offer pill
+/// was shown (outranking long-word completion).
+fn offer_phrase(
+    is_terminal_or_code: bool,
+    active_layout: Option<policy::InputLayout>,
+) -> bool {
+    if !remembers_lines() || !HAS_REMEMBERED_PHRASES.load(Ordering::Relaxed) {
+        return false;
+    }
+    if unsafe { safety::is_password_field() }
+        || crate::focus::is_password_field()
+        || unsafe { chord_modifier_held() }
+    {
+        return false;
+    }
+    offer_phrase_step(is_terminal_or_code, active_layout)
+}
+
+/// Pure/atomic body of [`offer_phrase`], separated so unit tests can exercise
+/// it without UIA focus hooks.
+fn offer_phrase_step(
+    is_terminal_or_code: bool,
+    active_layout: Option<policy::InputLayout>,
+) -> bool {
+    if !remembers_lines()
+        || !HAS_REMEMBERED_PHRASES.load(Ordering::Relaxed)
+        || phrase_completion_blocked(false)
+        || is_terminal_or_code
+        || safety::is_full_screen()
+        || GHOST.with(|g| g.borrow().is_some())
+    {
+        return false;
+    }
+    let allowed = STATE.with(|s| {
+        let st = s.borrow();
+        if st.sensitive_app
+            || st.seed.guarding()
+            || st.buf.is_poisoned()
+            || st.owned.is_some()
+            || st.live_hint.is_some()
+            || st
+                .offers
+                .newest()
+                .is_some_and(|x| x.tab_takes(SUGGEST_TAB_WINDOW))
+            || completion_inline_blocked(&st)
+            || st
+                .app_exe
+                .as_deref()
+                .is_some_and(righttype::code::is_code_editor)
+        {
+            return false;
+        }
+        let raw = st.buf.current();
+        if !raw.is_empty() {
+            if let Some(layout) = active_layout {
+                match SNIPPETS.try_read() {
+                    Ok(list) if !righttype::snippets::starts_a_trigger(&list, raw, layout) => {}
+                    _ => return false,
+                }
+            }
+        }
+        true
+    });
+    if !allowed {
+        return false;
+    }
+    let found = LINE_TRACKER.with(|t| {
+        let Ok(t) = t.try_borrow() else {
+            return None;
+        };
+        let typed = t.current();
+        if typed.len() < righttype::phrases::MIN_OFFER_PREFIX {
+            return None;
+        }
+        let Ok(phrases) = PHRASES.try_read() else {
+            return None;
+        };
+        let rest = phrases.complete(typed)?;
+        Some((
+            zeroize::Zeroizing::new(format!("→ {typed}{rest}  ·  Tab")),
+            rest,
+        ))
+    });
+    if let Some((mut hint, rest)) = found {
+        crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
+        hint.zeroize();
+        COMPLETION.with(|c| {
+            *c.borrow_mut() = Some(Completion {
+                kind: CompletionKind::RememberedLine,
+                rest,
+                hwnd: unsafe { GetForegroundWindow() }.0 as isize,
+                focus_generation: crate::focus::generation(),
+                created: Instant::now(),
+            });
+        });
+        return true;
+    }
+    false
 }
 
 /// True when the focused app or field handles inline completion or cell Tab
@@ -1638,6 +2046,7 @@ fn offer_completion_step(
         hint.zeroize();
         COMPLETION.with(|c| {
             *c.borrow_mut() = Some(Completion {
+                kind: CompletionKind::LongWord,
                 rest,
                 hwnd: unsafe { GetForegroundWindow() }.0 as isize,
                 focus_generation: crate::focus::generation(),
@@ -1725,6 +2134,9 @@ pub(crate) fn ghost_applied(backspaces: usize, text: &str, trailing_vk: Option<u
             t.written(backspaces, text, then);
         }
     });
+    if remembers_lines() {
+        line_applied(backspaces, text, trailing_vk);
+    }
 }
 
 /// A key starts (not nested): nothing of it is pending yet.
@@ -2773,6 +3185,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 fn caret_may_have_moved() {
     manual::close_review();
     ghost_tail_forget();
+    if remembers_lines() {
+        line_tracker_reset();
+    }
     LAST_REWRITE.with(|l| l.set(None));
     let offered = GHOST.with(|g| g.try_borrow_mut().ok().and_then(|mut g| g.take()));
     let completed = COMPLETION.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.take()));
@@ -3142,10 +3557,21 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
             }
             if !nested {
                 ghost_begin_key();
+                if LINE_TRACKER_RESET.load(Ordering::Relaxed)
+                    && LINE_TRACKER_RESET.swap(false, Ordering::AcqRel)
+                {
+                    line_tracker_reset();
+                }
+                if remembers_lines() {
+                    line_begin_key();
+                }
             }
             let swallow = process(wparam.0 as u32, kb);
             if !nested {
                 ghost_settle(swallow);
+                if remembers_lines() {
+                    line_settle(swallow);
+                }
             }
             if !nested {
                 HOOK_DEADLINE.with(|d| d.set(None));
@@ -3167,6 +3593,9 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
                 }
             }
             if NESTED_KEY.with(|n| n.replace(false)) {
+                if remembers_lines() {
+                    line_tracker_reset();
+                }
                 STATE.with(|s| {
                     let mut st = s.borrow_mut();
                     st.buf.clear();
@@ -4005,17 +4434,23 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
 
-    // Tab (alone) takes a long-word completion on offer; any other key drops it.
+    // Tab (alone) takes a long-word or remembered-line completion on offer;
+    // any other key drops it.
     let mut prev_completion = PendingPrev(None);
     if !is_modifier(vk) {
-        if completion_blocked(is_replay_key) {
+        if any_completion_blocked(is_replay_key) {
             completion_clear();
         } else if let Some(offer) = COMPLETION.with(|c| c.borrow_mut().take()) {
             let fresh = offer.hwnd == GetForegroundWindow().0 as isize
                 && offer.focus_generation == crate::focus::generation()
                 && offer.created.elapsed() < COMPLETION_OPEN;
+            let kind_enabled = match offer.kind {
+                CompletionKind::LongWord => completes_thai(),
+                CompletionKind::RememberedLine => remembers_lines(),
+            };
             if vk == VK_TAB.0
                 && fresh
+                && kind_enabled
                 && !is_terminal_or_code
                 && !shift_down
                 && !ctrl_down
@@ -4026,11 +4461,18 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 && GHOST.with(|g| g.borrow().is_none())
                 && STATE.with(|s| {
                     let st = s.borrow();
-                    !st.buf.current().is_empty()
+                    let has_prefix = match offer.kind {
+                        CompletionKind::LongWord => !st.buf.current().is_empty(),
+                        CompletionKind::RememberedLine => !line_current_empty(),
+                    };
+                    has_prefix
                         && !st.seed.guarding()
                         && !st.sensitive_app
                         && st.live_hint.is_none()
-                        && st.offers.newest().is_none_or(|x| !x.tab_takes(SUGGEST_TAB_WINDOW))
+                        && !st
+                            .offers
+                            .newest()
+                            .is_some_and(|x| x.tab_takes(SUGGEST_TAB_WINDOW))
                         && !completion_inline_blocked(&st)
                         && !st
                             .app_exe
@@ -4042,14 +4484,21 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 crate::overlay::dismiss();
                 inject::clear_expected_before_caret();
                 if inject::apply(0, &offer.rest, None) {
-                    trace_note("long-word completion taken with Tab");
-                    // The word is whole and right: nothing left to decide.
+                    trace_note(match offer.kind {
+                        CompletionKind::LongWord => "long-word completion taken with Tab",
+                        CompletionKind::RememberedLine => "remembered line completed with Tab",
+                    });
+                    // The word/line is whole and right: nothing left to decide.
                     completion_accepted_state(added);
                     return true;
                 }
-                // `inject::apply` updated `GHOST_TYPED` optimistically before
-                // failing; drop both it and held offers so counts stay aligned.
+                // `inject::apply` updated `GHOST_TYPED` (and `LINE_TRACKER`)
+                // optimistically before failing; drop them and held offers so
+                // counts stay aligned.
                 ghost_tail_forget();
+                if remembers_lines() {
+                    line_tracker_reset();
+                }
                 STATE.with(|s| s.borrow_mut().offers.clear());
             } else if fresh {
                 prev_completion.0 = Some(offer);
@@ -4186,6 +4635,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             manual::close_review();
             cancel_layout_sync();
             completion_clear();
+            line_tracker_reset();
         }
         crate::overlay::show(righttype::i18n::tr(if now_on {
             righttype::i18n::T::ToastOn
@@ -4330,6 +4780,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             st.reversal_buffer.clear();
         });
         ghost_forget();
+        if remembers_lines() {
+            line_tracker_reset();
+        }
         return false;
     }
     // Switched off in this app (its per-app mode): touch nothing, like a
@@ -4346,6 +4799,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             st.reversal_buffer.clear();
         });
         ghost_forget();
+        if remembers_lines() {
+            line_tracker_reset();
+        }
         return false;
     };
     if mode_now == Mode::Auto && !queued.is_empty() {
@@ -4482,6 +4938,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             // The Backspaces go without Ctrl (`apply` lets go of it, or the
             // app would take a word for each); the typist still holds it.
             if inject::apply(n, "", None) {
+                if remembers_lines() {
+                    line_tracker_reset();
+                }
                 inject::hold_again(VK_CONTROL.0);
                 return true;
             }
@@ -4631,10 +5090,16 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 st.bracket_tracker.reset();
             });
             ghost_forget();
+            if remembers_lines() {
+                line_tracker_reset();
+            }
         }
         return false;
     };
     ghost_track(key, vk);
+    if remembers_lines() && !is_replay_key {
+        line_track(key, vk, mode_now, is_terminal_or_code);
+    }
     offers_track(key);
 
     // Backspace right after a spelling fix takes the fix back.
@@ -4798,6 +5263,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 st.undo = None;
                 st.offers.clear();
                 st.live_hint = None;
+                if remembers_lines() {
+                    line_tracker_poison();
+                }
                 crate::overlay::dismiss();
             }
         }
@@ -4865,16 +5333,20 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         if ghost_here(key, mode_now) {
             offer_ghost();
         }
-        // A long word on its way (Thai or English): offer the rest as a pill
-        // when exactly one word starts like this with 5+ characters left.
+        // Remembered line (outranks long word) or a long word on its way
+        // (Thai or English): offer the rest as a pill for Tab.
         if matches!(key, Key::Char(_))
             && mode_now != Mode::Code
             && !ctrl_down
             && !alt_down
             && !win_down
-            && !completion_blocked(is_replay_key)
+            && !any_completion_blocked(is_replay_key)
         {
-            offer_completion(key, prev_completion.0.take(), input_layout);
+            if remembers_lines() && offer_phrase(is_terminal_or_code, input_layout) {
+                prev_completion.0 = None;
+            } else if !completion_blocked(is_replay_key) {
+                offer_completion(key, prev_completion.0.take(), input_layout);
+            }
         }
         // Navigation and focus events move the caret away from the run, so the
         // text we rendered is no longer ours to edit. Let go without touching it.
@@ -4894,6 +5366,19 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 }
             });
         }
+        if key == Key::Boundary && remembers_lines() && !is_replay_key {
+            if vk == VK_RETURN.0 {
+                line_finish_and_observe(mode_now, is_terminal_or_code);
+            } else if vk == VK_SPACE.0
+                && mode_now != Mode::Code
+                && !ctrl_down
+                && !alt_down
+                && !win_down
+                && offer_phrase(is_terminal_or_code, input_layout)
+            {
+                prev_completion.0 = None;
+            }
+        }
         // Everything else passes through; the buffer already tracked it.
         return false;
     };
@@ -4908,12 +5393,41 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         && !caps_on()
         && apply_contextual_boundary(&word, vk)
     {
+        if remembers_lines() && !is_replay_key {
+            if vk == VK_RETURN.0 {
+                line_finish_and_observe(mode_now, is_terminal_or_code);
+            } else if vk == VK_SPACE.0
+                && !ctrl_down
+                && !alt_down
+                && !win_down
+                && offer_phrase(is_terminal_or_code, policy::supported_layout_id(layout_id(layout)))
+            {
+                prev_completion.0 = None;
+            }
+        }
         word.zeroize();
         return false;
     }
     if mark == TokenMark::LiveEnglish {
-        STATE.with(|s| s.borrow_mut().seed.observe_candidate(&word, None));
+        let seed_run = STATE.with(|s| s.borrow_mut().seed.observe_candidate(&word, None));
         remember_as_shown(&word, vk, true);
+        if remembers_lines() {
+            if seed_run {
+                line_tracker_poison();
+            } else if !is_replay_key {
+                if vk == VK_RETURN.0 {
+                    line_finish_and_observe(mode_now, is_terminal_or_code);
+                } else if vk == VK_SPACE.0
+                    && mode_now != Mode::Code
+                    && !ctrl_down
+                    && !alt_down
+                    && !win_down
+                    && offer_phrase(is_terminal_or_code, policy::supported_layout_id(layout_id(layout)))
+                {
+                    prev_completion.0 = None;
+                }
+            }
+        }
         word.zeroize();
         return false;
     }
@@ -4960,11 +5474,33 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             && has_thai(&rendered)
             && apply_lookback_boundary(&word, &rendered, &rendered, vk)
         {
+            if remembers_lines()
+                && !is_replay_key
+                && !ctrl_down
+                && !alt_down
+                && !win_down
+                && offer_phrase(is_terminal_or_code, policy::supported_layout_id(layout_id(layout)))
+            {
+                prev_completion.0 = None;
+            }
             rendered.zeroize();
             word.zeroize();
             return false;
         }
         remember_completed(&rendered, vk, true);
+        if remembers_lines() && !is_replay_key {
+            if vk == VK_RETURN.0 {
+                line_finish_and_observe(mode_now, is_terminal_or_code);
+            } else if vk == VK_SPACE.0
+                && mode_now != Mode::Code
+                && !ctrl_down
+                && !alt_down
+                && !win_down
+                && offer_phrase(is_terminal_or_code, policy::supported_layout_id(layout_id(layout)))
+            {
+                prev_completion.0 = None;
+            }
+        }
         rendered.zeroize();
         word.zeroize();
         return false;
@@ -4980,6 +5516,23 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
         remember_as_shown(&word, vk, false);
         STATE.with(|s| s.borrow_mut().recent.protect_latest_from_context());
+        if remembers_lines() {
+            if seed_run {
+                line_tracker_poison();
+            } else if !is_replay_key {
+                if vk == VK_RETURN.0 {
+                    line_finish_and_observe(mode_now, is_terminal_or_code);
+                } else if vk == VK_SPACE.0
+                    && mode_now != Mode::Code
+                    && !ctrl_down
+                    && !alt_down
+                    && !win_down
+                    && offer_phrase(is_terminal_or_code, policy::supported_layout_id(layout_id(layout)))
+                {
+                    prev_completion.0 = None;
+                }
+            }
+        }
         word.zeroize();
         return false;
     }
@@ -5022,6 +5575,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             let done = inject::apply(word.chars().count(), &scanned, Some(vk));
             scanned.zeroize();
             STATE.with(|s| s.borrow_mut().recent.clear());
+            if remembers_lines() {
+                line_tracker_reset();
+            }
             word.zeroize();
             return done;
         }
@@ -5492,6 +6048,19 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             if done && deferred {
                 // The verified edit replaced only the word. Let the physical
                 // separator through so Space, Enter and Tab happen once.
+                if remembers_lines() && !seed_run && !is_replay_key {
+                    if vk == VK_RETURN.0 {
+                        line_finish_and_observe(mode_now, is_terminal_or_code);
+                    } else if vk == VK_SPACE.0
+                        && mode_now != Mode::Code
+                        && !ctrl_down
+                        && !alt_down
+                        && !win_down
+                        && offer_phrase(is_terminal_or_code, active_layout)
+                    {
+                        prev_completion.0 = None;
+                    }
+                }
                 word.zeroize();
                 return false;
             }
@@ -5523,6 +6092,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             });
             crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
             hint.zeroize();
+            prev_completion.0 = None;
             false
         }
         _ => false,
@@ -5575,6 +6145,37 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             inject::toggle_capslock();
         }
         remember_as_shown(&word, vk, converted);
+    }
+    if !swallow && vk == VK_SPACE.0 && prev_completion.0.is_some() {
+        let has_tab_offer = STATE.with(|s| {
+            s.borrow()
+                .offers
+                .newest()
+                .is_some_and(|x| x.tab_takes(SUGGEST_TAB_WINDOW))
+        });
+        if has_tab_offer {
+            prev_completion.0 = None;
+        }
+    }
+    if remembers_lines() {
+        if vk == VK_RETURN.0 {
+            if !swallow && !seed_run && !is_replay_key {
+                line_finish_and_observe(mode_now, is_terminal_or_code);
+            } else {
+                line_tracker_reset();
+            }
+        } else if vk == VK_SPACE.0
+            && !swallow
+            && !seed_run
+            && !is_replay_key
+            && mode_now != Mode::Code
+            && !ctrl_down
+            && !alt_down
+            && !win_down
+            && offer_phrase(is_terminal_or_code, active_layout)
+        {
+            prev_completion.0 = None;
+        }
     }
     word.zeroize();
     swallow
@@ -6037,6 +6638,9 @@ unsafe fn apply_after_number_boundary(word: &str, vk: u16) -> bool {
 fn forget_recent_text() {
     manual::close_review();
     completion_clear();
+    if remembers_lines() {
+        line_tracker_poison();
+    }
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.undo = None;
@@ -6553,6 +7157,9 @@ fn offer_taken_by_worker_apply() {
     if replayed {
         completion_clear();
         ghost_tail_forget();
+        if remembers_lines() {
+            line_tracker_reset();
+        }
         STATE.with(|s| {
             if let Ok(mut st) = s.try_borrow_mut() {
                 st.recent.clear();
@@ -6595,6 +7202,9 @@ fn offer_taken_by_worker_apply() {
         let delta =
             took.corrected.chars().count() as isize - took.original.chars().count() as isize;
         ghost_tail_forget();
+        if remembers_lines() {
+            line_tracker_reset();
+        }
         if let (true, Some(after)) = (plan.undo, took.retyped_after.as_deref()) {
             let restore = zeroize::Zeroizing::new(format!("{}{}", took.original.as_str(), after.as_str()));
             let shown = zeroize::Zeroizing::new(format!("{}{}", took.corrected.as_str(), after.as_str()));
@@ -7278,6 +7888,9 @@ unsafe fn execute_instant_buffer_reversal() {
                 st.owned = None;
                 st.undo = None;
             });
+            if remembers_lines() {
+                line_tracker_reset();
+            }
         }
     }
 }
@@ -7877,6 +8490,9 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
                 st.undo = None;
                 // A CapsLock press that began elsewhere is not this field's.
                 caps_reset();
+                if remembers_lines() {
+                    line_tracker_reset();
+                }
             }
             st.buf.clear();
             st.owned = None;
@@ -8650,5 +9266,151 @@ mod tests {
 
         super::ghost_tail_forget();
         STATE.with(|s| s.borrow_mut().offers.clear());
+    }
+
+    #[test]
+    fn remember_lines_is_off_by_default_and_clears_on_disable() {
+        use std::sync::atomic::Ordering;
+
+        let _lock = super::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = super::remembers_lines();
+        super::set_remembers_lines(false);
+        assert!(!super::remembers_lines());
+
+        // Turn on, feed a partial line and an in-memory candidate, then turn off.
+        super::set_remembers_lines(true);
+        super::LINE_TRACKER.with(|t| {
+            let mut t = t.borrow_mut();
+            t.reset();
+            for c in "Thank you very much".chars() {
+                t.typed(c);
+            }
+            assert_eq!(t.current(), "Thank you very much");
+        });
+        {
+            let mut p = super::PHRASES.write().unwrap();
+            p.clear();
+            assert!(!p.observe("Candidate seen once only"));
+            assert!(!p.observe("Candidate seen once only"));
+        }
+        super::HAS_REMEMBERED_PHRASES.store(false, Ordering::Release);
+
+        super::set_remembers_lines(false);
+        assert!(!super::remembers_lines());
+        assert!(super::line_current_empty());
+        // Candidate count was wiped when turned off, so a single new sighting does not promote.
+        {
+            let mut p = super::PHRASES.write().unwrap();
+            assert!(!p.observe("Candidate seen once only"));
+            p.clear();
+        }
+        super::set_remembers_lines(prev);
+    }
+
+    #[test]
+    fn phrase_offer_respects_guards_and_priority() {
+        use righttype::buffer::Key;
+        use std::sync::atomic::Ordering;
+
+        let _lock = super::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_lines = super::remembers_lines();
+        let prev_words = super::completes_thai();
+
+        super::set_remembers_lines(true);
+        super::set_completes_thai(true);
+        super::INJECTING.store(false, Ordering::SeqCst);
+        super::HELD_REPLAYED.store(false, Ordering::SeqCst);
+        super::WORKER_TOOK_PENDING.store(false, Ordering::SeqCst);
+        super::completion_clear();
+
+        {
+            let mut p = super::PHRASES.write().unwrap();
+            p.clear();
+            for _ in 0..3 {
+                p.observe("Thanks for reaching out today");
+            }
+        }
+        super::HAS_REMEMBERED_PHRASES.store(true, Ordering::Release);
+
+        let reset_state = |typed: &str, exe: Option<&str>, sensitive: bool| {
+            super::completion_clear();
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.sensitive_app = sensitive;
+                st.app_exe = exe.map(str::to_string);
+                st.google_sheets = false;
+                st.owned = None;
+                st.live_hint = None;
+                st.offers.clear();
+                st.mark = super::TokenMark::Plain;
+                st.buf.clear();
+                for c in typed.chars() {
+                    st.buf.observe(Key::Char(c));
+                }
+            });
+            super::LINE_TRACKER.with(|t| {
+                let mut t = t.borrow_mut();
+                t.reset();
+                for c in typed.chars() {
+                    t.typed(c);
+                }
+            });
+        };
+
+        // 6+ chars in a normal app opens a RememberedLine completion.
+        reset_state("Thanks for", None, false);
+        assert!(super::offer_phrase_step(
+            false,
+            Some(righttype::policy::InputLayout::UsQwerty),
+        ));
+        super::COMPLETION.with(|c| {
+            let c = c.borrow();
+            let offer = c.as_ref().expect("remembered line offer opened");
+            assert!(offer.kind == super::CompletionKind::RememberedLine);
+            assert_eq!(offer.rest, " reaching out today");
+        });
+
+        // Blocked in terminals, code editors, Excel, and sensitive apps.
+        reset_state("Thanks for", None, false);
+        assert!(!super::offer_phrase_step(
+            true,
+            Some(righttype::policy::InputLayout::UsQwerty),
+        ));
+        reset_state("Thanks for", Some("code.exe"), false);
+        assert!(!super::offer_phrase_step(
+            false,
+            Some(righttype::policy::InputLayout::UsQwerty),
+        ));
+        reset_state("Thanks for", Some("excel.exe"), false);
+        assert!(!super::offer_phrase_step(
+            false,
+            Some(righttype::policy::InputLayout::UsQwerty),
+        ));
+        reset_state("Thanks for", None, true);
+        assert!(!super::offer_phrase_step(
+            false,
+            Some(righttype::policy::InputLayout::UsQwerty),
+        ));
+
+        // Clean up global state.
+        super::completion_clear();
+        super::line_tracker_reset();
+        {
+            let mut p = super::PHRASES.write().unwrap();
+            p.clear();
+        }
+        super::HAS_REMEMBERED_PHRASES.store(false, Ordering::Release);
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.sensitive_app = false;
+            st.app_exe = None;
+            st.buf.clear();
+        });
+        super::set_remembers_lines(prev_lines);
+        super::set_completes_thai(prev_words);
     }
 }

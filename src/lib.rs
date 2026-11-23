@@ -29,6 +29,7 @@
 //! - [`usage`] — daily correction counts for the opt-in weekly view.
 //! - [`spelling`] — common Thai misspellings, put right (opt-in).
 //! - [`snippets`] — a short trigger becomes a longer text, on either keyboard.
+//! - [`phrases`] — remembered lines typed often (opt-in, off by default).
 //! - [`sim`] — the hook's Auto pipeline replayed on a string, for benchmarks and tests.
 //! - [`audio`] — psychoacoustic micro-click tactile audio feedback.
 //! - [`liquid_ink`] — fluid DirectComposition caret overlay masking backspace flicker.
@@ -76,6 +77,7 @@ pub mod notice;
 pub mod offer_pill;
 pub mod offers;
 pub mod per_app;
+pub mod phrases;
 pub mod policy;
 pub mod predict;
 pub mod recent;

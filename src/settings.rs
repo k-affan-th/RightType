@@ -63,6 +63,8 @@ pub const PAGE_TYPING: u8 = PAGE_KEYBOARD;
 /// Width of the box a word is typed in on the Learned words page; the Add
 /// button follows it and the Remove button sits at the right edge.
 const LEARNED_WORD_W: i32 = 240;
+/// Total scrollable height of the Learned words + Remembered lines page.
+const LEARNED_HEIGHT: i32 = 976;
 const PAGE_ACTIVITY: u8 = 10;
 /// Sidebar entries, top to bottom, and their pages.
 const NAV: [(T, u8, char); 10] = [
@@ -298,6 +300,11 @@ struct Ids {
     learned_table: u16,
     learned_word: u16,
     learned_status: u16,
+    remember_lines: u16,
+    phrases_table: u16,
+    phrases_remove: u16,
+    phrases_clear: u16,
+    phrases_status: u16,
     activity_table: u16,
     activity_status: u16,
     activity_clear: u16,
@@ -1320,6 +1327,7 @@ fn open_on(page: u8) {
 
     // --- Learned words ----------------------------------------------------
     let l = PAGE_LEARNED;
+    surface.set_page_height(l, LEARNED_HEIGHT);
     s.label(
         tr(T::NavLearned),
         TextStyle::Title,
@@ -1426,6 +1434,48 @@ fn open_on(page: u8) {
         true,
         tr(T::RowSyncSettings),
         p.surface,
+        l,
+    );
+    s.label(
+        tr(T::HeadRememberedLines),
+        TextStyle::Section(icons::TAB_COMPLETE),
+        (X0, 618, CW, 20),
+        p.bg,
+        l,
+    );
+    let remember_lines = s.toggle_icon(
+        tr(T::RowRememberLines),
+        tr(T::SubRememberLinesShort),
+        icons::TAB_COMPLETE,
+        (X0 + 4, 652, CW - 8, 64),
+        p.surface,
+        l,
+    );
+    s.info_after(
+        tr(T::InfoMore),
+        tr(T::SubRememberLines),
+        (X0 + 4, 652, CW - 8, 64),
+        true,
+        tr(T::RowRememberLines),
+        p.surface,
+        l,
+    );
+    let phrases_table = s.table(&[(tr(T::ColLine), CW - 20)], (X0, 732, CW, 172), l);
+    let phrases_status = s.label("", TextStyle::Small, (X0, 920, CW - 256, 22), p.bg, l);
+    let phrases_remove = s.button_icon(
+        tr(T::BtnRemoveApp),
+        icons::REMOVE,
+        false,
+        (X0 + CW - 128 - 8 - 112, 914, 112, 34),
+        p.bg,
+        l,
+    );
+    let phrases_clear = s.button_icon(
+        tr(T::BtnClearAll),
+        icons::REMOVE,
+        false,
+        (X0 + CW - 128, 914, 128, 34),
+        p.bg,
         l,
     );
 
@@ -1910,6 +1960,11 @@ fn open_on(page: u8) {
         learned_table,
         learned_word,
         learned_status,
+        remember_lines,
+        phrases_table,
+        phrases_remove,
+        phrases_clear,
+        phrases_status,
         activity_table,
         activity_status,
         activity_clear,
@@ -1992,6 +2047,7 @@ fn open_on(page: u8) {
     fill_apps(&win, None);
     fill_snippets(&win, None);
     fill_learned(&win, None);
+    fill_phrases(&win);
     fill_activity(&win);
     win.surface.set_checked(win.ids.snip_scope[2], true);
     sync(&win);
@@ -2023,6 +2079,8 @@ fn open_on(page: u8) {
                 snippet_table_event(&win, event);
             } else if id == win.ids.learned_table {
                 learned_table_event(&win, event);
+            } else if id == win.ids.phrases_table {
+                phrases_table_event(&win, event);
             } else {
                 app_table_event(&win, event);
             }
@@ -2104,6 +2162,7 @@ fn sync(win: &SettingsWindow) {
         ids.sync_settings,
         config::SYNC_SETTINGS.load(Ordering::Relaxed),
     );
+    s.set_checked(ids.remember_lines, hook::remembers_lines());
     s.set_checked(ids.predict, crate::habits::is_enabled());
     s.set_checked(
         ids.restart,
@@ -2207,12 +2266,18 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         if NAV[i].1 == PAGE_TOOLS {
             fill_health(win);
         }
+        if NAV[i].1 == PAGE_LEARNED {
+            fill_learned(win, None);
+            fill_phrases(win);
+        }
         if NAV[i].1 == PAGE_ACTIVITY {
             fill_activity(win);
         }
         return;
     }
     if id == ids.edit_learned {
+        fill_learned(win, None);
+        fill_phrases(win);
         go_to(win, PAGE_LEARNED);
         return;
     }
@@ -2294,6 +2359,16 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         add_learned(win);
     } else if id == ids.learned_remove {
         remove_learned(win);
+    } else if id == ids.remember_lines {
+        hook::set_remembers_lines(s.checked(ids.remember_lines));
+        config::persist();
+    } else if id == ids.phrases_remove {
+        remove_phrase(win);
+    } else if id == ids.phrases_clear {
+        hook::phrases_clear();
+        fill_phrases(win);
+        s.set_text(ids.phrases_status, "");
+        overlay::show(tr(T::ToastPhrasesCleared));
     } else if let Some(i) = ids.app_seg.iter().position(|&b| b == id) {
         set_app_mode(win, APP_MODE_CHOICES[i]);
     } else if id == ids.snip_date {
@@ -2663,6 +2738,35 @@ fn remove_learned(win: &SettingsWindow) {
     learn::replace(&words);
     fill_learned(win, None);
     s.set_text(win.ids.learned_status, tr(T::SnipRemoved));
+}
+
+/// Fill the Remembered lines table on the Learned words page.
+fn fill_phrases(win: &SettingsWindow) {
+    let lines = hook::phrases_list();
+    let cells: Vec<Vec<String>> = lines.into_iter().map(|line| vec![line]).collect();
+    win.surface.set_rows(win.ids.phrases_table, &cells, None);
+}
+
+fn phrases_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
+    if matches!(event, ui::TableEvent::Delete) {
+        remove_phrase(win);
+    }
+}
+
+/// Forget the selected remembered line.
+fn remove_phrase(win: &SettingsWindow) {
+    let s = &win.surface;
+    let lines = hook::phrases_list();
+    let Some(i) = s
+        .selected_row(win.ids.phrases_table)
+        .filter(|&i| i < lines.len())
+    else {
+        s.set_text(win.ids.phrases_status, tr(T::PhrasesPickFirst));
+        return;
+    };
+    hook::phrases_remove(i);
+    fill_phrases(win);
+    s.set_text(win.ids.phrases_status, tr(T::SnipRemoved));
 }
 
 // ------------------------------------------------------------- Apps page
@@ -3526,11 +3630,13 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             }
         }
         PAGE_LEARNED => {
-            // The word box (its frame is drawn here) and the sync row's card,
-            // where the controls of this page are put.
-            field(g, rect(X0, 330, LEARNED_WORD_W + 8, 32));
-            card(g, rect(X0, 448, CW, 64));
-            card(g, rect(X0, 524, CW, 72));
+            let dy = ui::page_scroll();
+            // The word box (its frame is drawn here), the sync cards, and the
+            // remembered-lines switch card.
+            field(g, rect(X0, 330 - dy, LEARNED_WORD_W + 8, 32));
+            card(g, rect(X0, 448 - dy, CW, 64));
+            card(g, rect(X0, 524 - dy, CW, 72));
+            card(g, rect(X0, 648 - dy, CW, 72));
         }
         PAGE_ACTIVITY => {
             card(g, rect(X0, 448, CW, 72));
@@ -3717,5 +3823,29 @@ mod switch_card_tests {
         assert!(!hook::completes_thai());
         assert!(!config::snapshot().complete_thai);
         hook::set_completes_thai(prev);
+    }
+
+    #[test]
+    fn remember_lines_labels_and_setting_wiring() {
+        let _lock = hook::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(T::RowRememberLines.get(Lang::En), "Remember lines I type often");
+        assert_eq!(T::RowRememberLines.get(Lang::Th), "จำบรรทัดที่พิมพ์บ่อย");
+        assert_eq!(T::HeadRememberedLines.get(Lang::En), "Remembered lines");
+        assert_eq!(T::HeadRememberedLines.get(Lang::Th), "บรรทัดที่จำไว้");
+        assert_eq!(T::ColLine.get(Lang::En), "Line");
+        assert_eq!(T::ColLine.get(Lang::Th), "บรรทัด");
+        assert!(!T::PhrasesPickFirst.get(Lang::Th).is_empty());
+        assert!(!T::ToastPhrasesCleared.get(Lang::Th).is_empty());
+
+        let prev = hook::remembers_lines();
+        hook::set_remembers_lines(false);
+        assert!(!hook::remembers_lines());
+        assert!(!config::snapshot().remember_lines);
+        hook::set_remembers_lines(true);
+        assert!(hook::remembers_lines());
+        assert!(config::snapshot().remember_lines);
+        hook::set_remembers_lines(prev);
     }
 }

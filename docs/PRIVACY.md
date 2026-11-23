@@ -1,6 +1,6 @@
 # RightType Privacy Policy
 
-_Last updated: 2026-10-29. Applies to RightType 2.6.3 and later, including the Microsoft Store version._
+_Last updated: 2026-11-23. Applies to RightType 2.6.3 and later, including the Microsoft Store version._
 
 RightType is a Windows tray app that fixes text typed with the wrong keyboard layout (Thai/English).
 To do that it has to see the keys you press, so this page says exactly what it does with them.
@@ -35,9 +35,20 @@ local data folder). All of them are plain files you can read and delete:
 | --- | --- | --- |
 | `config.toml` | Your settings, hotkeys, per-app modes and snippets | Always, when you change a setting |
 | `learned.txt` | Words you taught RightType, or reverted conversions | Only if word learning is on |
+| `phrases.txt` | Lines you typed at least three times (10–120 characters, up to 200) | Only if you turn on "Remember lines I type often" |
 | `stats.toml` | Two counts per day (automatic and hotkey fixes). No words | Only if you turn on statistics |
 | `contexts.toml` | Per program and field type: Thai and English word counts. No words | Only if you turn on field habits |
 | `practice.txt` | Daily typing-practice scores | Only if you turn on score keeping |
+
+**Remembered lines (off by default).** When you turn on "Remember lines I type often", RightType
+watches lines of 10 to 120 characters as you type them in a field, counting candidates in memory
+only (at most 500, cleared when RightType exits). Once a line has been typed three times, it is
+saved in `%APPDATA%\RightType\phrases.txt` (at most 200 lines, on this PC only — never synced or
+sent over the network) so typing its first six characters offers the rest for Tab. Password fields,
+terminals, wallets, code editors, inline-completing fields, secret-shaped tokens, and runs of four
+or more digits in a row are never observed or kept. You can inspect remembered lines and delete
+one or clear all of them at any time in **Settings → Learned words**, or delete `phrases.txt`
+directly.
 
 If you pick a sync folder for learned words or settings, those files are written there and
 synchronised by whatever service syncs that folder (for example OneDrive). RightType itself does

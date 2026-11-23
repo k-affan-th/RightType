@@ -154,9 +154,11 @@ pub fn run() {
     // first use (see overlay.rs for why not now).
     overlay::register_ui_thread();
 
-    // Load the learned-words dictionary, then restore saved settings (enabled +
-    // mode + learn) before building the menu so its checkmarks reflect them.
+    // Load the learned-words dictionary and any remembered lines, then restore
+    // saved settings (enabled + mode + learn + remember_lines) before building
+    // the menu so its checkmarks reflect them.
     learn::load();
+    hook::phrases_load();
     config::apply(&config::load());
     // Build the dictionaries and compound tables now: built lazily they cost
     // tens of milliseconds on the first keystroke, inside the keyboard hook.

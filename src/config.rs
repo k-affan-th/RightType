@@ -158,6 +158,11 @@ pub struct Config {
     /// existing file missing the key keeps it off so upgrades do not flip).
     #[serde(default)]
     pub complete_thai: bool,
+    /// Remember lines typed often (10–120 characters, 3 sightings ->
+    /// `%APPDATA%\RightType\phrases.txt`) and offer the rest for Tab.
+    /// Off by default for everyone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remember_lines: bool,
     /// Keys whose bounces (a second press a few ms after the release) are
     /// dropped: scan codes, plus 0x100 for extended keys.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -279,6 +284,7 @@ impl Default for Config {
             short_numbers: false,
             guard_switch: false,
             complete_thai: true,
+            remember_lines: false,
             debounce_keys: Vec::new(),
             fix_scanners: true,
             hold_for_accents: false,
@@ -393,6 +399,7 @@ pub fn apply(cfg: &Config) {
     righttype::policy::set_reads_short_numbers(cfg.short_numbers);
     hook::set_guards_switch(cfg.guard_switch);
     hook::set_completes_thai(cfg.complete_thai);
+    hook::set_remembers_lines(cfg.remember_lines);
     hook::set_fixes_scanners(cfg.fix_scanners);
     hook::set_holds_for_accents(cfg.hold_for_accents);
     hook::set_shortcuts_in_english(cfg.shortcuts_in_english);
@@ -707,6 +714,7 @@ pub fn snapshot() -> Config {
         short_numbers: righttype::policy::reads_short_numbers(),
         guard_switch: hook::guards_switch(),
         complete_thai: hook::completes_thai(),
+        remember_lines: hook::remembers_lines(),
         fix_scanners: hook::fixes_scanners(),
         hold_for_accents: hook::holds_for_accents(),
         shortcuts_in_english: hook::shortcuts_in_english(),
@@ -1018,5 +1026,23 @@ feedback_level = \"loud\"
         assert!(!parse("enabled = true\n").complete_thai);
         assert!(!parse("complete_thai = false\n").complete_thai);
         assert!(parse("complete_thai = true\n").complete_thai);
+    }
+
+    #[test]
+    fn remember_lines_defaults_off_and_round_trips() {
+        let def = Config::default();
+        assert!(!def.remember_lines);
+        assert!(!parse("enabled = true\n").remember_lines);
+        let encoded_default = toml::to_string(&def).unwrap();
+        assert!(!encoded_default.contains("remember_lines"));
+
+        let on = Config {
+            remember_lines: true,
+            ..Config::default()
+        };
+        let encoded_on = toml::to_string(&on).unwrap();
+        assert!(encoded_on.contains("remember_lines = true"));
+        assert!(parse(&encoded_on).remember_lines);
+        assert!(!parse("remember_lines = false\n").remember_lines);
     }
 }
