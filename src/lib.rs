@@ -34,6 +34,7 @@
 //! - [`audio`] — psychoacoustic micro-click tactile audio feedback.
 //! - [`liquid_ink`] — fluid DirectComposition caret overlay masking backspace flicker.
 //! - [`theme`] — pure design tokens, OKLCH accent solver, concentric radii, and WCAG contrast.
+//! - [`ui_layout`] — pure OS-free stack layout engine for scrollable panes and stacked rows.
 
 pub mod abbrev;
 pub mod accents;
@@ -99,5 +100,6 @@ pub mod thai_text;
 pub mod theme;
 pub mod timing;
 pub mod trainer;
+pub mod ui_layout;
 pub mod usage;
 pub mod why;

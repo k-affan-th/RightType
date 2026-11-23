@@ -24,7 +24,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
+use righttype::motion;
 use righttype::theme::{self, type_scale, AccentTemplate, ThemeTokens};
+use righttype::ui_layout::{Band, BandKind, LayoutResult, RuleLine};
 
 use native_windows_gui as nwg;
 use windows::core::PCWSTR;
@@ -60,12 +62,17 @@ use windows::Win32::UI::Controls::SetWindowTheme;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    GWL_EXSTYLE, GWL_STYLE, HMENU, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
-    WINDOW_STYLE,
+    AppendMenuW, BeginDeferWindowPos, CreatePopupMenu, CreateWindowExW, DeferWindowPos,
+    DestroyMenu, EndDeferWindowPos, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, KillTimer, SendMessageW, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TrackPopupMenuEx, GWL_EXSTYLE, GWL_STYLE,
+    HMENU, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO,
+    SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 use zeroize::Zeroize;
 
@@ -199,9 +206,38 @@ pub fn set_accent_template(template: AccentTemplate) {
 }
 
 /// Whether Windows' High Contrast was active at the last [`refresh`].
-#[allow(dead_code)]
 pub fn is_high_contrast() -> bool {
     HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
+/// Current effective display DPI stored for UI painting.
+#[allow(dead_code)]
+pub fn dpi_now() -> u32 {
+    DPI.load(Ordering::Relaxed)
+}
+
+/// Convert a device-pixel length at `dpi` back into 96-DPI units (ceiling for positive values).
+pub fn to96(dev_px: i32, dpi: u32) -> i32 {
+    let d = dpi.max(1) as i32;
+    if dev_px > 0 {
+        (dev_px * 96 + d - 1) / d
+    } else {
+        (dev_px * 96) / d
+    }
+}
+
+/// Whether Windows client-area animations are enabled.
+pub fn animations_on() -> bool {
+    let mut on: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut on as *mut i32 as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_err() || on != 0
 }
 
 /// Current Windows Accessibility text scale percentage (`100..=225`).
@@ -237,14 +273,12 @@ fn rebuild_palette() {
     }
 }
 
-/// Re-read the Windows theme, accent colour, text scale, and DPI. Call when a
-/// window opens: it will open on the monitor under the mouse (see
-/// [`size_and_center`]), at that monitor's DPI.
-pub fn refresh() {
+/// Re-read the Windows theme, accent colour, text scale, and High Contrast
+/// without changing the stored DPI (useful on `WM_SETTINGCHANGE`).
+fn refresh_appearance() {
     let contrast = high_contrast();
     HIGH_CONTRAST.store(contrast, Ordering::Relaxed);
     TEXT_SCALE.store(read_text_scale(), Ordering::Relaxed);
-    DPI.store(monitor_dpi(cursor_monitor()), Ordering::Relaxed);
     if !contrast {
         DARK_MODE.store(preferred_dark(), Ordering::Relaxed);
     }
@@ -252,6 +286,14 @@ pub fn refresh() {
     if contrast {
         DARK_MODE.store(luminance(pal().bg) < 0x80, Ordering::Relaxed);
     }
+}
+
+/// Re-read the Windows theme, accent colour, text scale, and DPI. Call when a
+/// window opens: it will open on the monitor under the mouse (see
+/// [`size_and_center`]), at that monitor's DPI.
+pub fn refresh() {
+    DPI.store(monitor_dpi(cursor_monitor()), Ordering::Relaxed);
+    refresh_appearance();
 }
 
 /// The theme to use: Windows' app setting. A debug build takes
@@ -507,7 +549,6 @@ pub fn px_at(v: i32, dpi: u32) -> i32 {
 }
 
 /// Scale a 96-DPI font length by both current display DPI and Windows text scale.
-#[allow(dead_code)]
 pub fn text_px(v: i32) -> i32 {
     text_px_at(v, DPI.load(Ordering::Relaxed), text_scale_pct())
 }
@@ -981,16 +1022,24 @@ unsafe extern "system" fn header_proc(
     msg: u32,
     w: WPARAM,
     l: LPARAM,
-    _id: usize,
+    id: usize,
     _data: usize,
 ) -> LRESULT {
     use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
     use windows::Win32::UI::Controls::{HDITEMW, HDI_TEXT};
     const WM_ERASEBKGND: u32 = 0x0014;
     const WM_PAINT: u32 = 0x000F;
+    const WM_NCDESTROY: u32 = 0x0082;
     const HDM_GETITEMCOUNT: u32 = 0x1200;
     const HDM_GETITEMRECT: u32 = 0x1207;
     const HDM_GETITEMW: u32 = 0x120B;
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(header_proc), id);
+        return DefSubclassProc(hwnd, msg, w, l);
+    }
+    if is_high_contrast() {
+        return DefSubclassProc(hwnd, msg, w, l);
+    }
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
@@ -1000,7 +1049,7 @@ unsafe extern "system" fn header_proc(
             let _ = GetClientRect(hwnd, &mut client);
             let p = pal();
             fill(hdc, client, p.surface);
-            let font = make_font(14, 400);
+            let font = make_font(type_scale::CAPTION, 600);
             let count = SendMessageW(hwnd, HDM_GETITEMCOUNT, WPARAM(0), LPARAM(0))
                 .0
                 .max(0);
@@ -1027,32 +1076,35 @@ unsafe extern "system" fn header_proc(
                 );
                 let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
                 let title = String::from_utf16_lossy(&buf[..len]);
-                fill(
-                    hdc,
-                    RECT {
-                        left: rc.right - 1,
-                        ..rc
-                    },
-                    p.border,
-                );
                 text(
                     hdc,
                     &title,
                     RECT {
-                        left: rc.left + px(6),
-                        right: rc.right - px(4),
+                        left: rc.left + px(10),
+                        right: rc.right - px(6),
                         ..rc
                     },
                     font,
-                    p.text,
+                    p.text_dim,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
             }
+            let rule_h = px(1).max(1);
+            fill(
+                hdc,
+                RECT {
+                    left: client.left,
+                    top: client.bottom - rule_h,
+                    right: client.right,
+                    bottom: client.bottom,
+                },
+                p.hairline,
+            );
             let _ = DeleteObject(HGDIOBJ(font.0));
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
-        _ => windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, w, l),
+        _ => DefSubclassProc(hwnd, msg, w, l),
     }
 }
 
@@ -1166,6 +1218,38 @@ impl Gfx {
                 radius * 2.0,
             );
             GdipDeleteBrush(brush as *mut GpBrush);
+        }
+    }
+
+    /// Outline a circle centered at `(cx, cy)`.
+    pub fn stroke_circle(&self, cx: f32, cy: f32, radius: f32, width: f32, color: Rgb) {
+        unsafe {
+            let d = (radius * 2.0).max(1.0);
+            let mut path = std::ptr::null_mut();
+            GdipCreatePath(FillModeAlternate, &mut path);
+            GdipAddPathArc(path, cx - radius, cy - radius, d, d, 0.0, 360.0);
+            GdipClosePathFigure(path);
+            let mut pen: *mut GpPen = std::ptr::null_mut();
+            GdipCreatePen1(argb(color), width, UnitPixel, &mut pen);
+            GdipDrawPath(self.g, pen, path);
+            GdipDeletePen(pen);
+            GdipDeletePath(path);
+        }
+    }
+
+    /// Fill the left semicircle of a circle centered at `(cx, cy)` (contrast dot glyph).
+    pub fn fill_half_circle_left(&self, cx: f32, cy: f32, radius: f32, color: Rgb) {
+        unsafe {
+            let d = (radius * 2.0).max(1.0);
+            let mut path = std::ptr::null_mut();
+            GdipCreatePath(FillModeAlternate, &mut path);
+            GdipAddPathArc(path, cx - radius, cy - radius, d, d, 90.0, 180.0);
+            GdipClosePathFigure(path);
+            let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+            GdipCreateSolidFill(argb(color), &mut brush);
+            GdipFillPath(self.g, brush as *mut GpBrush, path);
+            GdipDeleteBrush(brush as *mut GpBrush);
+            GdipDeletePath(path);
         }
     }
 }
@@ -1406,8 +1490,16 @@ pub enum TextStyle {
     Subtitle,
     Body,
     BodyStrong,
+    CaptionStrong,
     Dim,
     Small,
+    Micro,
+    State,
+    StateOff,
+    WarningTitle,
+    WarningBody,
+    MoreBody,
+    NavGroup,
     /// `Small` in the main text colour, centred vertically in its box
     /// (one line or two, as for a wallet address).
     SmallMiddle,
@@ -1423,6 +1515,86 @@ pub enum TextStyle {
     Heading(char),
 }
 
+/// One choice inside a [`Kind::MenuButton`] popup menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct MenuItemSpec {
+    pub label: String,
+    pub note: String,
+    pub swatch: Option<Rgb>,
+    pub group_header: Option<String>,
+    pub separator_before: bool,
+}
+
+#[allow(dead_code)]
+impl MenuItemSpec {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            note: String::new(),
+            swatch: None,
+            group_header: None,
+            separator_before: false,
+        }
+    }
+
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
+    }
+
+    pub fn swatch(mut self, rgb: Rgb) -> Self {
+        self.swatch = Some(rgb);
+        self
+    }
+
+    pub fn group_header(mut self, hdr: impl Into<String>) -> Self {
+        self.group_header = Some(hdr.into());
+        self
+    }
+
+    pub fn separator_before(mut self, sep: bool) -> Self {
+        self.separator_before = sep;
+        self
+    }
+}
+
+/// One typed-vs-result cell in a Figure band.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct FigureCell {
+    pub label: String,
+    pub content: String,
+    pub underline_content: bool,
+    pub dim_content: bool,
+    pub note: Option<String>,
+}
+
+/// One boxed option inside a Figure's states strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct FigureState {
+    pub label: String,
+    pub content: String,
+    pub note: Option<String>,
+    pub chosen: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum FigurePart {
+    Cell(FigureCell),
+    Arrow { via_key: Option<String> },
+    States(Vec<FigureState>),
+}
+
+/// Visual before-and-after or multi-state diagram rendered inside a Figure band.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct FigureSpec {
+    pub parts: Vec<FigurePart>,
+}
+
 #[derive(Clone)]
 pub enum Kind {
     Text(TextStyle),
@@ -1434,6 +1606,24 @@ pub enum Kind {
     /// Neutral button.
     Secondary {
         icon: char,
+    },
+    /// Plainer Settings switch with state label ("On" / "Off") before the 40x20 track.
+    Switch {
+        on_label: String,
+        off_label: String,
+    },
+    /// Quiet inline link button ("More") or collapsible fold header when `chevron` is `Some(open)`.
+    Link {
+        chevron: Option<bool>,
+    },
+    /// Button that opens a native Win32 popup menu with tick + optional group headers / swatches.
+    MenuButton {
+        items: Vec<MenuItemSpec>,
+        selected: usize,
+    },
+    /// Hold-to-flip contrast peek button (hold >= 220 ms snaps back; click toggles).
+    HoldButton {
+        active: bool,
     },
     /// A whole card row that is a check box: title, optional description,
     /// switch at the right.
@@ -1499,6 +1689,8 @@ pub struct Control {
     bg: Rgb,
     /// 0 = shown on every page.
     page: u8,
+    /// Hidden inside a collapsed "More" or "Advanced" fold.
+    hidden: bool,
     /// Where it sits, in 96-DPI units (re-scaled on a DPI change).
     rc96: (i32, i32, i32, i32),
 }
@@ -1510,6 +1702,51 @@ pub type Painter = Box<dyn Fn(&Gfx, HDC, RECT, u8)>;
 /// Receives the id of a clicked control.
 type ClickHandler = Rc<dyn Fn(u16)>;
 type ChangeHandler = Rc<dyn Fn(u16)>;
+type RelayoutHandler = Rc<dyn Fn(i32, i32)>;
+type HoldHandler = Rc<dyn Fn(u16, bool)>;
+type MenuPickHandler = Rc<dyn Fn(u16, usize)>;
+
+#[derive(Clone, Copy)]
+struct AnimTrack {
+    start: std::time::Instant,
+    from: f32,
+    to: f32,
+    duration_ms: u32,
+}
+
+impl AnimTrack {
+    fn value(self) -> f32 {
+        let elapsed = self.start.elapsed().as_millis() as u32;
+        if elapsed >= self.duration_ms || self.duration_ms == 0 {
+            self.to
+        } else {
+            let t = elapsed as f32 / self.duration_ms as f32;
+            let e = motion::ease_move(t);
+            self.from + (self.to - self.from) * e
+        }
+    }
+
+    fn done(self) -> bool {
+        self.duration_ms == 0 || self.start.elapsed().as_millis() as u32 >= self.duration_ms
+    }
+}
+
+struct HoldEntry {
+    surface: std::rc::Weak<Surface>,
+    id: u16,
+    down_at: Option<std::time::Instant>,
+    base_active: bool,
+    space_down: bool,
+    ignore_next_click: bool,
+}
+
+thread_local! {
+    static HOLD_ENTRIES: RefCell<HashMap<isize, HoldEntry>> = RefCell::new(HashMap::new());
+}
+
+const HOLD_SUBCLASS_ID: usize = 0x5254_4801;
+const ANIM_TIMER_ID: usize = 0x5254_4101;
+const HOLD_MIN_MS: u128 = 220;
 
 /// One themed window's controls and fonts.
 pub struct Surface {
@@ -1525,6 +1762,12 @@ pub struct Surface {
     on_click: RefCell<Option<ClickHandler>>,
     on_table: RefCell<Option<TableHandler>>,
     on_change: RefCell<Option<ChangeHandler>>,
+    on_relayout: RefCell<Option<RelayoutHandler>>,
+    on_hold: RefCell<Option<HoldHandler>>,
+    on_menu_pick: RefCell<Option<MenuPickHandler>>,
+    min_size_96: std::cell::Cell<(i32, i32)>,
+    in_relayout: std::cell::Cell<bool>,
+    anims: RefCell<HashMap<u16, AnimTrack>>,
     /// How far the shown page is scrolled down, in 96-DPI units.
     scroll: std::cell::Cell<i32>,
     /// The height of pages taller than the window, in 96-DPI units: those
@@ -1572,6 +1815,11 @@ pub fn page_scroll() -> i32 {
 
 /// One wheel notch scrolls this far (96-DPI units): three lines of text.
 const WHEEL_STEP: i32 = 60;
+const WM_SIZE: u32 = 0x0005;
+const WM_GETMINMAXINFO: u32 = 0x0024;
+const WM_SETTINGCHANGE: u32 = 0x001A;
+const WM_THEMECHANGED: u32 = 0x031A;
+const WM_TIMER: u32 = 0x0113;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 
 const WM_ERASEBKGND: u32 = 0x0014;
@@ -1588,8 +1836,13 @@ const WM_DPICHANGED: u32 = 0x02E0;
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 const CDDS_PREPAINT: u32 = 1;
+const CDDS_ITEMPREPAINT: u32 = 0x0001_0001;
+const CDDS_ITEMPOSTPAINT: u32 = 0x0001_0002;
 const CDRF_DODEFAULT: isize = 0;
+const CDRF_NEWFONT: isize = 2;
 const CDRF_SKIPDEFAULT: isize = 4;
+const CDRF_NOTIFYPOSTPAINT: isize = 0x10;
+const CDRF_NOTIFYITEMDRAW: isize = 0x20;
 const CDIS_SELECTED: u32 = 0x1;
 const CDIS_DISABLED: u32 = 0x4;
 const CDIS_FOCUS: u32 = 0x10;
@@ -1612,6 +1865,14 @@ struct NmCustomDraw {
     item_spec: usize,
     item_state: u32,
     item_lparam: isize,
+}
+
+#[repr(C)]
+struct NmLvCustomDraw {
+    nmcd: NmCustomDraw,
+    clr_text: COLORREF,
+    clr_text_bk: COLORREF,
+    i_sub_item: i32,
 }
 
 #[repr(C)]
@@ -1673,6 +1934,12 @@ impl Surface {
             on_click: RefCell::new(None),
             on_table: RefCell::new(None),
             on_change: RefCell::new(None),
+            on_relayout: RefCell::new(None),
+            on_hold: RefCell::new(None),
+            on_menu_pick: RefCell::new(None),
+            min_size_96: std::cell::Cell::new((0, 0)),
+            in_relayout: std::cell::Cell::new(false),
+            anims: RefCell::new(HashMap::new()),
             scroll: std::cell::Cell::new(0),
             page_heights: RefCell::new(HashMap::new()),
             faded: RefCell::new(HashMap::new()),
@@ -1699,6 +1966,13 @@ impl Surface {
         self.on_click.borrow_mut().take();
         self.on_table.borrow_mut().take();
         self.on_change.borrow_mut().take();
+        self.on_relayout.borrow_mut().take();
+        self.on_hold.borrow_mut().take();
+        self.on_menu_pick.borrow_mut().take();
+        self.anims.borrow_mut().clear();
+        unsafe {
+            let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
+        }
         if let Some(h) = self.handler.borrow_mut().take() {
             let _ = nwg::unbind_raw_event_handler(&h);
         }
@@ -1718,6 +1992,147 @@ impl Surface {
     #[allow(dead_code)]
     pub fn on_change(&self, f: impl Fn(u16) + 'static) {
         *self.on_change.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Called with `(client_w_96, client_h_96)` on resize, DPI change, theme/text-scale change, or manual relayout.
+    #[allow(dead_code)]
+    pub fn on_relayout(&self, f: impl Fn(i32, i32) + 'static) {
+        *self.on_relayout.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Called with `(id, active)` when a [`Kind::HoldButton`] flips (press-and-hold or click/Enter).
+    #[allow(dead_code)]
+    pub fn on_hold(&self, f: impl Fn(u16, bool) + 'static) {
+        *self.on_hold.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Called with `(id, chosen_index)` when a [`Kind::MenuButton`] item is picked.
+    #[allow(dead_code)]
+    pub fn on_menu_pick(&self, f: impl Fn(u16, usize) + 'static) {
+        *self.on_menu_pick.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Allow resizing/maximizing this window down to `(min_w_96, min_h_96)` client units.
+    #[allow(dead_code)]
+    pub fn enable_resize(&self, min_w_96: i32, min_h_96: i32) {
+        self.min_size_96.set((min_w_96.max(240), min_h_96.max(200)));
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE) as u32;
+            windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+                self.hwnd,
+                GWL_STYLE,
+                (style | WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0) as isize,
+            );
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
+            );
+        }
+    }
+
+    /// Client size in 96-DPI units at this surface's current DPI.
+    #[allow(dead_code)]
+    pub fn client_size_96(&self) -> (i32, i32) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let dpi = self.dpi.get().max(1);
+        (to96(rc.right - rc.left, dpi), to96(rc.bottom - rc.top, dpi))
+    }
+
+    /// Invoke the registered `on_relayout` callback with current client dimensions.
+    #[allow(dead_code)]
+    pub fn trigger_relayout(&self) {
+        if self.in_relayout.get() {
+            return;
+        }
+        let Some(cb) = self.on_relayout.borrow().clone() else {
+            return;
+        };
+        self.in_relayout.set(true);
+        let (w96, h96) = self.client_size_96();
+        cb(w96, h96);
+        self.in_relayout.set(false);
+    }
+
+    /// Re-read theme, High Contrast, and accessibility text scale, rebuild fonts/brushes,
+    /// and trigger relayout + full redraw when anything visible changed.
+    pub fn refresh_theme(&self) {
+        let old_pal = pal().clone();
+        let old_ts = text_scale_pct();
+        let old_hc = is_high_contrast();
+        let old_dark = is_dark();
+        DPI.store(self.dpi.get(), Ordering::Relaxed);
+        refresh_appearance();
+        if pal() == &old_pal
+            && text_scale_pct() == old_ts
+            && is_high_contrast() == old_hc
+            && is_dark() == old_dark
+        {
+            return;
+        }
+        for (_, brush) in self.brushes.borrow_mut().drain() {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(brush.0));
+            }
+        }
+        let old_fonts = self.fonts.replace(Fonts::new());
+        for c in self.controls.borrow().iter() {
+            let font = self.font_for(&c.kind);
+            unsafe {
+                SendMessageW(c.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
+            }
+            if matches!(c.kind, Kind::Table) {
+                unsafe {
+                    self.retheme_table(c.hwnd);
+                }
+            }
+        }
+        drop(old_fonts);
+        apply_frame(self.hwnd);
+        self.trigger_relayout();
+        redraw_all(self.hwnd);
+    }
+
+    unsafe fn retheme_table(&self, hwnd: HWND) {
+        const LVM_SETBKCOLOR: u32 = 0x1001;
+        const LVM_SETTEXTCOLOR: u32 = 0x1024;
+        const LVM_SETTEXTBKCOLOR: u32 = 0x1026;
+        let p = pal();
+        let bg = if is_high_contrast() {
+            sys_rgb(windows::Win32::Graphics::Gdi::COLOR_WINDOW)
+        } else {
+            p.surface
+        };
+        SendMessageW(hwnd, LVM_SETBKCOLOR, WPARAM(0), LPARAM(colorref(bg).0 as isize));
+        SendMessageW(
+            hwnd,
+            LVM_SETTEXTBKCOLOR,
+            WPARAM(0),
+            LPARAM(colorref(bg).0 as isize),
+        );
+        SendMessageW(
+            hwnd,
+            LVM_SETTEXTCOLOR,
+            WPARAM(0),
+            LPARAM(colorref(p.text).0 as isize),
+        );
+        let theme_name = if is_high_contrast() {
+            "\0"
+        } else if is_dark() {
+            "DarkMode_Explorer\0"
+        } else {
+            "Explorer\0"
+        };
+        let wide: Vec<u16> = theme_name.encode_utf16().collect();
+        let _ = SetWindowTheme(hwnd, PCWSTR(wide.as_ptr()), PCWSTR::null());
+        theme_table_header(hwnd);
     }
 
     fn brush(&self, color: Rgb) -> HBRUSH {
@@ -1742,6 +2157,42 @@ impl Surface {
         // monitor).
         DPI.store(self.dpi.get(), Ordering::Relaxed);
         match msg {
+            WM_GETMINMAXINFO => {
+                let (mw, mh) = self.min_size_96.get();
+                if mw > 0 && mh > 0 && l != 0 {
+                    let style = WINDOW_STYLE(GetWindowLongPtrW(self.hwnd, GWL_STYLE) as u32);
+                    let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32);
+                    let mut rc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: px(mw),
+                        bottom: px(mh),
+                    };
+                    let _ = AdjustWindowRectExForDpi(&mut rc, style, false, ex, self.dpi.get());
+                    let mmi = &mut *(l as *mut MINMAXINFO);
+                    mmi.ptMinTrackSize.x = rc.right - rc.left;
+                    mmi.ptMinTrackSize.y = rc.bottom - rc.top;
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_SIZE => {
+                // SIZE_MINIMIZED = 1
+                if w != 1 && self.on_relayout.borrow().is_some() {
+                    let clamped = self.scroll.get().clamp(0, self.max_scroll());
+                    self.scroll.set(clamped);
+                    self.trigger_relayout();
+                }
+                None
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                self.refresh_theme();
+                None
+            }
+            WM_TIMER if w == ANIM_TIMER_ID => {
+                self.tick_anims();
+                Some(LRESULT(0))
+            }
             WM_DPICHANGED => {
                 let dpi = (w & 0xFFFF) as u32;
                 if dpi != 0 && dpi != self.dpi.get() {
@@ -1773,6 +2224,47 @@ impl Surface {
                     return Some(LRESULT(0));
                 }
                 self.close_popover();
+                let ctrl_kind = self
+                    .controls
+                    .borrow()
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.kind.clone());
+                match ctrl_kind {
+                    Some(Kind::MenuButton { .. }) => {
+                        self.open_menu_button(id);
+                        return Some(LRESULT(0));
+                    }
+                    Some(Kind::HoldButton { active }) => {
+                        let hwnd = self.hwnd_of(id);
+                        let skip = HOLD_ENTRIES.with(|map| {
+                            if let Some(entry) = map.borrow_mut().get_mut(&(hwnd.0 as isize)) {
+                                if entry.ignore_next_click {
+                                    entry.ignore_next_click = false;
+                                    return true;
+                                }
+                            }
+                            false
+                        });
+                        if !skip {
+                            self.apply_hold_state(id, !active);
+                        }
+                        return Some(LRESULT(0));
+                    }
+                    Some(Kind::Switch { .. }) => {
+                        let hwnd = self.hwnd_of(id);
+                        let now = SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                        let from = self
+                            .anims
+                            .borrow()
+                            .get(&id)
+                            .map(|a| a.value())
+                            .unwrap_or(if now { 0.0 } else { 1.0 });
+                        let to = if now { 1.0 } else { 0.0 };
+                        self.start_anim(id, from, to, motion::DUR_BASE_MS);
+                    }
+                    _ => {}
+                }
                 // Clone out of the cell: the callback may rebuild this window.
                 let cb = self.on_click.borrow().clone();
                 if let Some(cb) = cb {
@@ -1855,6 +2347,11 @@ impl Surface {
             WM_NOTIFY => {
                 let nm = &*(l as *const NmCustomDraw);
                 if let Some((Kind::Table, _)) = self.find(nm.hdr.hwnd_from) {
+                    if nm.hdr.code == windows::Win32::UI::Controls::NM_CUSTOMDRAW
+                        && !is_high_contrast()
+                    {
+                        return Some(LRESULT(self.table_custom_draw(l as *mut NmLvCustomDraw)));
+                    }
                     self.table_notify(nm.hdr.hwnd_from, nm.hdr.id_from as u16, nm.hdr.code, l);
                     return None;
                 }
@@ -1886,16 +2383,217 @@ impl Surface {
         }
     }
 
+    unsafe fn table_custom_draw(&self, lv_ptr: *mut NmLvCustomDraw) -> isize {
+        const LVM_GETITEMSTATE: u32 = 0x102C;
+        const LVIS_SELECTED: isize = 0x2;
+        if lv_ptr.is_null() {
+            return CDRF_DODEFAULT;
+        }
+        let lv = &mut *lv_ptr;
+        let p = pal();
+        match lv.nmcd.draw_stage {
+            CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+            CDDS_ITEMPREPAINT => {
+                let selected = SendMessageW(
+                    lv.nmcd.hdr.hwnd_from,
+                    LVM_GETITEMSTATE,
+                    WPARAM(lv.nmcd.item_spec),
+                    LPARAM(LVIS_SELECTED),
+                )
+                .0 & LVIS_SELECTED
+                    != 0;
+                if selected {
+                    lv.nmcd.item_state &= !CDIS_SELECTED;
+                    lv.clr_text_bk = colorref(p.wash);
+                    lv.clr_text = colorref(p.text);
+                    CDRF_NEWFONT | CDRF_NOTIFYPOSTPAINT
+                } else {
+                    lv.clr_text_bk = colorref(p.surface);
+                    lv.clr_text = colorref(p.text);
+                    CDRF_NEWFONT
+                }
+            }
+            CDDS_ITEMPOSTPAINT => {
+                let selected = SendMessageW(
+                    lv.nmcd.hdr.hwnd_from,
+                    LVM_GETITEMSTATE,
+                    WPARAM(lv.nmcd.item_spec),
+                    LPARAM(LVIS_SELECTED),
+                )
+                .0 & LVIS_SELECTED
+                    != 0;
+                if selected {
+                    let bar_w = px(2).max(2);
+                    let bar = RECT {
+                        left: lv.nmcd.rc.left,
+                        top: lv.nmcd.rc.top + px(2),
+                        right: lv.nmcd.rc.left + bar_w,
+                        bottom: lv.nmcd.rc.bottom - px(2),
+                    };
+                    fill(lv.nmcd.hdc, bar, p.accent);
+                }
+                CDRF_DODEFAULT
+            }
+            _ => CDRF_DODEFAULT,
+        }
+    }
+
+    fn start_anim(&self, id: u16, from: f32, to: f32, duration_ms: u32) {
+        let hwnd = self.hwnd_of(id);
+        if !animations_on() || (from - to).abs() < 0.001 || duration_ms == 0 {
+            self.anims.borrow_mut().remove(&id);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, true);
+            }
+            return;
+        }
+        self.anims.borrow_mut().insert(
+            id,
+            AnimTrack {
+                start: std::time::Instant::now(),
+                from,
+                to,
+                duration_ms,
+            },
+        );
+        unsafe {
+            let _ = SetTimer(self.hwnd, ANIM_TIMER_ID, 16, None);
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+    }
+
+    fn tick_anims(&self) {
+        let ids: Vec<u16> = self.anims.borrow().keys().copied().collect();
+        for id in &ids {
+            let hwnd = self.hwnd_of(*id);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, true);
+            }
+        }
+        let mut anims = self.anims.borrow_mut();
+        anims.retain(|_, track| !track.done());
+        if anims.is_empty() {
+            unsafe {
+                let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
+            }
+        }
+    }
+
+    fn anim_value(&self, id: u16, fallback: f32) -> f32 {
+        self.anims
+            .borrow()
+            .get(&id)
+            .map(|t| t.value())
+            .unwrap_or(fallback)
+    }
+
+    fn apply_hold_state(&self, id: u16, active: bool) {
+        let hwnd = self.hwnd_of(id);
+        for c in self.controls.borrow_mut().iter_mut() {
+            if c.id == id {
+                if let Kind::HoldButton { active: cur } = &mut c.kind {
+                    *cur = active;
+                }
+                break;
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+        let cb = self.on_hold.borrow().clone();
+        if let Some(cb) = cb {
+            cb(id, active);
+        }
+    }
+
+    unsafe fn open_menu_button(&self, id: u16) {
+        let (btn_hwnd, items, selected) = {
+            let controls = self.controls.borrow();
+            let Some(c) = controls.iter().find(|c| c.id == id) else {
+                return;
+            };
+            let Kind::MenuButton { items, selected } = &c.kind else {
+                return;
+            };
+            (c.hwnd, items.clone(), *selected)
+        };
+        if items.is_empty() {
+            return;
+        }
+        let Ok(hmenu) = CreatePopupMenu() else {
+            return;
+        };
+        for (idx, item) in items.iter().enumerate() {
+            if item.separator_before {
+                let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
+            }
+            if let Some(hdr) = &item.group_header {
+                let wide: Vec<u16> = format!("{hdr}\0").encode_utf16().collect();
+                let _ = AppendMenuW(
+                    hmenu,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    PCWSTR(wide.as_ptr()),
+                );
+            }
+            let text = if item.note.is_empty() {
+                item.label.clone()
+            } else {
+                format!("{}\t{}", item.label, item.note)
+            };
+            let wide: Vec<u16> = format!("{text}\0").encode_utf16().collect();
+            let flags = MF_STRING
+                | if idx == selected {
+                    MF_CHECKED
+                } else {
+                    MENU_ITEM_FLAGS(0)
+                };
+            let _ = AppendMenuW(hmenu, flags, idx + 1, PCWSTR(wide.as_ptr()));
+        }
+        let mut rc_win = RECT::default();
+        let _ = GetWindowRect(btn_hwnd, &mut rc_win);
+        let picked = TrackPopupMenuEx(
+            hmenu,
+            (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN).0,
+            rc_win.left,
+            rc_win.bottom + px(2),
+            self.hwnd,
+            None,
+        );
+        let _ = DestroyMenu(hmenu);
+        if picked.0 > 0 {
+            let new_idx = (picked.0 as usize).saturating_sub(1);
+            if let Some(chosen) = items.get(new_idx) {
+                for c in self.controls.borrow_mut().iter_mut() {
+                    if c.id == id {
+                        if let Kind::MenuButton { selected, .. } = &mut c.kind {
+                            *selected = new_idx;
+                        }
+                        break;
+                    }
+                }
+                self.set_text(id, &chosen.label);
+                let cb = self.on_menu_pick.borrow().clone();
+                if let Some(cb) = cb {
+                    cb(id, new_idx);
+                }
+            }
+        }
+    }
+
     /// Re-lay the window out for a new DPI: fonts, every control, and the
-    /// window itself at the size Windows suggests.
+    /// window itself at the size Windows suggests (or triggers `on_relayout`).
     unsafe fn rescale(&self, dpi: u32, suggested: &RECT) {
         self.dpi.set(dpi);
         DPI.store(dpi, Ordering::Relaxed);
         // The controls keep using the old fonts until each is given a new
         // one, so the old set is freed only after the loop.
         let old_fonts = self.fonts.replace(Fonts::new());
+        let has_relayout = self.on_relayout.borrow().is_some();
         for c in self.controls.borrow().iter() {
-            self.place(c);
+            if !has_relayout {
+                self.place(c);
+            }
             let font = self.font_for(&c.kind);
             SendMessageW(c.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
         }
@@ -1909,6 +2607,9 @@ impl Surface {
             suggested.bottom - suggested.top,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
+        if has_relayout {
+            self.trigger_relayout();
+        }
         let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
             self.hwnd,
             None,
@@ -1936,6 +2637,291 @@ impl Surface {
             px(h),
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
+    }
+
+    /// Update control coordinates in one `DeferWindowPos` batch (with scroll offset preserved).
+    #[allow(dead_code)]
+    pub fn move_controls(&self, updates: &[(u16, (i32, i32, i32, i32))]) {
+        let mut to_move = Vec::with_capacity(updates.len());
+        {
+            let mut controls = self.controls.borrow_mut();
+            for &(id, rc96) in updates {
+                if let Some(c) = controls.iter_mut().find(|c| c.id == id) {
+                    c.rc96 = rc96;
+                    let dy = if c.page != 0 && c.page == self.page.get() {
+                        self.scroll.get()
+                    } else {
+                        0
+                    };
+                    to_move.push((c.hwnd, px(rc96.0), px(rc96.1 - dy), px(rc96.2), px(rc96.3)));
+                }
+            }
+        }
+        Self::defer_move(&to_move, false);
+    }
+
+    /// Apply a pure [`LayoutResult`] to `page`: stores page height, updates `placed`
+    /// coordinates, shows active-page placed controls, hides `result.hidden`, and moves
+    /// controls cleanly in one `DeferWindowPos` batch.
+    #[allow(dead_code)]
+    pub fn apply_layout(&self, result: &LayoutResult, page: u8) {
+        self.set_page_height(page, result.height);
+        let active = page == 0 || page == self.page.get();
+        if active {
+            let clamped = self.scroll.get().clamp(0, self.max_scroll());
+            self.scroll.set(clamped);
+        }
+        let dy = if active && page != 0 {
+            self.scroll.get()
+        } else {
+            0
+        };
+
+        let mut ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> =
+            Vec::with_capacity(result.placed.len() + result.hidden.len());
+        {
+            let mut controls = self.controls.borrow_mut();
+            for p in &result.placed {
+                if let Some(c) = controls.iter_mut().find(|c| c.id == p.id) {
+                    c.rc96 = p.rc;
+                    c.hidden = false;
+                    let flags = if active {
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+                    } else {
+                        SWP_NOZORDER | SWP_NOACTIVATE
+                    };
+                    ops.push((
+                        c.hwnd,
+                        px(p.rc.0),
+                        px(p.rc.1 - dy),
+                        px(p.rc.2),
+                        px(p.rc.3),
+                        flags,
+                    ));
+                }
+            }
+            for &hid in &result.hidden {
+                if let Some(c) = controls.iter_mut().find(|c| c.id == hid) {
+                    c.hidden = true;
+                    ops.push((
+                        c.hwnd,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                    ));
+                }
+            }
+        }
+        Self::defer_ops(&ops);
+    }
+
+    fn defer_move(items: &[(HWND, i32, i32, i32, i32)], repaint: bool) {
+        let _ = repaint;
+        let ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = items
+            .iter()
+            .map(|&(h, x, y, w, hh)| (h, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE))
+            .collect();
+        Self::defer_ops(&ops);
+    }
+
+    fn defer_ops(ops: &[(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)]) {
+        if ops.is_empty() {
+            return;
+        }
+        unsafe {
+            if let Ok(mut hdwp) = BeginDeferWindowPos(ops.len() as i32) {
+                let mut ok = true;
+                for &(hwnd, x, y, w, h, flags) in ops {
+                    match DeferWindowPos(hdwp, hwnd, None, x, y, w, h, flags) {
+                        Ok(next) => hdwp = next,
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    let _ = EndDeferWindowPos(hdwp);
+                    return;
+                }
+            }
+            for &(hwnd, x, y, w, h, flags) in ops {
+                let _ = SetWindowPos(hwnd, None, x, y, w, h, flags);
+            }
+        }
+    }
+
+    /// Measure a control's natural `(width, height)` in 96-DPI units within `avail_w_96`.
+    #[allow(dead_code)]
+    pub fn measure_control(&self, id: u16, avail_w_96: i32) -> (i32, i32) {
+        let Some((hwnd, kind)) = self
+            .controls
+            .borrow()
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c.hwnd, c.kind.clone()))
+        else {
+            return (0, 0);
+        };
+        let dpi = self.dpi.get().max(1);
+        let ts = text_scale_pct();
+        let avail_dev = px_at(avail_w_96.max(40), dpi);
+        let label = window_text(hwnd);
+        let f = self.fonts.borrow();
+        let hdc = unsafe { windows::Win32::Graphics::Gdi::GetDC(self.hwnd) };
+        let (w_dev, h_dev) = match &kind {
+            Kind::Text(style) => match style {
+                TextStyle::Title | TextStyle::Display => {
+                    let w = measure_width(hdc, &label, f.title).min(avail_dev);
+                    let h = measure(hdc, &label, avail_dev, f.title);
+                    (w, h)
+                }
+                TextStyle::Subtitle => {
+                    let w = measure_width(hdc, &label, f.subtitle).min(avail_dev);
+                    let h = measure(hdc, &label, avail_dev, f.subtitle);
+                    (w, h)
+                }
+                TextStyle::BodyStrong | TextStyle::WarningTitle => {
+                    let w = measure_width(hdc, &label, f.body_strong).min(avail_dev);
+                    let h = measure(hdc, &label, avail_dev, f.body_strong);
+                    (w, h)
+                }
+                TextStyle::CaptionStrong => {
+                    let w = measure_width(hdc, &label, f.caption_strong).min(avail_dev);
+                    let h = measure(hdc, &label, avail_dev, f.caption_strong);
+                    (w, h)
+                }
+                TextStyle::Small
+                | TextStyle::SmallMiddle
+                | TextStyle::WarningBody
+                | TextStyle::MoreBody => {
+                    let w = measure_width(hdc, &label, f.small).min(avail_dev);
+                    let h = measure(hdc, &label, avail_dev, f.small);
+                    (w, h)
+                }
+                TextStyle::Micro | TextStyle::NavGroup => {
+                    let w = measure_width(hdc, &label, f.micro).min(avail_dev);
+                    let h = measure(hdc, &label, avail_dev, f.micro);
+                    (w, h)
+                }
+                TextStyle::Section(_) => {
+                    let lead = px_at(26, dpi);
+                    let tw = measure_width(hdc, &label, f.body_strong);
+                    let w = (lead + tw).min(avail_dev);
+                    let h = measure(hdc, &label, (avail_dev - lead).max(40), f.body_strong);
+                    (w, h)
+                }
+                TextStyle::Heading(_) => {
+                    let lead = px_at(22, dpi);
+                    let tw = measure_width(hdc, &label, f.small);
+                    let w = (lead + tw).min(avail_dev);
+                    let h = measure(hdc, &label, (avail_dev - lead).max(40), f.small);
+                    (w, h)
+                }
+                TextStyle::Keys => {
+                    let (name, keys_str) = label.split_once('\t').unwrap_or(("", &label));
+                    let keys: Vec<&str> = keys_str.split(" + ").collect();
+                    let cap_pad = px_at(14, dpi);
+                    let cap_min = text_px(24).max(px_at(24, dpi));
+                    let gap = px_at(6, dpi);
+                    let plus_w = px_at(10, dpi);
+                    let caps_w: i32 = keys
+                        .iter()
+                        .map(|k| (measure_width(hdc, k, f.micro) + cap_pad).max(cap_min))
+                        .sum::<i32>()
+                        + (keys.len() as i32 - 1).max(0) * (gap * 2 + plus_w);
+                    let name_w = if name.is_empty() {
+                        0
+                    } else {
+                        measure_width(hdc, name, f.body) + px_at(12, dpi)
+                    };
+                    let h = text_px(24).max(px_at(26, dpi));
+                    ((caps_w + name_w).min(avail_dev), h)
+                }
+                TextStyle::Body
+                | TextStyle::Dim
+                | TextStyle::State
+                | TextStyle::StateOff
+                | TextStyle::SingleLine => {
+                    let w = measure_width(hdc, &label, f.body).min(avail_dev);
+                    let h = measure(hdc, &label, avail_dev, f.body);
+                    (w, h)
+                }
+            },
+            Kind::Primary { icon } | Kind::Secondary { icon } => {
+                let font = if matches!(kind, Kind::Primary { .. }) {
+                    f.body_strong
+                } else {
+                    f.body
+                };
+                let ic_w = if *icon != '\0' { px_at(24, dpi) } else { 0 };
+                let w = measure_width(hdc, &label, font) + px_at(28, dpi) + ic_w;
+                let h = text_px_at(30, dpi, ts).max(px_at(30, dpi));
+                (w, h)
+            }
+            Kind::MenuButton { items, .. } => {
+                let mut widest = measure_width(hdc, &label, f.body);
+                let mut has_swatch = false;
+                for it in items {
+                    widest = widest.max(measure_width(hdc, &it.label, f.body));
+                    has_swatch |= it.swatch.is_some();
+                }
+                let sw_w = if has_swatch { px_at(20, dpi) } else { 0 };
+                let w = (widest + sw_w + px_at(44, dpi)).max(text_px_at(150, dpi, ts));
+                let h = text_px_at(30, dpi, ts).max(px_at(30, dpi));
+                (w, h)
+            }
+            Kind::Switch {
+                on_label,
+                off_label,
+            } => {
+                let lw = measure_width(hdc, on_label, f.small)
+                    .max(measure_width(hdc, off_label, f.small));
+                let lh = measure(hdc, on_label, lw.max(20), f.small);
+                let w = lw + px_at(10 + 40 + 4, dpi);
+                let h = lh.max(px_at(24, dpi));
+                (w, h)
+            }
+            Kind::HoldButton { .. } => {
+                let w = measure_width(hdc, &label, f.small) + px_at(12 + 8 + 24, dpi);
+                let h = text_px_at(26, dpi, ts).max(px_at(26, dpi));
+                (w, h)
+            }
+            Kind::Link { chevron } => {
+                if chevron.is_some() {
+                    let (t, c) = label.split_once('\t').unwrap_or((&label, ""));
+                    let tw = measure_width(hdc, t, f.body_strong);
+                    let cw = if c.is_empty() {
+                        0
+                    } else {
+                        px_at(10, dpi) + measure_width(hdc, c, f.small)
+                    };
+                    let w = (px_at(28, dpi) + tw + cw).min(avail_dev);
+                    let h = text_px_at(28, dpi, ts).max(px_at(44, dpi));
+                    (w, h)
+                } else {
+                    let w = (measure_width(hdc, &label, f.small) + px_at(12, dpi)).min(avail_dev);
+                    let h = text_px_at(22, dpi, ts).max(px_at(24, dpi));
+                    (w, h)
+                }
+            }
+            Kind::Segment { icon } | Kind::Nav { icon } => {
+                let ic_w = if *icon != '\0' { px_at(22, dpi) } else { 0 };
+                let w = measure_width(hdc, &label, f.body) + px_at(24, dpi) + ic_w;
+                let h = text_px_at(28, dpi, ts).max(px_at(28, dpi));
+                (w, h)
+            }
+            Kind::Toggle { .. } | Kind::Row { .. } | Kind::Edit | Kind::Table => {
+                (avail_dev, text_px_at(32, dpi, ts).max(px_at(32, dpi)))
+            }
+            Kind::Info { .. } | Kind::Popover { .. } => (px_at(24, dpi), px_at(24, dpi)),
+        };
+        unsafe {
+            windows::Win32::Graphics::Gdi::ReleaseDC(self.hwnd, hdc);
+        }
+        (to96(w_dev.max(1), dpi), to96(h_dev.max(1), dpi))
     }
 
     /// Let `page` scroll: its content is `height` tall (96-DPI units).
@@ -1991,7 +2977,7 @@ impl Surface {
             .controls
             .borrow()
             .iter()
-            .find(|c| c.hwnd == hwnd && c.page == self.page.get() && c.page != 0)
+            .find(|c| c.hwnd == hwnd && !c.hidden && c.page == self.page.get() && c.page != 0)
             .map(|c| (c.rc96.1, c.rc96.3))
         else {
             return;
@@ -2037,9 +3023,11 @@ impl Surface {
         match kind {
             Kind::Edit
             | Kind::Secondary { .. }
+            | Kind::MenuButton { .. }
             | Kind::Toggle { .. }
             | Kind::Table
             | Kind::Row { .. } => f.body,
+            Kind::Switch { .. } | Kind::HoldButton { .. } | Kind::Link { chevron: None } => f.small,
             _ => f.body_strong,
         }
     }
@@ -2232,8 +3220,23 @@ impl Surface {
             TextStyle::Subtitle => text(hdc, &s, rc, f.subtitle, p.text, wrap),
             TextStyle::Body => text(hdc, &s, rc, f.body, p.text, wrap),
             TextStyle::BodyStrong => text(hdc, &s, rc, f.body_strong, p.text, wrap),
+            TextStyle::CaptionStrong => text(hdc, &s, rc, f.caption_strong, p.text_dim, wrap),
             TextStyle::Dim => text(hdc, &s, rc, f.body, p.text_dim, wrap),
             TextStyle::Small => text(hdc, &s, rc, f.small, p.text_dim, wrap),
+            TextStyle::Micro => text(hdc, &s, rc, f.micro, p.text_dim, wrap),
+            TextStyle::State => text(hdc, &s, rc, f.body, p.accent, wrap),
+            TextStyle::StateOff => text(hdc, &s, rc, f.body, p.text_dim, wrap),
+            TextStyle::WarningTitle => text(hdc, &s, rc, f.body_strong, p.attention, wrap),
+            TextStyle::WarningBody => text(hdc, &s, rc, f.small, p.text, wrap),
+            TextStyle::MoreBody => text(hdc, &s, rc, f.small, p.text_dim, wrap),
+            TextStyle::NavGroup => text(
+                hdc,
+                &s,
+                rc,
+                f.micro,
+                p.text_dim,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            ),
             TextStyle::SmallMiddle => {
                 let h = measure(hdc, &s, rc.right - rc.left, f.small);
                 let top = rc.top + ((rc.bottom - rc.top) - h).max(0) / 2;
@@ -2312,19 +3315,24 @@ impl Surface {
     unsafe fn paint_keys(&self, hdc: HDC, s: &str, rc: RECT) {
         let Some(g) = Gfx::new(hdc) else { return };
         let p = pal();
-        let font = self.fonts.borrow().small;
+        let f = self.fonts.borrow();
+        let font = f.small;
+        let key_font = f.micro;
         let (name, s) = s.split_once('\t').unwrap_or(("", s));
         let keys: Vec<&str> = s.split(" + ").collect();
-        let cap_h = px(24);
-        let pad = px(8);
+        let cap_h = text_px(22).max(px(22));
+        let cap_min = text_px(24).max(px(24));
+        let pad = px(7);
         let gap = px(6);
         let plus_w = px(10);
+        let cap_r = pxf(theme::radii::CONTROL as f32);
+        let cap_inner_r = pxf((theme::radii::CONTROL - 1).max(2) as f32);
         let widths: Vec<i32> = keys
             .iter()
             .map(|k| {
                 let mut wide: Vec<u16> = k.encode_utf16().collect();
                 let mut m = RECT::default();
-                let old = SelectObject(hdc, HGDIOBJ(self.fonts.borrow().body_strong.0));
+                let old = SelectObject(hdc, HGDIOBJ(key_font.0));
                 DrawTextW(
                     hdc,
                     &mut wide,
@@ -2332,7 +3340,7 @@ impl Surface {
                     DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
                 );
                 SelectObject(hdc, old);
-                (m.right - m.left) + pad * 2
+                ((m.right - m.left) + pad * 2).max(cap_min)
             })
             .collect();
         let total: i32 =
@@ -2347,7 +3355,7 @@ impl Surface {
                 hdc,
                 name,
                 room,
-                self.fonts.borrow().body,
+                f.body,
                 p.text,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
@@ -2377,19 +3385,19 @@ impl Surface {
                 right: x + w,
                 bottom: top + cap_h,
             };
-            g.fill_round(cap, pxf(5.0), p.keycap_border);
+            g.fill_round(cap, cap_r, p.keycap_border);
             let inner = RECT {
                 left: cap.left + px(1),
                 top: cap.top + px(1),
                 right: cap.right - px(1),
                 bottom: cap.bottom - px(2),
             };
-            g.fill_round(inner, pxf(4.0), p.keycap);
+            g.fill_round(inner, cap_inner_r, p.keycap);
             text(
                 hdc,
                 k,
                 inner,
-                self.fonts.borrow().body_strong,
+                key_font,
                 p.text,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
@@ -2536,22 +3544,325 @@ impl Surface {
                 }
                 return;
             }
+            Kind::Switch {
+                on_label,
+                off_label,
+            } => {
+                let sw_w = px(40);
+                let sw_h = px(20);
+                let right = rc.right - px(1).max(1);
+                let sw_top = rc.top + ((rc.bottom - rc.top) - sw_h) / 2;
+                let sw = RECT {
+                    left: right - sw_w,
+                    top: sw_top,
+                    right,
+                    bottom: sw_top + sw_h,
+                };
+                let state_text = if checked { on_label } else { off_label };
+                let label_rc = RECT {
+                    left: rc.left,
+                    top: rc.top,
+                    right: (sw.left - px(10)).max(rc.left),
+                    bottom: rc.bottom,
+                };
+                text(
+                    hdc,
+                    state_text,
+                    label_rc,
+                    f.small,
+                    if disabled { p.disabled } else { p.text_dim },
+                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                let id = nm.hdr.id_from as u16;
+                let pos = self.anim_value(id, if checked { 1.0 } else { 0.0 });
+                let pill_r = sw_h as f32 / 2.0;
+                let cy = (sw.top + sw.bottom) as f32 / 2.0;
+                let kd = pxf(12.0);
+                let kw = if pressed { pxf(14.0) } else { kd };
+                let margin = pxf(4.0);
+                let travel = (sw_w as f32 - margin * 2.0 - kw).max(0.0);
+                let kx = sw.left as f32 + margin + travel * pos;
+                if checked {
+                    let track_col = if disabled {
+                        p.disabled
+                    } else if hot && !is_high_contrast() {
+                        p.accent_hover
+                    } else {
+                        p.accent
+                    };
+                    let knob_col = if disabled { p.surface } else { p.on_accent };
+                    g.fill_round(sw, pill_r, track_col);
+                    if pressed {
+                        let kr = kd / 2.0;
+                        let krc = RECT {
+                            left: kx.round() as i32,
+                            top: (cy - kr).round() as i32,
+                            right: (kx + kw).round() as i32,
+                            bottom: (cy + kr).round() as i32,
+                        };
+                        g.fill_round(krc, kr, knob_col);
+                    } else {
+                        g.fill_circle(kx + kd / 2.0, cy, kd / 2.0, knob_col);
+                    }
+                } else {
+                    let edge_col = if disabled {
+                        p.disabled
+                    } else if hot {
+                        p.text
+                    } else {
+                        p.border
+                    };
+                    let fill_col = if is_high_contrast() {
+                        p.surface
+                    } else {
+                        p.seg_track
+                    };
+                    g.fill_round(sw, pill_r, fill_col);
+                    g.stroke_round(sw, pill_r, pxf(1.0).max(1.0), edge_col);
+                    if pressed {
+                        let kr = kd / 2.0;
+                        let krc = RECT {
+                            left: kx.round() as i32,
+                            top: (cy - kr).round() as i32,
+                            right: (kx + kw).round() as i32,
+                            bottom: (cy + kr).round() as i32,
+                        };
+                        g.fill_round(krc, kr, edge_col);
+                    } else {
+                        g.fill_circle(kx + kd / 2.0, cy, kd / 2.0, edge_col);
+                    }
+                }
+            }
+            Kind::Link { chevron } => {
+                if let Some(open) = chevron {
+                    if hot || pressed {
+                        g.fill_round(rc, radius, p.surface_hover);
+                    }
+                    let ch_rc = RECT {
+                        left: rc.left + px(4),
+                        right: rc.left + px(20),
+                        ..rc
+                    };
+                    if let Some(font) = f.icons_small {
+                        let glyph = if *open { '\u{E70D}' } else { '\u{E76C}' };
+                        text(
+                            hdc,
+                            &glyph.to_string(),
+                            ch_rc,
+                            font,
+                            p.text_dim,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    } else {
+                        text(
+                            hdc,
+                            if *open { "v" } else { ">" },
+                            ch_rc,
+                            f.small,
+                            p.text_dim,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    }
+                    let (title, count) = label.split_once('\t').unwrap_or((&label, ""));
+                    let tx = rc.left + px(24);
+                    let title_w = measure_width(hdc, title, f.body_strong);
+                    text(
+                        hdc,
+                        title,
+                        RECT {
+                            left: tx,
+                            right: (tx + title_w + px(4)).min(rc.right),
+                            ..rc
+                        },
+                        f.body_strong,
+                        if disabled { p.disabled } else { p.text },
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    if !count.is_empty() {
+                        text(
+                            hdc,
+                            count,
+                            RECT {
+                                left: tx + title_w + px(12),
+                                right: rc.right - px(6),
+                                ..rc
+                            },
+                            f.small,
+                            if disabled { p.disabled } else { p.text_dim },
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
+                } else {
+                    if hot || pressed {
+                        g.fill_round(rc, radius, p.wash);
+                    }
+                    text(
+                        hdc,
+                        &label,
+                        RECT {
+                            left: rc.left + px(4),
+                            right: rc.right - px(4),
+                            ..rc
+                        },
+                        f.small,
+                        if disabled { p.disabled } else { p.link },
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+            }
+            Kind::MenuButton { items, selected } => {
+                let fillc = if pressed {
+                    p.button_pressed
+                } else if hot {
+                    p.button_hover
+                } else {
+                    p.button
+                };
+                g.fill_round(rc, radius, if disabled { p.hairline } else { p.border });
+                g.fill_round(
+                    inset(rc, px(1).max(1)),
+                    pxf((theme::radii::CONTROL - 1).max(2) as f32),
+                    fillc,
+                );
+                let mut tx = rc.left + px(12);
+                if let Some(swatch) = items.get(*selected).and_then(|i| i.swatch) {
+                    let sz = px(12);
+                    let sy = rc.top + ((rc.bottom - rc.top) - sz) / 2;
+                    let sw_rc = RECT {
+                        left: tx,
+                        top: sy,
+                        right: tx + sz,
+                        bottom: sy + sz,
+                    };
+                    g.fill_round(sw_rc, pxf(3.0), p.border);
+                    g.fill_round(inset(sw_rc, px(1).max(1)), pxf(2.0), swatch);
+                    tx += sz + px(8);
+                }
+                let chev_rc = RECT {
+                    left: rc.right - px(24),
+                    right: rc.right - px(8),
+                    ..rc
+                };
+                if let Some(font) = f.icons_small {
+                    text(
+                        hdc,
+                        "\u{E70D}",
+                        chev_rc,
+                        font,
+                        if disabled { p.disabled } else { p.text_dim },
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                } else {
+                    text(
+                        hdc,
+                        "v",
+                        chev_rc,
+                        f.small,
+                        if disabled { p.disabled } else { p.text_dim },
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+                text(
+                    hdc,
+                    &label,
+                    RECT {
+                        left: tx,
+                        right: (rc.right - px(26)).max(tx),
+                        ..rc
+                    },
+                    f.body,
+                    if disabled { p.disabled } else { p.text },
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
+            Kind::HoldButton { active } => {
+                let fillc = if *active {
+                    if hot {
+                        p.accent_hover
+                    } else {
+                        p.accent
+                    }
+                } else if pressed {
+                    p.button_pressed
+                } else if hot {
+                    p.button_hover
+                } else {
+                    p.surface
+                };
+                let edge = if *active { p.accent } else { p.border };
+                let ink = if *active {
+                    p.on_accent
+                } else if disabled {
+                    p.disabled
+                } else {
+                    p.text
+                };
+                g.fill_round(rc, radius, edge);
+                g.fill_round(
+                    inset(rc, px(1).max(1)),
+                    pxf((theme::radii::CONTROL - 1).max(2) as f32),
+                    fillc,
+                );
+                let pad_x = px(10);
+                let dot_r = pxf(6.0);
+                let cx = rc.left as f32 + pad_x as f32 + dot_r;
+                let cy = (rc.top + rc.bottom) as f32 / 2.0;
+                g.stroke_circle(cx, cy, dot_r, pxf(1.25).max(1.0), ink);
+                g.fill_half_circle_left(cx, cy, dot_r, ink);
+                let tr = RECT {
+                    left: rc.left + pad_x + px(12) + px(8),
+                    right: rc.right - pad_x,
+                    ..rc
+                };
+                text(
+                    hdc,
+                    &label,
+                    tr,
+                    f.small,
+                    ink,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
             Kind::Segment { icon } => {
-                let pill = inset(rc, px(3));
+                let pill = inset(rc, px(1).max(1));
+                let thumb_r = pxf(theme::radii::CONTROL_INNER as f32);
                 if disabled {
                     // Greyed out: the choice shows but cannot be changed.
                     if checked {
-                        g.fill_round(pill, radius, p.button);
+                        g.fill_round(pill, thumb_r, p.button);
                     }
-                    label_with_icon(hdc, &f, &label, *icon, pill, f.body, p.text_dim);
+                    label_with_icon(hdc, &f, &label, *icon, pill, f.body, p.disabled);
                 } else if checked {
-                    g.fill_round(pill, radius, p.accent);
-                    label_with_icon(hdc, &f, &label, *icon, pill, f.body_strong, p.on_accent);
+                    if is_high_contrast() {
+                        g.fill_round(pill, thumb_r, p.accent);
+                        label_with_icon(hdc, &f, &label, *icon, pill, f.body_strong, p.on_accent);
+                    } else {
+                        g.fill_round(pill, thumb_r, p.seg_thumb);
+                        let bar_h = px(2).max(2);
+                        let bar = RECT {
+                            left: pill.left + px(2),
+                            top: pill.bottom - bar_h,
+                            right: pill.right - px(2),
+                            bottom: pill.bottom,
+                        };
+                        if bar.right > bar.left {
+                            fill(hdc, bar, p.accent);
+                        }
+                        label_with_icon(hdc, &f, &label, *icon, pill, f.body_strong, p.text);
+                    }
                 } else {
                     if hot {
-                        g.fill_round(pill, radius, p.surface_hover);
+                        g.fill_round(pill, thumb_r, p.surface_hover);
                     }
-                    label_with_icon(hdc, &f, &label, *icon, pill, f.body, p.text);
+                    label_with_icon(
+                        hdc,
+                        &f,
+                        &label,
+                        *icon,
+                        pill,
+                        f.body,
+                        if hot { p.text } else { p.text_dim },
+                    );
                 }
             }
             Kind::Info { .. } => {
@@ -2570,14 +3881,13 @@ impl Surface {
                 }
             }
             Kind::Nav { icon } => {
-                if checked || hot {
-                    g.fill_round(
-                        rc,
-                        radius,
-                        if checked { p.surface } else { p.surface_hover },
-                    );
+                let hc_checked = is_high_contrast() && checked;
+                if hc_checked {
+                    g.fill_round(rc, radius, p.accent);
+                } else if checked || hot {
+                    g.fill_round(rc, radius, p.surface_hover);
                 }
-                if checked {
+                if checked && !hc_checked {
                     let bar_h = px(16);
                     let bar = RECT {
                         left: rc.left,
@@ -2599,7 +3909,13 @@ impl Surface {
                         &icon.to_string(),
                         ic,
                         font,
-                        if checked { p.accent } else { p.text_dim },
+                        if hc_checked {
+                            p.on_accent
+                        } else if checked {
+                            p.accent
+                        } else {
+                            p.text_dim
+                        },
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
                     text_left += px(20) + px(10);
@@ -2613,7 +3929,7 @@ impl Surface {
                     &label,
                     t,
                     if checked { f.body_strong } else { f.body },
-                    p.text,
+                    if hc_checked { p.on_accent } else { p.text },
                     DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
             }
@@ -2712,7 +4028,12 @@ impl Surface {
             Kind::Text(_) | Kind::Edit | Kind::Table => {}
         }
         if focus {
-            g.stroke_round(rc, radius + pxf(1.0), pxf(2.0), p.text);
+            let ring_col = if is_high_contrast() || matches!(kind, Kind::Primary { .. }) {
+                p.text
+            } else {
+                p.accent
+            };
+            g.stroke_round(rc, radius + pxf(1.0), pxf(2.0), ring_col);
         }
     }
 
@@ -2764,6 +4085,7 @@ impl Surface {
             kind,
             bg,
             page,
+            hidden: false,
             rc96: rc,
         });
         id
@@ -2851,6 +4173,248 @@ impl Surface {
             bg,
             0,
         )
+    }
+
+    /// Plainer Settings switch with state text (`on_label` / `off_label`) before the 40x20 track.
+    #[allow(dead_code)]
+    pub fn switch(
+        &self,
+        name: &str,
+        on_label: &str,
+        off_label: &str,
+        rc: (i32, i32, i32, i32),
+        bg: Rgb,
+        page: u8,
+    ) -> u16 {
+        self.create(
+            "BUTTON",
+            name,
+            BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP | WS_CLIPSIBLINGS,
+            rc,
+            Kind::Switch {
+                on_label: on_label.to_string(),
+                off_label: off_label.to_string(),
+            },
+            bg,
+            page,
+        )
+    }
+
+    /// Quiet inline link button ("More").
+    #[allow(dead_code)]
+    pub fn link(&self, label: &str, rc: (i32, i32, i32, i32), bg: Rgb, page: u8) -> u16 {
+        self.create(
+            "BUTTON",
+            label,
+            BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP,
+            rc,
+            Kind::Link { chevron: None },
+            bg,
+            page,
+        )
+    }
+
+    /// Collapsible fold header (`label\tcount`) with a chevron indicator.
+    #[allow(dead_code)]
+    pub fn fold_header(
+        &self,
+        label: &str,
+        open: bool,
+        rc: (i32, i32, i32, i32),
+        bg: Rgb,
+        page: u8,
+    ) -> u16 {
+        self.create(
+            "BUTTON",
+            label,
+            BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP,
+            rc,
+            Kind::Link {
+                chevron: Some(open),
+            },
+            bg,
+            page,
+        )
+    }
+
+    /// Update the chevron direction of a fold header control.
+    #[allow(dead_code)]
+    pub fn set_fold_open(&self, id: u16, open: bool) {
+        let hwnd = self.hwnd_of(id);
+        for c in self.controls.borrow_mut().iter_mut() {
+            if c.id == id {
+                c.kind = Kind::Link {
+                    chevron: Some(open),
+                };
+                break;
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+    }
+
+    /// Native popup menu picker button (chevron on right, optional colour swatch on items).
+    #[allow(dead_code)]
+    pub fn menu_button(
+        &self,
+        items: Vec<MenuItemSpec>,
+        selected: usize,
+        rc: (i32, i32, i32, i32),
+        bg: Rgb,
+        page: u8,
+    ) -> u16 {
+        let sel = if items.is_empty() {
+            0
+        } else {
+            selected.min(items.len() - 1)
+        };
+        let label = items
+            .get(sel)
+            .map(|i| i.label.clone())
+            .unwrap_or_default();
+        self.create(
+            "BUTTON",
+            &label,
+            BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP,
+            rc,
+            Kind::MenuButton {
+                items,
+                selected: sel,
+            },
+            bg,
+            page,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn set_menu_selected(&self, id: u16, selected: usize) {
+        let mut label = None;
+        for c in self.controls.borrow_mut().iter_mut() {
+            if c.id == id {
+                if let Kind::MenuButton {
+                    items,
+                    selected: cur,
+                } = &mut c.kind
+                {
+                    if !items.is_empty() {
+                        let s = selected.min(items.len() - 1);
+                        *cur = s;
+                        label = Some(items[s].label.clone());
+                    }
+                }
+                break;
+            }
+        }
+        if let Some(l) = label {
+            self.set_text(id, &l);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_menu_items(&self, id: u16, items: Vec<MenuItemSpec>, selected: usize) {
+        let sel = if items.is_empty() {
+            0
+        } else {
+            selected.min(items.len() - 1)
+        };
+        let label = items
+            .get(sel)
+            .map(|i| i.label.clone())
+            .unwrap_or_default();
+        for c in self.controls.borrow_mut().iter_mut() {
+            if c.id == id {
+                c.kind = Kind::MenuButton {
+                    items,
+                    selected: sel,
+                };
+                break;
+            }
+        }
+        self.set_text(id, &label);
+    }
+
+    #[allow(dead_code)]
+    pub fn menu_selected(&self, id: u16) -> usize {
+        self.controls
+            .borrow()
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| match &c.kind {
+                Kind::MenuButton { selected, .. } => Some(*selected),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    /// Hold-to-flip contrast peek button: hold >= 220 ms snaps back on release,
+    /// short click (< 220 ms) or Enter toggles latched state.
+    #[allow(dead_code)]
+    pub fn hold_button(&self, label: &str, rc: (i32, i32, i32, i32), bg: Rgb, page: u8) -> u16 {
+        let id = self.create(
+            "BUTTON",
+            label,
+            BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP,
+            rc,
+            Kind::HoldButton { active: false },
+            bg,
+            page,
+        );
+        let hwnd = self.hwnd_of(id);
+        let surface_weak = SURFACES
+            .with(|v| {
+                v.borrow()
+                    .iter()
+                    .find(|w| w.upgrade().is_some_and(|s| s.hwnd == self.hwnd))
+                    .cloned()
+            })
+            .unwrap_or_default();
+        HOLD_ENTRIES.with(|map| {
+            map.borrow_mut().insert(
+                hwnd.0 as isize,
+                HoldEntry {
+                    surface: surface_weak,
+                    id,
+                    down_at: None,
+                    base_active: false,
+                    space_down: false,
+                    ignore_next_click: false,
+                },
+            );
+        });
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(hold_proc), HOLD_SUBCLASS_ID, 0);
+        }
+        id
+    }
+
+    #[allow(dead_code)]
+    pub fn set_hold_active(&self, id: u16, active: bool) {
+        let hwnd = self.hwnd_of(id);
+        for c in self.controls.borrow_mut().iter_mut() {
+            if c.id == id {
+                if let Kind::HoldButton { active: cur } = &mut c.kind {
+                    *cur = active;
+                }
+                break;
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn hold_active(&self, id: u16) -> bool {
+        self.controls
+            .borrow()
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| match &c.kind {
+                Kind::HoldButton { active } => Some(*active),
+                _ => None,
+            })
+            .unwrap_or(false)
     }
 
     /// A card row that is a check box, with an icon tile before the title.
@@ -2992,11 +4556,16 @@ impl Surface {
                 | WS_GROUP,
             rc,
             Kind::Table,
-            pal().inset,
+            pal().surface,
             page,
         );
         let hwnd = self.hwnd_of(id);
         let p = pal();
+        let bk = if is_high_contrast() {
+            sys_rgb(windows::Win32::Graphics::Gdi::COLOR_WINDOW)
+        } else {
+            p.surface
+        };
         unsafe {
             let ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
             SendMessageW(
@@ -3009,13 +4578,13 @@ impl Surface {
                 hwnd,
                 LVM_SETBKCOLOR,
                 WPARAM(0),
-                LPARAM(colorref(p.inset).0 as isize),
+                LPARAM(colorref(bk).0 as isize),
             );
             SendMessageW(
                 hwnd,
                 LVM_SETTEXTBKCOLOR,
                 WPARAM(0),
-                LPARAM(colorref(p.inset).0 as isize),
+                LPARAM(colorref(bk).0 as isize),
             );
             SendMessageW(
                 hwnd,
@@ -3023,11 +4592,11 @@ impl Surface {
                 WPARAM(0),
                 LPARAM(colorref(p.text).0 as isize),
             );
-            if is_dark() {
+            if !is_high_contrast() && is_dark() {
                 let theme: Vec<u16> = "DarkMode_Explorer\0".encode_utf16().collect();
                 let _ = SetWindowTheme(hwnd, PCWSTR(theme.as_ptr()), PCWSTR::null());
-                theme_table_header(hwnd);
             }
+            theme_table_header(hwnd);
             for (i, (title, width)) in columns.iter().enumerate() {
                 let mut text: Vec<u16> = format!("{title}\0").encode_utf16().collect();
                 let col = windows::Win32::UI::Controls::LVCOLUMNW {
@@ -3257,7 +4826,9 @@ impl Surface {
             SendMessageW(self.hwnd, WM_SETREDRAW, WPARAM(0), LPARAM(0));
         }
         for c in self.controls.borrow().iter() {
-            let show = (c.page == 0 || c.page == page) && !matches!(c.kind, Kind::Popover { .. });
+            let show = (c.page == 0 || c.page == page)
+                && !c.hidden
+                && !matches!(c.kind, Kind::Popover { .. });
             unsafe {
                 let _ = ShowWindow(c.hwnd, if show { SW_SHOW } else { SW_HIDE });
             }
@@ -3274,7 +4845,7 @@ impl Surface {
                     );
                 }
             }
-            if show && matches!(c.kind, Kind::Table) && is_dark() {
+            if show && matches!(c.kind, Kind::Table) {
                 theme_table_header(c.hwnd);
             }
         }
@@ -3355,11 +4926,418 @@ impl WithHeight for RECT {
     }
 }
 
+unsafe extern "system" fn hold_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_CAPTURECHANGED: u32 = 0x0215;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const VK_RETURN: usize = 0x0D;
+    const VK_SPACE: usize = 0x20;
+    let key = hwnd.0 as isize;
+    match msg {
+        WM_NCDESTROY => {
+            HOLD_ENTRIES.with(|m| {
+                m.borrow_mut().remove(&key);
+            });
+            let _ = RemoveWindowSubclass(hwnd, Some(hold_proc), id);
+        }
+        WM_LBUTTONDOWN => {
+            let action = HOLD_ENTRIES.with(|m| {
+                let mut map = m.borrow_mut();
+                let entry = map.get_mut(&key)?;
+                let s = entry.surface.upgrade()?;
+                let cur = s.hold_active(entry.id);
+                entry.base_active = cur;
+                entry.down_at = Some(std::time::Instant::now());
+                entry.ignore_next_click = false;
+                Some((s, entry.id, !cur))
+            });
+            if let Some((s, cid, next)) = action {
+                s.apply_hold_state(cid, next);
+            }
+        }
+        WM_LBUTTONUP => {
+            let action = HOLD_ENTRIES.with(|m| {
+                let mut map = m.borrow_mut();
+                let entry = map.get_mut(&key)?;
+                let held = entry
+                    .down_at
+                    .take()
+                    .is_some_and(|t| t.elapsed().as_millis() >= HOLD_MIN_MS);
+                entry.ignore_next_click = true;
+                if held {
+                    let s = entry.surface.upgrade()?;
+                    Some((s, entry.id, entry.base_active))
+                } else {
+                    None
+                }
+            });
+            if let Some((s, cid, base)) = action {
+                s.apply_hold_state(cid, base);
+            }
+        }
+        WM_CAPTURECHANGED => {
+            let action = HOLD_ENTRIES.with(|m| {
+                let mut map = m.borrow_mut();
+                let entry = map.get_mut(&key)?;
+                if entry.down_at.take().is_some() {
+                    let s = entry.surface.upgrade()?;
+                    Some((s, entry.id, entry.base_active))
+                } else {
+                    None
+                }
+            });
+            if let Some((s, cid, base)) = action {
+                s.apply_hold_state(cid, base);
+            }
+        }
+        WM_KEYDOWN if (l.0 & (1 << 30)) == 0 && w.0 == VK_SPACE => {
+            let action = HOLD_ENTRIES.with(|m| {
+                let mut map = m.borrow_mut();
+                let entry = map.get_mut(&key)?;
+                let s = entry.surface.upgrade()?;
+                let cur = s.hold_active(entry.id);
+                entry.space_down = true;
+                entry.base_active = cur;
+                entry.down_at = Some(std::time::Instant::now());
+                entry.ignore_next_click = false;
+                Some((s, entry.id, !cur))
+            });
+            if let Some((s, cid, next)) = action {
+                s.apply_hold_state(cid, next);
+            }
+        }
+        WM_KEYUP if w.0 == VK_SPACE => {
+            let action = HOLD_ENTRIES.with(|m| {
+                let mut map = m.borrow_mut();
+                let entry = map.get_mut(&key)?;
+                if !entry.space_down {
+                    return None;
+                }
+                entry.space_down = false;
+                entry.ignore_next_click = true;
+                let held = entry
+                    .down_at
+                    .take()
+                    .is_some_and(|t| t.elapsed().as_millis() >= HOLD_MIN_MS);
+                if held {
+                    let s = entry.surface.upgrade()?;
+                    Some((s, entry.id, entry.base_active))
+                } else {
+                    None
+                }
+            });
+            if let Some((s, cid, base)) = action {
+                s.apply_hold_state(cid, base);
+            }
+        }
+        WM_KEYDOWN if (l.0 & (1 << 30)) == 0 && w.0 == VK_RETURN => {
+            let action = HOLD_ENTRIES.with(|m| {
+                let mut map = m.borrow_mut();
+                let entry = map.get_mut(&key)?;
+                let s = entry.surface.upgrade()?;
+                let cur = s.hold_active(entry.id);
+                entry.ignore_next_click = true;
+                Some((s, entry.id, !cur))
+            });
+            if let Some((s, cid, next)) = action {
+                s.apply_hold_state(cid, next);
+                return LRESULT(0);
+            }
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, w, l)
+}
+
 /// The segmented picker's track behind its radio buttons.
 pub fn track(g: &Gfx, rc: RECT) {
     let p = pal();
-    g.fill_round(rc, pxf(8.0), p.border);
-    g.fill_round(inset(rc, px(1)), pxf(7.0), p.inset);
+    let r = pxf(theme::radii::CONTROL as f32);
+    g.fill_round(rc, r, p.border);
+    g.fill_round(inset(rc, px(1).max(1)), (r - 1.0).max(2.0), p.seg_track);
+}
+
+/// Draw decorative structural bands and hairline dividers emitted by [`righttype::ui_layout::layout`].
+#[allow(dead_code)]
+pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine], scroll: i32) {
+    let p = pal();
+    let rule_h = px(1).max(1);
+    for r in rules {
+        fill(hdc, rect(r.x, r.y - scroll, r.w, 0).with_height(rule_h), p.hairline);
+    }
+    let hc = is_high_contrast();
+    let surf_r = pxf(theme::radii::SURFACE as f32);
+    let ctl_r = pxf(theme::radii::CONTROL as f32);
+    for b in bands {
+        let rc = rect(b.rc.0, b.rc.1 - scroll, b.rc.2, b.rc.3);
+        match b.kind {
+            BandKind::MoreBar => {
+                let bar = RECT {
+                    left: rc.left,
+                    top: rc.top,
+                    right: rc.left + px(2).max(2),
+                    bottom: rc.bottom,
+                };
+                fill(hdc, bar, p.hairline);
+            }
+            BandKind::Warning => {
+                g.fill_round(rc, surf_r, p.attention_fill);
+                if hc {
+                    g.stroke_round(rc, surf_r, pxf(2.0).max(2.0), p.border);
+                }
+            }
+            BandKind::Figure => {
+                g.fill_round(rc, surf_r, p.bg);
+                if hc {
+                    g.stroke_round(rc, surf_r, pxf(1.0).max(1.0), p.border);
+                }
+            }
+            BandKind::SegmentTrack => {
+                g.fill_round(rc, ctl_r, p.border);
+                g.fill_round(inset(rc, px(1).max(1)), (ctl_r - 1.0).max(2.0), p.seg_track);
+            }
+        }
+    }
+}
+
+/// Paint a Figure diagram (before -> after cells, arrows, or boxed states) centred inside `rc`.
+#[allow(dead_code)]
+pub fn paint_figure(g: &Gfx, hdc: HDC, rc: RECT, spec: &FigureSpec, fonts: &Fonts) {
+    if rc.right <= rc.left || rc.bottom <= rc.top || spec.parts.is_empty() {
+        return;
+    }
+    let p = pal();
+    let surf_r = pxf(theme::radii::SURFACE as f32);
+    g.fill_round(rc, surf_r, p.bg);
+    if is_high_contrast() {
+        g.stroke_round(rc, surf_r, pxf(1.0).max(1.0), p.border);
+    }
+    let inner_pad_x = px(14);
+    let avail_w = ((rc.right - rc.left) - inner_pad_x * 2).max(40);
+    let part_gap = px(12);
+    let state_gap = px(10);
+
+    let mut part_widths = Vec::with_capacity(spec.parts.len());
+    for part in &spec.parts {
+        let w = match part {
+            FigurePart::Cell(cell) => {
+                let lw = measure_width(hdc, &cell.label, fonts.micro);
+                let cw = measure_width(hdc, &cell.content, fonts.subtitle) + px(6);
+                let nw = cell
+                    .note
+                    .as_deref()
+                    .map(|n| measure_width(hdc, n, fonts.micro))
+                    .unwrap_or(0);
+                lw.max(cw).max(nw).max(px(68)) + px(8)
+            }
+            FigurePart::Arrow { via_key } => {
+                let kw = via_key
+                    .as_deref()
+                    .map(|k| measure_width(hdc, k, fonts.micro) + px(12))
+                    .unwrap_or(0);
+                kw.max(px(28))
+            }
+            FigurePart::States(states) => {
+                let sws: i32 = states
+                    .iter()
+                    .map(|st| {
+                        let lw = measure_width(hdc, &st.label, fonts.micro);
+                        let cw = measure_width(hdc, &st.content, fonts.subtitle);
+                        let nw = st
+                            .note
+                            .as_deref()
+                            .map(|n| measure_width(hdc, n, fonts.micro))
+                            .unwrap_or(0);
+                        (lw.max(cw).max(nw) + px(24)).max(px(80))
+                    })
+                    .sum();
+                sws + (states.len() as i32 - 1).max(0) * state_gap
+            }
+        };
+        part_widths.push(w);
+    }
+
+    let raw_total: i32 =
+        part_widths.iter().sum::<i32>() + (spec.parts.len() as i32 - 1).max(0) * part_gap;
+    let total_w = raw_total.min(avail_w);
+    let start_x = rc.left + ((rc.right - rc.left) - total_w) / 2;
+    let label_h = px(18);
+    let content_h = px(28);
+    let note_h = px(18);
+    let fig_inner_h = label_h + content_h + note_h;
+    let top_y = rc.top + ((rc.bottom - rc.top) - fig_inner_h).max(px(8)) / 2;
+
+    let mut x = start_x;
+    for (part, raw_w) in spec.parts.iter().zip(part_widths) {
+        let w = if raw_total > avail_w && raw_total > 0 {
+            (raw_w * avail_w / raw_total).max(20)
+        } else {
+            raw_w
+        };
+        match part {
+            FigurePart::Cell(cell) => {
+                text(
+                    hdc,
+                    &cell.label,
+                    RECT {
+                        left: x,
+                        top: top_y,
+                        right: x + w,
+                        bottom: top_y + label_h,
+                    },
+                    fonts.micro,
+                    p.text_dim,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                let c_rc = RECT {
+                    left: x,
+                    top: top_y + label_h,
+                    right: x + w,
+                    bottom: top_y + label_h + content_h,
+                };
+                text(
+                    hdc,
+                    &cell.content,
+                    c_rc,
+                    fonts.subtitle,
+                    if cell.dim_content { p.text_dim } else { p.text },
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                if cell.underline_content && !cell.content.is_empty() {
+                    let cw = measure_width(hdc, &cell.content, fonts.subtitle).min(w);
+                    let ul_x = x + (w - cw) / 2;
+                    let ul_h = px(2).max(2);
+                    fill(
+                        hdc,
+                        RECT {
+                            left: ul_x,
+                            top: c_rc.bottom - ul_h - px(1),
+                            right: ul_x + cw,
+                            bottom: c_rc.bottom - px(1),
+                        },
+                        p.accent,
+                    );
+                }
+                if let Some(note) = &cell.note {
+                    text(
+                        hdc,
+                        note,
+                        RECT {
+                            left: x,
+                            top: top_y + label_h + content_h,
+                            right: x + w,
+                            bottom: top_y + fig_inner_h,
+                        },
+                        fonts.micro,
+                        p.text_dim,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+            }
+            FigurePart::Arrow { via_key } => {
+                if let Some(key) = via_key {
+                    text(
+                        hdc,
+                        key,
+                        RECT {
+                            left: x,
+                            top: top_y,
+                            right: x + w,
+                            bottom: top_y + label_h,
+                        },
+                        fonts.micro,
+                        p.text_dim,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+                text(
+                    hdc,
+                    "→",
+                    RECT {
+                        left: x,
+                        top: top_y + label_h,
+                        right: x + w,
+                        bottom: top_y + label_h + content_h,
+                    },
+                    fonts.subtitle,
+                    p.text_dim,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
+            FigurePart::States(states) if !states.is_empty() => {
+                let gaps = (states.len() as i32 - 1).max(0) * state_gap;
+                let each_w = ((w - gaps) / states.len() as i32).max(24);
+                let mut sx = x;
+                for st in states {
+                    let box_rc = RECT {
+                        left: sx,
+                        top: rc.top + px(6),
+                        right: (sx + each_w).min(rc.right - px(6)),
+                        bottom: rc.bottom - px(6),
+                    };
+                    g.fill_round(box_rc, surf_r, p.surface);
+                    if st.chosen {
+                        g.stroke_round(box_rc, surf_r, pxf(1.5).max(1.5), p.accent);
+                    } else {
+                        g.stroke_round(box_rc, surf_r, pxf(1.0).max(1.0), p.hairline);
+                    }
+                    text(
+                        hdc,
+                        &st.label,
+                        RECT {
+                            left: box_rc.left + px(4),
+                            top: top_y,
+                            right: box_rc.right - px(4),
+                            bottom: top_y + label_h,
+                        },
+                        fonts.micro,
+                        if st.chosen { p.accent } else { p.text_dim },
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    text(
+                        hdc,
+                        &st.content,
+                        RECT {
+                            left: box_rc.left + px(4),
+                            top: top_y + label_h,
+                            right: box_rc.right - px(4),
+                            bottom: top_y + label_h + content_h,
+                        },
+                        fonts.subtitle,
+                        p.text,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    if let Some(note) = &st.note {
+                        text(
+                            hdc,
+                            note,
+                            RECT {
+                                left: box_rc.left + px(4),
+                                top: top_y + label_h + content_h,
+                                right: box_rc.right - px(4),
+                                bottom: top_y + fig_inner_h,
+                            },
+                            fonts.micro,
+                            p.text_dim,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
+                    sx += each_w + state_gap;
+                }
+            }
+            FigurePart::States(_) => {}
+        }
+        x += w + part_gap;
+    }
 }
 
 /// A text field's frame, drawn around an edit control at `rc`.
@@ -3425,6 +5403,112 @@ mod tests {
                 wrapped > single,
                 "expected DT_WORDBREAK to wrap Thai string at 100 px (single={single}, wrapped={wrapped})"
             );
+        }
+    }
+
+    #[test]
+    fn to96_and_menu_item_spec_preserve_metrics_and_fields() {
+        assert_eq!(to96(0, 96), 0);
+        assert_eq!(to96(144, 144), 96);
+        assert_eq!(to96(10, 144), 7);
+        let item = MenuItemSpec::new("Underline")
+            .note("Default")
+            .swatch(0x2F45B5)
+            .group_header("Stable")
+            .separator_before(true);
+        assert_eq!(item.label, "Underline");
+        assert_eq!(item.note, "Default");
+        assert_eq!(item.swatch, Some(0x2F45B5));
+        assert_eq!(item.group_header.as_deref(), Some("Stable"));
+        assert!(item.separator_before);
+    }
+
+    #[test]
+    fn paint_figure_and_layout_bands_render_safely_on_memory_dc() {
+        load_fonts();
+        let fonts = Fonts::new();
+        let spec = FigureSpec {
+            parts: vec![
+                FigurePart::Cell(FigureCell {
+                    label: "You typed".into(),
+                    content: "l;ylfu".into(),
+                    underline_content: false,
+                    dim_content: true,
+                    note: None,
+                }),
+                FigurePart::Arrow {
+                    via_key: Some("Tab".into()),
+                },
+                FigurePart::Cell(FigureCell {
+                    label: "Fixed".into(),
+                    content: "สวัสดี".into(),
+                    underline_content: true,
+                    dim_content: false,
+                    note: Some("Thai".into()),
+                }),
+                FigurePart::States(vec![
+                    FigureState {
+                        label: "Off".into(),
+                        content: "abcd".into(),
+                        note: None,
+                        chosen: false,
+                    },
+                    FigureState {
+                        label: "On (chosen)".into(),
+                        content: "ฟหกด".into(),
+                        note: Some("Active".into()),
+                        chosen: true,
+                    },
+                ]),
+            ],
+        };
+        let bands = vec![
+            Band {
+                kind: BandKind::SegmentTrack,
+                rc: (10, 10, 200, 32),
+                tag: 1,
+            },
+            Band {
+                kind: BandKind::Figure,
+                rc: (10, 50, 520, 84),
+                tag: 2,
+            },
+            Band {
+                kind: BandKind::Warning,
+                rc: (10, 140, 520, 60),
+                tag: 3,
+            },
+            Band {
+                kind: BandKind::MoreBar,
+                rc: (10, 210, 2, 36),
+                tag: 4,
+            },
+        ];
+        let rules = vec![RuleLine { x: 10, y: 46, w: 520 }];
+        unsafe {
+            let screen = windows::Win32::Graphics::Gdi::GetDC(None);
+            let mem = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, 600, 260);
+            let old = SelectObject(mem, HGDIOBJ(bmp.0));
+            if let Some(g) = Gfx::new(mem) {
+                paint_layout_bands(&g, mem, &bands, &rules, 0);
+                paint_figure(
+                    &g,
+                    mem,
+                    RECT {
+                        left: 10,
+                        top: 50,
+                        right: 530,
+                        bottom: 134,
+                    },
+                    &spec,
+                    &fonts,
+                );
+            }
+            SelectObject(mem, old);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            let _ = DeleteDC(mem);
+            windows::Win32::Graphics::Gdi::ReleaseDC(None, screen);
         }
     }
 }
