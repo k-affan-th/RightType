@@ -151,7 +151,7 @@ pub fn show(first_run: bool) {
         );
         try_edit = Some(s.edit("", (X, example_y + 106, CW, 34), 0));
         // Filled in by the timer below once the word has (or has not) changed.
-        try_result = Some(s.label("", TextStyle::Dim, (X, example_y + 146, CW, 36), p.bg, 0));
+        try_result = Some(s.label("", TextStyle::State, (X, example_y + 146, CW, 36), p.bg, 0));
         s.label(
             tr(T::HeadHotkeys),
             TextStyle::Section(icons::HOTKEYS),
@@ -392,8 +392,6 @@ fn close(win: &Rc<Welcome>) {
 fn paint(g: &Gfx, hdc: HDC, _rc: RECT, lay: &Layout) {
     if let Some(example_y) = lay.example_y {
         card(g, rect(X, example_y, CW, 72));
-        // Accent edge: this card is the product in one line.
-        g.fill_round(rect(X, example_y, 4, 72), ui::px(2) as f32, pal().accent);
         // The box to try it in, framed like the other fields.
         field(g, rect(X - 2, example_y + 104, CW + 4, 38));
     }

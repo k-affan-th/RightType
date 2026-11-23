@@ -4897,11 +4897,17 @@ pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     }
 }
 
-/// A card: surface fill with a hairline border.
+/// A card: surface fill with a hairline border (Rev 3 `8 px` surface radius).
 pub fn card(g: &Gfx, rc: RECT) {
     let p = pal();
-    g.fill_round(rc, pxf(12.0), p.border);
-    g.fill_round(inset(rc, px(1)), pxf(11.0), p.surface);
+    let r = pxf(theme::radii::SURFACE as f32);
+    let edge = if is_high_contrast() {
+        p.border
+    } else {
+        p.hairline
+    };
+    g.fill_round(rc, r, edge);
+    g.fill_round(inset(rc, px(1).max(1)), (r - 1.0).max(2.0), p.surface);
 }
 
 /// A hairline between two card rows.
@@ -4909,7 +4915,7 @@ pub fn divider(hdc: HDC, x: i32, y: i32, w: i32) {
     fill(
         hdc,
         rect(x, y, w, 0).with_height(px(1).max(1)),
-        pal().border,
+        pal().hairline,
     );
 }
 

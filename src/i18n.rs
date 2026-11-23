@@ -93,6 +93,8 @@ texts! {
     TrayHelp => "Hotkeys && help…", "ปุ่มลัดและวิธีใช้…";
     TrayTour => "Take the tour…", "ดูทัวร์แนะนำ…";
     TrayReport => "Save a problem report…", "บันทึกรายงานปัญหา…";
+    TrayMore => "More", "เพิ่มเติม";
+    TrayStatusOn => "{mode} · on", "{mode} · เปิด";
     TrayQuit => "Quit", "ออกจากโปรแกรม";
     TrayPause => "Pause", "หยุดชั่วคราว";
     TrayPause10 => "For 10 minutes", "10 นาที";
@@ -291,9 +293,9 @@ texts! {
     InkStyleChip => "Chip above the cursor", "แผ่นเหนือเคอร์เซอร์";
     HeadOffers => "Offers", "ข้อเสนอ";
     OptOfferStyle => "Offer style", "รูปแบบข้อเสนอ";
-    SubOfferStyle => "How a suggestion for Tab looks", "หน้าตาของคำแนะนำที่กด Tab รับ";
-    OfferStyleGlow => "Glow", "เรืองแสง";
-    OfferStyleGlass => "Glass", "กระจกใส";
+    SubOfferStyle => "One neutral that reads on light and dark apps. Sheer lets more of the app show through.", "สีกลางสีเดียวที่อ่านออกทั้งบนแอปพื้นสว่างและพื้นมืด แบบโปร่งจะเห็นแอปด้านหลังมากขึ้น";
+    OfferStyleGlow => "Solid", "ทึบ";
+    OfferStyleGlass => "Sheer", "โปร่ง";
     OfferStyleSample => "→ สวัสดี", "→ สวัสดี";
     OptOfferSound => "Offer sound", "เสียงข้อเสนอ";
     SubOfferSound => "A soft tick when an offer is held.", "เสียงติ๊กเบา ๆ เมื่อมีข้อเสนอรอรับ";
@@ -501,7 +503,7 @@ texts! {
     SubFakeKeyboardShort => "Holds back a device typing faster than a hand.", "กันอุปกรณ์ที่พิมพ์เร็วเกินมือคน";
     SubFakeKeyboard => "A device typing into the Run box faster than any hand is held back.", "อุปกรณ์ที่พิมพ์ลงช่อง Run เร็วเกินมือคนจะถูกกันไว้ รวมถึง Enter";
     ToastFakeKeyboard => "A device typed into the Run box faster than any hand: its keys, Enter included, were held back. Close that box if you did not mean it.", "มีอุปกรณ์พิมพ์ลงช่อง Run เร็วเกินมือคน RightType กันปุ่มไว้แล้วรวมถึง Enter ถ้าไม่ได้ตั้งใจให้ปิดหน้าต่างนั้น";
-    BrandTagline => "Type in the right layout automatically", "พิมพ์ถูกแป้น ไม่ต้องสลับเอง";
+    BrandTagline => "Type without watching the language", "พิมพ์ไปเลย ไม่ต้องคอยดูภาษา";
     NavLearned => "Learned words", "คำที่จำไว้";
     NavActivity => "Recent messages", "ข้อความล่าสุด";
     ActivityIntro => "What the pill said lately, newest first. Kept in memory only, forgotten when RightType closes.", "สิ่งที่ pill แจ้งล่าสุด เรียงใหม่สุดก่อน เก็บในหน่วยความจำเท่านั้น ลืมเมื่อปิด RightType";
@@ -724,7 +726,7 @@ texts! {
     // Welcome / help window.
     WelcomeTitle => "Welcome to RightType", "ยินดีต้อนรับสู่ RightType";
     HelpTitle => "RightType — Hotkeys", "RightType — ปุ่มลัด";
-    WelcomeHeadline => "Wrong layout? Fixed — no retyping.", "พิมพ์ผิดภาษา? แก้ให้ทันที ไม่ต้องพิมพ์ใหม่";
+    WelcomeHeadline => "Type without watching the language", "พิมพ์ไปเลย ไม่ต้องคอยดูภาษา";
     WelcomeSub => "Thai Kedmanee ↔ US English, in every app. Password fields, terminals and wallets are always left alone.", "ไทยเกษมณี ↔ อังกฤษ US ใช้ได้ทุกแอป เว้นช่องรหัสผ่าน เทอร์มินัล และกระเป๋าคริปโต";
     WelcomeExample => "l;ylfu  →  สวัสดี", "l;ylfu  →  สวัสดี";
     WelcomeTry => "Try it: type l;ylfu and a space on the English keyboard here", "ลองเลย: เปิดแป้นอังกฤษ แล้วพิมพ์ l;ylfu ตามด้วยเว้นวรรคในช่องนี้";
@@ -797,6 +799,139 @@ texts! {
     RowKeepStats => "Keep daily counts on this PC", "เก็บจำนวนรายวันไว้ในเครื่องนี้";
     SubKeepStats => "Two numbers per day, never what you type. Off deletes them.", "เก็บแค่ตัวเลขวันละสองค่า ไม่เก็บสิ่งที่พิมพ์ ปิดแล้วลบทิ้ง";
     StatsNote => "Counts start again when RightType restarts. Nothing you type is saved.", "ตัวเลขจะเริ่มใหม่เมื่อเปิดโปรแกรมใหม่ และไม่มีการบันทึกสิ่งที่คุณพิมพ์";
+
+    // Revision 2 / 3 Settings pages, controls, figures, and accents.
+    NavGroupTyping => "Typing", "การพิมพ์";
+    NavGroupKeys => "Keys", "ปุ่ม";
+    NavGroupWordsApps => "Words and apps", "คำและแอป";
+    NavGroupAbout => "About", "เกี่ยวกับ";
+    NavFixing => "Fixing words", "การแก้คำ";
+    NavCursor => "At the cursor", "ข้างเคอร์เซอร์";
+    NavKeyboardShortcuts => "Keyboard and shortcuts", "แป้นและปุ่มลัด";
+    NavSwitching => "Switching language", "การสลับภาษา";
+    NavWordsApps => "Your words and apps", "คำและแอปของคุณ";
+    NavHelpMessages => "Help and messages", "ช่วยเหลือและข้อความ";
+
+    StateFixingAuto => "On · fixing words as you type, in every app", "เปิดอยู่ · แก้คำให้ขณะพิมพ์ ในทุกแอป";
+    StateFixingSuggest => "On · offering the right word and waiting for Tab", "เปิดอยู่ · เสนอคำที่ถูกแล้วรอ Tab";
+    StateFixingManual => "On · changing nothing until you press Shift+Backspace", "เปิดอยู่ · ไม่แก้อะไรจนกว่าคุณจะกด Shift+Backspace";
+    StateFixingOff => "Off · RightType leaves everything you type alone", "ปิดอยู่ · RightType จะไม่แตะสิ่งที่คุณพิมพ์";
+    StateCursorMinimal => "Showing the effect on the word, and offers that wait for Tab", "แสดงเอฟเฟกต์บนคำ และข้อเสนอที่รอ Tab";
+    StateCursorNormal => "Showing the effect and a small language tag", "แสดงเอฟเฟกต์และป้ายภาษาเล็ก ๆ";
+    StateCursorDetailed => "Showing the effect, the language tag and a preview while you type", "แสดงเอฟเฟกต์ ป้ายภาษา และตัวอย่างคำระหว่างพิมพ์";
+    StateCapsOff => "CapsLock works as Windows made it", "CapsLock ทำงานตามปกติของ Windows";
+    StateCapsTap => "A tap on CapsLock switches language; holding it types capitals", "แตะ CapsLock เพื่อสลับภาษา กดค้างเพื่อพิมพ์ตัวใหญ่";
+    StateCapsDisabled => "CapsLock does nothing", "ปุ่ม CapsLock ไม่ทำอะไร";
+    StateWordsSummary => "{n} words · {k} snippets · {m} apps, kept on this PC only", "{n} คำ · {k} คำย่อ · {m} แอป เก็บในเครื่องนี้เท่านั้น";
+    StateToolsOk => "Keyboard health: nothing in the way", "สุขภาพคีย์บอร์ด: ไม่มีอะไรขวาง";
+    StateToolsAttention => "Keyboard health: {n} items to check", "สุขภาพคีย์บอร์ด: มี {n} รายการที่ควรตรวจ";
+    StatePrivacy => "Nothing you type leaves this PC", "สิ่งที่คุณพิมพ์ไม่ออกจากเครื่องนี้";
+    StateHelpMessages => "{n} messages in this session, kept in memory only", "รอบนี้มี {n} ข้อความ เก็บในหน่วยความจำเท่านั้น";
+
+    HeadWhatFixes => "What it fixes", "สิ่งที่แก้ให้";
+    HeadRightType => "RightType", "แอป RightType";
+    HeadHowMuch => "How much to show", "แสดงแค่ไหน";
+    HeadLook => "Look", "หน้าตา";
+    HeadAlsoCursor => "Also at the cursor", "อย่างอื่นข้างเคอร์เซอร์";
+    HeadShortcuts => "RightType's shortcuts", "ปุ่มลัดของ RightType";
+    HeadThaiOn => "With the Thai keyboard on", "ตอนเปิดแป้นไทย";
+    HeadCapsKey => "The CapsLock key", "ปุ่ม CapsLock";
+    HeadStraySwitch => "Switches you did not mean", "การสลับที่ไม่ได้ตั้งใจ";
+    HeadYourKeyboard => "Your keyboard", "คีย์บอร์ดของคุณ";
+    HeadPromises => "What RightType promises", "สิ่งที่ RightType สัญญา";
+    HeadHelp => "Help", "ช่วยเหลือ";
+    HeadAbout => "About", "เกี่ยวกับ";
+
+    RowCloseBrackets => "Close brackets and quotes", "ปิดวงเล็บและเครื่องหมายคำพูดให้";
+    SubCloseBrackets => "Pairs ( ) [ ] { } \" \" ' ' in everyday apps. Not in code editors.", "ใส่คู่ ( ) [ ] { } \" \" ' ' ในแอปทั่วไป ไม่ทำในโปรแกรมเขียนโค้ด";
+    RowFixSentence => "Fix a whole sentence typed on the wrong keyboard", "แก้ทั้งประโยคที่พิมพ์ผิดแป้น";
+    SubFixSentence => "For when you notice late. Always there; change the keys under Keyboard and shortcuts.", "สำหรับตอนที่เพิ่งรู้ตัวว่าพิมพ์ผิดมาทั้งประโยค ใช้ได้เสมอ เปลี่ยนปุ่มได้ที่หน้า แป้นและปุ่มลัด";
+    RowWhenFixed => "When a word is fixed", "เมื่อคำถูกแก้";
+    SubWhenFixed => "What appears next to the word, and whether you hear it.", "สิ่งที่ขึ้นข้างคำ และจะมีเสียงหรือไม่";
+    RowSoftClick => "Soft click sound", "เสียงคลิกเบา ๆ";
+    SubSoftClick => "A quiet tactile click when a word is fixed.", "เสียงคลิกเบา ๆ เมื่อคำถูกแก้";
+    RowEffectOnWord => "Effect on the fixed word", "เอฟเฟกต์บนคำที่แก้";
+    SubEffectOnWord => "Plays once on the word, then it is gone.", "เล่นครั้งเดียวบนคำที่แก้ แล้วหายไป";
+    RowCapsuleStyle => "Capsule", "แคปซูล";
+
+    OptAccentTheme => "Accent colour", "สีเน้นหลัก";
+    SubAccentTheme => "Contrast-checked palette across buttons, focus rings and fix marks.", "ชุดสีที่คำนวณความต่างสีให้ผ่านเกณฑ์ทั้งปุ่ม กรอบโฟกัส และรอยแก้คำ";
+    AccentIndigo => "Indigo", "คราม";
+    AccentTeal => "Teal", "เขียวน้ำทะเล";
+    AccentForest => "Forest", "เขียวใบไม้";
+    AccentAmber => "Amber", "อำพัน";
+    AccentCrimson => "Crimson", "แดงชาด";
+    AccentPlum => "Plum", "ม่วงมังคุด";
+    AccentSystem => "Follow Windows", "ตามสี Windows";
+
+    FxGroupStable => "Stable", "เสถียร";
+    FxGroupLab => "Lab · experimental", "ทดลอง (Lab)";
+    InkStyleNone => "None", "ไม่แสดง";
+
+    PreviewOnLight => "Preview on a light app", "ตัวอย่างบนแอปพื้นสว่าง";
+    PreviewOnDark => "Preview on a dark app", "ตัวอย่างบนแอปพื้นมืด";
+    PreviewOnHc => "Preview in high contrast", "ตัวอย่างในโหมดคอนทราสต์สูง";
+    BtnHoldLight => "Hold to see on a light app", "กดค้างเพื่อดูบนแอปพื้นสว่าง";
+    BtnHoldDark => "Hold to see on a dark app", "กดค้างเพื่อดูบนแอปพื้นมืด";
+    BtnPlayAgain => "Play again", "เล่นอีกครั้ง";
+    PreviewFixedLabel => "Fixed: ", "คำที่เพิ่งแก้: ";
+    PreviewOfferLabel => "Offer: ", "ข้อเสนอ: ";
+
+    BtnMore => "More", "เพิ่มเติม";
+    BtnLess => "Less", "ย่อ";
+    AdvHeader => "Advanced", "ขั้นสูง";
+    AdvCountOne => "1 rarely needed setting", "การตั้งค่าที่ไม่ค่อยได้ใช้ 1 รายการ";
+    AdvCount => "{n} rarely needed settings", "การตั้งค่าที่ไม่ค่อยได้ใช้ {n} รายการ";
+    BtnOpen => "Open", "เปิด";
+    BtnLockKeys => "Lock keys", "ล็อกปุ่ม";
+    BtnStartTour => "Start", "เริ่ม";
+    BtnSaveReport => "Save", "บันทึก";
+
+    RowToolClean => "Clean the keyboard", "ทำความสะอาดคีย์บอร์ด";
+    SubToolClean => "Locks the keys for a moment so you can wipe them.", "ล็อกปุ่มไว้ครู่หนึ่งให้คุณเช็ดคีย์บอร์ดได้";
+    RowToolTest => "Test keys", "ทดสอบปุ่ม";
+    SubToolTest => "Press each key and see that it arrives.", "กดทีละปุ่มเพื่อดูว่าปุ่มทำงาน";
+    RowToolMap => "Keyboard map", "แผนผังแป้นพิมพ์";
+    SubToolMap => "On-screen Thai and English layout reference.", "แผนผังแป้นพิมพ์ไทยและอังกฤษบนจอ";
+    RowToolPractice => "Typing practice", "ฝึกพิมพ์";
+    SubToolPractice => "Lessons, timed tests and falling-words practice.", "บทเรียน จับเวลา และเกมคำตก";
+    RowToolStats => "Typing statistics", "สถิติการพิมพ์";
+    SubToolStats => "Session counts and optional 7-day totals on this PC.", "จำนวนคำที่แก้ในรอบนี้และยอด 7 วันบนเครื่องนี้";
+    RowHelpTour => "Show me around again", "พาดูรอบ ๆ อีกครั้ง";
+    SubHelpTour => "One minute walkthrough of the main tools.", "แนะนำเครื่องมือหลักในหนึ่งนาที";
+    RowHelpReport => "Save a problem report", "บันทึกรายงานปัญหา";
+    SubHelpReport => "A file on this PC that you choose to send, or not. No typed text is in it.", "ไฟล์ในเครื่องนี้ที่คุณเลือกเองว่าจะส่งหรือไม่ ไม่มีข้อความที่พิมพ์อยู่ในนั้น";
+    RowHelpHotkeys => "Hotkeys cheat sheet", "สรุปปุ่มลัด";
+    SubHelpHotkeys => "Opens the quick hotkeys window.", "เปิดหน้าต่างรวมปุ่มลัดทั้งหมด";
+
+    FigYouType => "You type", "คุณพิมพ์";
+    FigYouPress => "You press", "คุณกด";
+    FigYouGet => "You get", "สิ่งที่ได้";
+    FigOffers => "RightType offers", "RightType เสนอ";
+    FigOn => "On", "เปิด";
+    FigOff => "Off", "ปิด";
+    FigChosen => " · chosen", " · เลือกอยู่";
+    FigLiveOnNote => "Thai at once", "เป็นไทยทันที";
+    FigLiveOffNote => "at end of word", "เปลี่ยนเมื่อจบคำ";
+    FigMinimalNote => "effect only", "มีแค่เอฟเฟกต์";
+    FigNormalNote => "+ language tag", "+ ป้ายภาษา";
+    FigDetailedNote => "+ live preview", "+ ตัวอย่างคำ";
+    FigScOnNote => "copies", "คัดลอกได้";
+    FigScOffNote => "ignored in some apps", "บางแอปไม่ทำงาน";
+    FigGuardOnNote => "put back", "เปลี่ยนกลับให้";
+    FigGuardOffNote => "stays switched", "ค้างที่ภาษาใหม่";
+
+    CapsChoiceOff => "Leave it as it is", "ไม่เปลี่ยนอะไร";
+    CapsChoiceTap => "Tap switches language", "แตะเพื่อสลับภาษา";
+    CapsChoiceDisabled => "Turn CapsLock off", "ปิดปุ่ม CapsLock";
+    RowSwitchWarningTitle => "Windows still switches language with this key", "Windows ยังใช้ปุ่มนี้สลับภาษาอยู่";
+    RowSwitchWarningSub => "Changing it to Alt+Shift affects every app on this PC.", "การเปลี่ยนเป็น Alt+Shift มีผลกับทุกแอปในเครื่องนี้";
+    RowHyphens => "Hyphens after English prefixes", "ใส่ขีดหลังคำนำหน้าภาษาอังกฤษ";
+    SubHyphens => "Adds the hyphen on words like co-op and re-enter.", "เติมขีดอัตโนมัติในคำเช่น co-op และ re-enter";
+    RowEnterGuard => "Check chat messages before sending", "ตรวจข้อความแชทก่อนส่ง";
+    SubEnterGuard => "Holds Enter if the message looks typed on the wrong keyboard.", "พักปุ่ม Enter เมื่อข้อความดูเหมือนพิมพ์ผิดแป้น";
+    RowThaiWordDelete => "Ctrl+Backspace deletes one Thai word", "Ctrl+Backspace ลบทีละคำไทย";
+    SubThaiWordDelete => "Deletes a whole Thai word instead of one character or whole run.", "ลบทีละคำไทยแทนที่จะลบทีละตัวอักษรหรือทั้งประโยค";
 }
 
 /// `key` in the current interface language.

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use native_windows_gui as nwg;
 use windows::Win32::Foundation::HWND;
 
-use crate::{config, focus, hook, learn, overlay, session, settings, startup, stats};
+use crate::{config, focus, hook, learn, overlay, session, settings, stats};
 use righttype::i18n::{tr, trf, T};
 use righttype::per_app::AppMode;
 
@@ -19,6 +19,8 @@ thread_local! {
     /// Last tooltip pushed to the shell, so the timer refresh is a no-op
     /// unless something actually changed.
     static TIP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// Last status line written into `m_status`.
+    static STATUS_TEXT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// Which icon the tray shows (0 logo, 1 off, 2 TH, 3 EN), for the same
     /// reason.
     static SHOWING: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
@@ -53,6 +55,7 @@ struct Tray {
     icon_en: nwg::Icon,
     _tray: nwg::TrayNotification,
     menu: nwg::Menu,
+    m_status: nwg::MenuItem,
     m_enabled: nwg::MenuItem,
     pause: nwg::Menu,
     m_pause: [nwg::MenuItem; 3],
@@ -64,17 +67,16 @@ struct Tray {
     /// The app the submenu applies to (disabled; its name as the label).
     m_app_name: nwg::MenuItem,
     m_app_default: nwg::MenuItem,
-    /// Auto, Suggest, Manual, Off.
+    /// Auto, Suggest, Manual, Code, Off.
     m_app_modes: [nwg::MenuItem; 5],
-    m_learn: nwg::MenuItem,
-    m_startup: nwg::MenuItem,
     m_fix: nwg::MenuItem,
-    m_clean: nwg::MenuItem,
-    m_keytest: nwg::MenuItem,
     m_settings: nwg::MenuItem,
+    more: nwg::Menu,
     m_stats: nwg::MenuItem,
     m_help: nwg::MenuItem,
     m_tour: nwg::MenuItem,
+    m_clean: nwg::MenuItem,
+    m_keytest: nwg::MenuItem,
     m_report: nwg::MenuItem,
     _sep: nwg::MenuSeparator,
     m_quit: nwg::MenuItem,
@@ -205,6 +207,9 @@ pub fn run() {
         .build(&mut menu)
         .expect("menu");
 
+    let m_status = item(&menu, &trf(T::TrayStatusOn, &[("mode", tr(T::ModeAuto))]));
+    m_status.set_enabled(false);
+
     let mut m_enabled = nwg::MenuItem::default();
     nwg::MenuItem::builder()
         .text(tr(T::TrayEnabled))
@@ -220,28 +225,6 @@ pub fn run() {
     ];
     separator(&pause);
     let m_resume = item(&pause, tr(T::TrayResume));
-    separator(&menu);
-
-    let mut m_auto = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TrayAuto))
-        .parent(&menu)
-        .build(&mut m_auto)
-        .expect("auto item");
-
-    let mut m_manual = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TrayManual))
-        .parent(&menu)
-        .build(&mut m_manual)
-        .expect("manual item");
-
-    let mut m_suggest = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TraySuggest))
-        .parent(&menu)
-        .build(&mut m_suggest)
-        .expect("suggest item");
 
     let this_app = submenu(&menu, tr(T::TrayThisApp));
     let m_app_name = item(&this_app, tr(T::TrayNoApp));
@@ -251,58 +234,41 @@ pub fn run() {
     let m_app_modes = APP_MODES.map(|mode| item(&this_app, app_mode_label(mode)));
     separator(&menu);
 
-    let mut m_learn = nwg::MenuItem::default();
+    let mut m_auto = nwg::MenuItem::default();
     nwg::MenuItem::builder()
-        .text(tr(T::TrayLearn))
+        .text(tr(T::TrayAuto))
         .parent(&menu)
-        .build(&mut m_learn)
-        .expect("learn item");
+        .build(&mut m_auto)
+        .expect("auto item");
 
-    let mut m_startup = nwg::MenuItem::default();
+    let mut m_suggest = nwg::MenuItem::default();
     nwg::MenuItem::builder()
-        .text(tr(T::TrayStartup))
+        .text(tr(T::TraySuggest))
         .parent(&menu)
-        .build(&mut m_startup)
-        .expect("startup item");
+        .build(&mut m_suggest)
+        .expect("suggest item");
+
+    let mut m_manual = nwg::MenuItem::default();
+    nwg::MenuItem::builder()
+        .text(tr(T::TrayManual))
+        .parent(&menu)
+        .build(&mut m_manual)
+        .expect("manual item");
+
+    separator(&menu);
 
     let m_fix = item(&menu, tr(T::TrayFix));
-    let m_clean = item(&menu, tr(T::PaletteClean));
-    let m_keytest = item(&menu, tr(T::PaletteKeyTest));
+    let m_settings = item(&menu, tr(T::TraySettings));
 
-    let mut m_settings = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TraySettings))
-        .parent(&menu)
-        .build(&mut m_settings)
-        .expect("settings item");
-
-    let mut m_stats = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TrayStats))
-        .parent(&menu)
-        .build(&mut m_stats)
-        .expect("stats item");
-
-    let mut m_help = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TrayHelp))
-        .parent(&menu)
-        .build(&mut m_help)
-        .expect("help item");
-
-    let mut m_tour = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TrayTour))
-        .parent(&menu)
-        .build(&mut m_tour)
-        .expect("tour item");
-
-    let mut m_report = nwg::MenuItem::default();
-    nwg::MenuItem::builder()
-        .text(tr(T::TrayReport))
-        .parent(&menu)
-        .build(&mut m_report)
-        .expect("report item");
+    let more = submenu(&menu, tr(T::TrayMore));
+    let m_help = item(&more, tr(T::TrayHelp));
+    let m_stats = item(&more, tr(T::TrayStats));
+    let m_tour = item(&more, tr(T::TrayTour));
+    separator(&more);
+    let m_clean = item(&more, tr(T::PaletteClean));
+    let m_keytest = item(&more, tr(T::PaletteKeyTest));
+    separator(&more);
+    let m_report = item(&more, tr(T::TrayReport));
 
     let mut sep = nwg::MenuSeparator::default();
     nwg::MenuSeparator::builder()
@@ -322,8 +288,6 @@ pub fn run() {
     m_auto.set_checked(hook::mode() == hook::Mode::Auto);
     m_manual.set_checked(hook::mode() == hook::Mode::Manual);
     m_suggest.set_checked(hook::mode() == hook::Mode::Suggest);
-    m_learn.set_checked(learn::is_enabled());
-    m_startup.set_checked(startup::is_enabled());
 
     let ui = Rc::new(Tray {
         window,
@@ -333,6 +297,7 @@ pub fn run() {
         icon_en,
         _tray: tray,
         menu,
+        m_status,
         m_enabled,
         pause,
         m_pause,
@@ -344,15 +309,14 @@ pub fn run() {
         m_app_name,
         m_app_default,
         m_app_modes,
-        m_learn,
-        m_startup,
         m_fix,
-        m_clean,
-        m_keytest,
         m_settings,
+        more,
         m_stats,
         m_help,
         m_tour,
+        m_clean,
+        m_keytest,
         m_report,
         _sep: sep,
         m_quit,
@@ -430,20 +394,6 @@ pub fn run() {
                         overlay::show(&trf(T::ToastAppMode, &[("mode", label), ("app", &app)]));
                         config::persist();
                     }
-                } else if handle == ui_h.m_learn.handle {
-                    let on = !learn::is_enabled();
-                    learn::set_enabled(on);
-                    ui_h.m_learn.set_checked(on);
-                    overlay::show(tr(if on {
-                        T::ToastLearnOn
-                    } else {
-                        T::ToastLearnOff
-                    }));
-                    config::persist();
-                } else if handle == ui_h.m_startup.handle {
-                    let on = !startup::is_enabled();
-                    startup::set_enabled(on);
-                    ui_h.m_startup.set_checked(on);
                 } else if handle == ui_h.m_fix.handle {
                     crate::fixer::open();
                 } else if handle == ui_h.m_clean.handle {
@@ -784,9 +734,21 @@ fn sync_state(ui: &Rc<Tray>) {
     } else {
         tr(T::StateOff).to_string()
     };
-    let tip = format!("RightType — {state}");
+    let tip = format!("RightType · {state}");
     if TIP.with(|t| t.replace(tip.clone())) != tip {
         ui._tray.set_tip(&tip);
+    }
+    let status_line = if !healthy {
+        tr(T::StateHookLost).to_string()
+    } else if paused.is_some() {
+        state.clone()
+    } else if enabled {
+        trf(T::TrayStatusOn, &[("mode", &state)])
+    } else {
+        tr(T::StateOff).to_string()
+    };
+    if STATUS_TEXT.with(|s| s.replace(status_line.clone())) != status_line {
+        set_menu_text(&ui.m_status, &status_line);
     }
     let working = enabled && healthy;
     let which = if !working {
@@ -815,8 +777,6 @@ fn sync_state(ui: &Rc<Tray>) {
             (&ui.m_auto, T::TrayAuto),
             (&ui.m_manual, T::TrayManual),
             (&ui.m_suggest, T::TraySuggest),
-            (&ui.m_learn, T::TrayLearn),
-            (&ui.m_startup, T::TrayStartup),
             (&ui.m_fix, T::TrayFix),
             (&ui.m_clean, T::PaletteClean),
             (&ui.m_keytest, T::PaletteKeyTest),
@@ -839,6 +799,7 @@ fn sync_state(ui: &Rc<Tray>) {
         }
         set_submenu_text(&ui.pause, tr(T::TrayPause));
         set_submenu_text(&ui.this_app, tr(T::TrayThisApp));
+        set_submenu_text(&ui.more, tr(T::TrayMore));
     }
     ui.m_resume.set_enabled(paused.is_some());
     for item in &ui.m_pause {
@@ -857,7 +818,6 @@ fn sync_state(ui: &Rc<Tray>) {
         item.set_enabled(app.is_some());
         item.set_checked(own == Some(mode));
     }
-    ui.m_learn.set_checked(learn::is_enabled());
     ui.m_enabled.set_checked(enabled);
     ui.m_auto.set_checked(hook::mode() == hook::Mode::Auto);
     ui.m_manual.set_checked(hook::mode() == hook::Mode::Manual);
