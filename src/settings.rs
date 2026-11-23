@@ -64,7 +64,7 @@ pub const PAGE_TYPING: u8 = PAGE_KEYBOARD;
 /// button follows it and the Remove button sits at the right edge.
 const LEARNED_WORD_W: i32 = 240;
 /// Total scrollable height of the Learned words + Remembered lines page.
-const LEARNED_HEIGHT: i32 = 976;
+const LEARNED_HEIGHT: i32 = 892;
 const PAGE_ACTIVITY: u8 = 10;
 /// Sidebar entries, top to bottom, and their pages.
 const NAV: [(T, u8, char); 10] = [
@@ -217,7 +217,8 @@ const SP_CARD2_H: i32 = 216;
 const ROW_H: i32 = 64;
 const CARD_B_Y: i32 = 282;
 const SENSORY_Y: i32 = CARD_B_Y + 7 * ROW_H + 64 + 56;
-const GENERAL_HEIGHT: i32 = SENSORY_Y + 3 * ROW_H + 8 + 24;
+const OFFERS_Y: i32 = SENSORY_Y + 3 * ROW_H + 8 + 56;
+const GENERAL_HEIGHT: i32 = OFFERS_Y + 4 * ROW_H + 64 + 24;
 /// The per-field language card on the Apps page.
 const PREDICT_Y: i32 = 548;
 /// The Keyboard page: its three cards (y of each card's top) and how tall
@@ -226,7 +227,7 @@ const KB_PICK_Y: i32 = 98;
 const KB_TYPING_Y: i32 = 246;
 /// Taller than the General page's rows: a two-line description needs the room.
 const KB_ROW_H: i32 = 72;
-const KB_SWITCH_Y: i32 = KB_TYPING_Y + 6 * KB_ROW_H + 8 + 56;
+const KB_SWITCH_Y: i32 = KB_TYPING_Y + 5 * KB_ROW_H + 8 + 56;
 const KB_KEYS_Y: i32 = KB_SWITCH_Y + 5 * KB_ROW_H + 8 + 56;
 const KB_DEV_Y: i32 = KB_KEYS_Y + 3 * KB_ROW_H + 8 + 56;
 const KB_SHOW_Y: i32 = KB_DEV_Y + 2 * KB_ROW_H + 8 + 56;
@@ -293,6 +294,11 @@ struct Ids {
     liquid_ink: u16,
     ink_style: u16,
     audio_click: u16,
+    offer_style: u16,
+    offer_sound: u16,
+    complete_thai: u16,
+    remembered_lines_count: u16,
+    edit_phrases: u16,
     #[allow(dead_code)]
     instant_reversal: u16,
     learned: u16,
@@ -317,7 +323,6 @@ struct Ids {
     kb_detected: u16,
     kb_addresses: u16,
     kb_short_numbers: u16,
-    kb_complete: u16,
     kb_grave: u16,
     kb_guard: u16,
     /// CapsLock mode and hold time: three choices each.
@@ -771,6 +776,95 @@ fn open_on(page: u8) {
         g,
     );
 
+    s.label(
+        tr(T::HeadOffers),
+        TextStyle::Section(icons::MODE_SUGGEST),
+        (X0, OFFERS_Y - 26, CW, 20),
+        p.bg,
+        g,
+    );
+    let offers_row = |i: i32| (X0 + 4, OFFERS_Y + 4 + i * ROW_H, CW - 8, ROW_H - 4);
+    let (_, oy, _, _) = offers_row(0);
+    s.label(
+        tr(T::OptOfferStyle),
+        TextStyle::Body,
+        (X0 + 64, oy + 10, CW - 64 - 180 - 12, 22),
+        p.surface,
+        g,
+    );
+    s.label(
+        tr(T::SubOfferStyle),
+        TextStyle::Small,
+        (X0 + 64, oy + 32, CW - 64 - 180 - 12, 24),
+        p.surface,
+        g,
+    );
+    let offer_style = s.button(
+        tr(offer_style_label(overlay::offer_style())),
+        false,
+        (X0 + CW - 180, oy + 14, 160, 32),
+        p.surface,
+        g,
+    );
+    let offer_sound = s.toggle_icon(
+        tr(T::OptOfferSound),
+        tr(T::SubOfferSound),
+        icons::SOUND,
+        offers_row(1),
+        p.surface,
+        g,
+    );
+    let complete_thai = s.toggle_icon(
+        tr(T::RowComplete),
+        tr(T::SubCompleteShort),
+        icons::TAB_COMPLETE,
+        offers_row(2),
+        p.surface,
+        g,
+    );
+    s.info_after(
+        tr(T::InfoMore),
+        tr(T::SubComplete),
+        offers_row(2),
+        true,
+        tr(T::RowComplete),
+        p.surface,
+        g,
+    );
+    let remember_lines = s.toggle_icon(
+        tr(T::RowRememberLines),
+        tr(T::SubRememberLinesShort),
+        icons::TAB_COMPLETE,
+        offers_row(3),
+        p.surface,
+        g,
+    );
+    s.info_after(
+        tr(T::InfoMore),
+        tr(T::SubRememberLines),
+        offers_row(3),
+        true,
+        tr(T::RowRememberLines),
+        p.surface,
+        g,
+    );
+    let phrases_y = OFFERS_Y + 4 * ROW_H + 14;
+    let remembered_lines_count = s.label(
+        "",
+        TextStyle::Dim,
+        (X0 + 20, phrases_y + 6, CW - 180, 20),
+        p.surface,
+        g,
+    );
+    let edit_phrases = s.button_icon(
+        tr(T::BtnViewRememberedLines),
+        icons::EDIT,
+        false,
+        (X0 + CW - 156, phrases_y, 136, 32),
+        p.surface,
+        g,
+    );
+
     // --- Hotkeys ----------------------------------------------------------
     let h = PAGE_HOTKEYS;
     s.label(
@@ -872,35 +966,18 @@ fn open_on(page: u8) {
         p.surface,
         k,
     );
-    let kb_complete = s.toggle_icon(
-        tr(T::RowComplete),
-        tr(T::SubCompleteShort),
-        icons::TAB_COMPLETE,
-        kb_row(KB_TYPING_Y, 1),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubComplete),
-        kb_row(KB_TYPING_Y, 1),
-        true,
-        tr(T::RowComplete),
-        p.surface,
-        k,
-    );
     let kb_accents = s.toggle_icon(
         tr(T::RowHoldAccents),
         tr(T::SubHoldAccentsShort),
         icons::HOLD_KEY,
-        kb_row(KB_TYPING_Y, 2),
+        kb_row(KB_TYPING_Y, 1),
         p.surface,
         k,
     );
     s.info_after(
         tr(T::InfoMore),
         tr(T::SubHoldAccents),
-        kb_row(KB_TYPING_Y, 2),
+        kb_row(KB_TYPING_Y, 1),
         true,
         tr(T::RowHoldAccents),
         p.surface,
@@ -910,14 +987,14 @@ fn open_on(page: u8) {
         tr(T::RowShortcutsEnglish),
         tr(T::SubShortcutsEnglishShort),
         icons::SHORTCUTS,
-        kb_row(KB_TYPING_Y, 3),
+        kb_row(KB_TYPING_Y, 2),
         p.surface,
         k,
     );
     s.info_after(
         tr(T::InfoMore),
         tr(T::SubShortcutsEnglish),
-        kb_row(KB_TYPING_Y, 3),
+        kb_row(KB_TYPING_Y, 2),
         true,
         tr(T::RowShortcutsEnglish),
         p.surface,
@@ -927,14 +1004,14 @@ fn open_on(page: u8) {
         tr(T::RowCtrlHold),
         tr(T::SubCtrlHoldShort),
         icons::KEYBOARD,
-        kb_row(KB_TYPING_Y, 4),
+        kb_row(KB_TYPING_Y, 3),
         p.surface,
         k,
     );
     s.info_after(
         tr(T::InfoMore),
         tr(T::SubCtrlHold),
-        kb_row(KB_TYPING_Y, 4),
+        kb_row(KB_TYPING_Y, 3),
         true,
         tr(T::RowCtrlHold),
         p.surface,
@@ -944,14 +1021,14 @@ fn open_on(page: u8) {
         tr(T::RowShortNumbers),
         tr(T::SubShortNumbersShort),
         icons::WEB_ADDRESSES,
-        kb_row(KB_TYPING_Y, 5),
+        kb_row(KB_TYPING_Y, 4),
         p.surface,
         k,
     );
     s.info_after(
         tr(T::InfoMore),
         tr(T::SubShortNumbers),
-        kb_row(KB_TYPING_Y, 5),
+        kb_row(KB_TYPING_Y, 4),
         true,
         tr(T::RowShortNumbers),
         p.surface,
@@ -1443,30 +1520,13 @@ fn open_on(page: u8) {
         p.bg,
         l,
     );
-    let remember_lines = s.toggle_icon(
-        tr(T::RowRememberLines),
-        tr(T::SubRememberLinesShort),
-        icons::TAB_COMPLETE,
-        (X0 + 4, 652, CW - 8, 64),
-        p.surface,
-        l,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubRememberLines),
-        (X0 + 4, 652, CW - 8, 64),
-        true,
-        tr(T::RowRememberLines),
-        p.surface,
-        l,
-    );
-    let phrases_table = s.table(&[(tr(T::ColLine), CW - 20)], (X0, 732, CW, 172), l);
-    let phrases_status = s.label("", TextStyle::Small, (X0, 920, CW - 256, 22), p.bg, l);
+    let phrases_table = s.table(&[(tr(T::ColLine), CW - 20)], (X0, 648, CW, 172), l);
+    let phrases_status = s.label("", TextStyle::Small, (X0, 836, CW - 256, 22), p.bg, l);
     let phrases_remove = s.button_icon(
         tr(T::BtnRemoveApp),
         icons::REMOVE,
         false,
-        (X0 + CW - 128 - 8 - 112, 914, 112, 34),
+        (X0 + CW - 128 - 8 - 112, 830, 112, 34),
         p.bg,
         l,
     );
@@ -1474,7 +1534,7 @@ fn open_on(page: u8) {
         tr(T::BtnClearAll),
         icons::REMOVE,
         false,
-        (X0 + CW - 128, 914, 128, 34),
+        (X0 + CW - 128, 830, 128, 34),
         p.bg,
         l,
     );
@@ -1954,6 +2014,11 @@ fn open_on(page: u8) {
         liquid_ink,
         ink_style,
         audio_click,
+        offer_style,
+        offer_sound,
+        complete_thai,
+        remembered_lines_count,
+        edit_phrases,
         instant_reversal,
         learned,
         edit_learned,
@@ -1976,7 +2041,6 @@ fn open_on(page: u8) {
         kb_detected,
         kb_addresses,
         kb_short_numbers,
-        kb_complete,
         kb_grave,
         kb_guard,
         kb_caps_mode,
@@ -2158,6 +2222,9 @@ fn sync(win: &SettingsWindow) {
     s.set_text(ids.feedback_level, tr(feedback_level_label(level)));
     s.set_text(ids.feedback_sub, tr(feedback_sub_label(level)));
     s.set_checked(ids.audio_click, righttype::feedback::audio_click());
+    s.set_text(ids.offer_style, tr(offer_style_label(overlay::offer_style())));
+    s.set_checked(ids.offer_sound, righttype::feedback::offer_sound());
+    s.set_checked(ids.complete_thai, hook::completes_thai());
     s.set_checked(
         ids.sync_settings,
         config::SYNC_SETTINGS.load(Ordering::Relaxed),
@@ -2175,7 +2242,6 @@ fn sync(win: &SettingsWindow) {
         ids.kb_short_numbers,
         righttype::policy::reads_short_numbers(),
     );
-    s.set_checked(ids.kb_complete, hook::completes_thai());
     s.set_checked(ids.kb_grave, hook::grave_types());
     s.set_checked(ids.kb_guard, hook::guards_switch());
     s.set_checked(ids.kb_accents, hook::holds_for_accents());
@@ -2206,6 +2272,13 @@ fn sync(win: &SettingsWindow) {
     s.set_text(
         ids.learned,
         &trf(T::LearnedCount, &[("n", &learn::count().to_string())]),
+    );
+    s.set_text(
+        ids.remembered_lines_count,
+        &trf(
+            T::RememberedLinesCount,
+            &[("n", &hook::phrases_list().len().to_string())],
+        ),
     );
     let lang = i18n::lang();
     s.set_checked(ids.lang_en, lang == Lang::En);
@@ -2281,6 +2354,14 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         go_to(win, PAGE_LEARNED);
         return;
     }
+    if id == ids.edit_phrases {
+        fill_learned(win, None);
+        fill_phrases(win);
+        go_to(win, PAGE_LEARNED);
+        win.surface
+            .scroll_into_view(win.surface.hwnd_of(ids.phrases_clear));
+        return;
+    }
     let mode = if id == ids.mode_auto {
         Some(hook::Mode::Auto)
     } else if id == ids.mode_suggest {
@@ -2341,6 +2422,18 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         preview_ink_style(s.hwnd_of(ids.ink_style), next);
     } else if id == ids.liquid_ink || id == ids.audio_click {
         hook::set_wave1_feedback(s.checked(ids.liquid_ink), s.checked(ids.audio_click));
+        config::persist();
+    } else if id == ids.offer_style {
+        let next = next_offer_style(overlay::offer_style());
+        overlay::set_offer_style(next);
+        s.set_text(ids.offer_style, tr(offer_style_label(next)));
+        config::persist();
+        preview_offer_style(s.hwnd_of(ids.offer_style));
+    } else if id == ids.offer_sound {
+        righttype::feedback::set_offer_sound(s.checked(ids.offer_sound));
+        config::persist();
+    } else if id == ids.complete_thai {
+        hook::set_completes_thai(s.checked(ids.complete_thai));
         config::persist();
     } else if id == ids.clear_learned {
         learn::clear();
@@ -2435,9 +2528,6 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         config::persist();
     } else if id == ids.kb_short_numbers {
         righttype::policy::set_reads_short_numbers(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_complete {
-        hook::set_completes_thai(s.checked(id));
         config::persist();
     } else if id == ids.kb_grave {
         hook::set_grave_types(s.checked(id));
@@ -3529,6 +3619,17 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             card(g, rect(X0, SENSORY_Y - dy, CW, 3 * ROW_H + 8));
             divider(hdc, X0 + 16, SENSORY_Y + ROW_H + 2 - dy, CW - 32);
             divider(hdc, X0 + 16, SENSORY_Y + 2 * ROW_H + 2 - dy, CW - 32);
+            card(g, rect(X0, OFFERS_Y - dy, CW, 4 * ROW_H + 64));
+            for i in 1..=4 {
+                divider(hdc, X0 + 16, OFFERS_Y + i * ROW_H + 2 - dy, CW - 32);
+            }
+            ui::icon_tile(
+                g,
+                hdc,
+                rect(X0 + 20, OFFERS_Y + 18 - dy, 32, 32),
+                icons::MODE_SUGGEST,
+                true,
+            );
             for i in 1..=7 {
                 divider(hdc, X0 + 16, CARD_B_Y + i * ROW_H + 2 - dy, CW - 32);
             }
@@ -3578,8 +3679,8 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             // The page scrolls: everything moves up by the scroll.
             let dy = ui::page_scroll();
             card(g, rect(X0, KB_PICK_Y - dy, CW, 100));
-            card(g, rect(X0, KB_TYPING_Y - dy, CW, 6 * KB_ROW_H + 8));
-            for i in 1..6 {
+            card(g, rect(X0, KB_TYPING_Y - dy, CW, 5 * KB_ROW_H + 8));
+            for i in 1..5 {
                 divider(hdc, X0 + 16, KB_TYPING_Y + i * KB_ROW_H + 2 - dy, CW - 32);
             }
             card(g, rect(X0, KB_SWITCH_Y - dy, CW, 5 * KB_ROW_H + 8));
@@ -3631,12 +3732,10 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
         }
         PAGE_LEARNED => {
             let dy = ui::page_scroll();
-            // The word box (its frame is drawn here), the sync cards, and the
-            // remembered-lines switch card.
+            // The word box (its frame is drawn here) and the sync cards.
             field(g, rect(X0, 330 - dy, LEARNED_WORD_W + 8, 32));
             card(g, rect(X0, 448 - dy, CW, 64));
             card(g, rect(X0, 524 - dy, CW, 72));
-            card(g, rect(X0, 648 - dy, CW, 72));
         }
         PAGE_ACTIVITY => {
             card(g, rect(X0, 448, CW, 72));
@@ -3736,6 +3835,34 @@ fn ink_style_label(style: righttype::liquid_ink::InkStyle) -> T {
         InkStyle::Grain => T::InkStyleGrain,
         InkStyle::Chip => T::InkStyleChip,
     }
+}
+
+/// The name Settings shows for an offer style.
+fn offer_style_label(style: overlay::OfferStyle) -> T {
+    match style {
+        overlay::OfferStyle::Glow => T::OfferStyleGlow,
+        overlay::OfferStyle::Glass => T::OfferStyleGlass,
+    }
+}
+
+/// The offer style after `style`, stepping between Glow and Glass.
+fn next_offer_style(style: overlay::OfferStyle) -> overlay::OfferStyle {
+    match style {
+        overlay::OfferStyle::Glow => overlay::OfferStyle::Glass,
+        overlay::OfferStyle::Glass => overlay::OfferStyle::Glow,
+    }
+}
+
+/// Show a sample offer pill above the Offer style button in the chosen style.
+fn preview_offer_style(button: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut rc = windows::Win32::Foundation::RECT::default();
+    let anchor = if !button.0.is_null() && unsafe { GetWindowRect(button, &mut rc) }.is_ok() {
+        overlay::Anchor::WordStart(rc)
+    } else {
+        overlay::Anchor::Corner
+    };
+    overlay::offer_at(tr(T::OfferStyleSample), anchor);
 }
 
 /// Play `style` over the style button itself, so the choice is seen at once.
@@ -3847,5 +3974,46 @@ mod switch_card_tests {
         assert!(hook::remembers_lines());
         assert!(config::snapshot().remember_lines);
         hook::set_remembers_lines(prev);
+    }
+
+    #[test]
+    fn offers_card_settings_wiring() {
+        let _lock = hook::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(OFFERS_Y > SENSORY_Y);
+        assert!(GENERAL_HEIGHT > OFFERS_Y);
+
+        assert_eq!(offer_style_label(overlay::OfferStyle::Glow), T::OfferStyleGlow);
+        assert_eq!(
+            offer_style_label(overlay::OfferStyle::Glass),
+            T::OfferStyleGlass
+        );
+        assert_eq!(
+            next_offer_style(overlay::OfferStyle::Glow),
+            overlay::OfferStyle::Glass
+        );
+        assert_eq!(
+            next_offer_style(overlay::OfferStyle::Glass),
+            overlay::OfferStyle::Glow
+        );
+
+        let prev_style = overlay::offer_style();
+        overlay::set_offer_style(overlay::OfferStyle::Glass);
+        assert_eq!(overlay::offer_style(), overlay::OfferStyle::Glass);
+        assert_eq!(config::snapshot().offer_style, "glass");
+        overlay::set_offer_style(overlay::OfferStyle::Glow);
+        assert_eq!(overlay::offer_style(), overlay::OfferStyle::Glow);
+        assert_eq!(config::snapshot().offer_style, "");
+        overlay::set_offer_style(prev_style);
+
+        let prev_sound = righttype::feedback::offer_sound();
+        righttype::feedback::set_offer_sound(false);
+        assert!(!righttype::feedback::offer_sound());
+        assert!(!config::snapshot().offer_sound);
+        righttype::feedback::set_offer_sound(true);
+        assert!(righttype::feedback::offer_sound());
+        assert!(config::snapshot().offer_sound);
+        righttype::feedback::set_offer_sound(prev_sound);
     }
 }

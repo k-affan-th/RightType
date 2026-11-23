@@ -288,10 +288,14 @@ texts! {
     InkStyleHighlight => "Highlighter", "ปากกาเน้น";
     InkStyleGrain => "Grain dissolve", "ละลายเม็ด";
     InkStyleChip => "Chip above the cursor", "แผ่นเหนือเคอร์เซอร์";
+    HeadOffers => "Offers", "ข้อเสนอ";
     OptOfferStyle => "Offer style", "รูปแบบข้อเสนอ";
     SubOfferStyle => "How a suggestion for Tab looks", "หน้าตาของคำแนะนำที่กด Tab รับ";
     OfferStyleGlow => "Glow", "เรืองแสง";
     OfferStyleGlass => "Glass", "กระจกใส";
+    OfferStyleSample => "→ สวัสดี", "→ สวัสดี";
+    OptOfferSound => "Offer sound", "เสียงข้อเสนอ";
+    SubOfferSound => "A soft tick when an offer is held (uses the micro-click switch).", "เสียงติ๊กเบา ๆ เมื่อมีข้อเสนอรอรับ (ใช้ร่วมกับเสียง Micro-Click)";
     OptAudioClick => "Tactile psychoacoustic micro-click", "เสียงตอบสนองสัมผัส Micro-Click ความหน่วงต่ำ";
     NavHotkeys => "Hotkeys", "ปุ่มลัด";
     NavKeyboard => "Keyboard", "แป้นพิมพ์";
@@ -667,6 +671,8 @@ texts! {
     RowRememberLines => "Remember lines I type often", "จำบรรทัดที่พิมพ์บ่อย";
     SubRememberLinesShort => "Offers the rest of a line you type often; Tab takes it.", "เสนอส่วนที่เหลือของบรรทัดที่พิมพ์บ่อย กด Tab เพื่อเติม";
     SubRememberLines => "Off by default. A line of 10 to 120 characters typed three times is saved in phrases.txt on this PC only; typing its first six characters offers the rest for Tab. Password fields, terminals, wallets, secrets and 4+ digit runs are never observed.", "ปิดไว้เป็นค่าเริ่มต้น บรรทัดยาว 10–120 ตัวอักษรที่พิมพ์ซ้ำ 3 ครั้งจะบันทึกใน phrases.txt บนเครื่องนี้เท่านั้น พิมพ์ 6 ตัวแรกจะเสนอส่วนที่เหลือให้กด Tab เติม ไม่เก็บจากช่องรหัสผ่าน เทอร์มินัล กระเป๋าคริปโต รหัสลับ หรือตัวเลขติดกัน 4 หลักขึ้นไป";
+    RememberedLinesCount => "Remembered lines: {n}", "บรรทัดที่จำไว้: {n}";
+    BtnViewRememberedLines => "View list…", "ดูรายการ…";
     ColLine => "Line", "บรรทัด";
     PhrasesPickFirst => "Select a line in the list first.", "เลือกบรรทัดในรายการก่อน";
     ToastPhrasesCleared => "Remembered lines cleared", "ล้างบรรทัดที่จำไว้แล้ว";
