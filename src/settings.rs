@@ -1,83 +1,142 @@
 //! Settings window — Windows only.
 //!
-//! A sidebar with five pages — General, Hotkeys, Learned words, Apps (per-app
-//! modes and blocked apps), Privacy & about — in the shared [`ui`] look. Every
-//! change applies and is saved the moment it is made (no Apply/OK), except the
-//! lists (learned words, per-app modes, blocked apps), which are text boxes
-//! with a Save button.
-//!
-//! Only one settings window exists at a time: opening it again brings the
-//! existing one forward. The built-in app blacklist is described but not
-//! editable — only the user's *additional* list is, so a settings bug can never
-//! weaken the safety baseline.
+//! An adaptive two-pane window (navigation rail on `bg` + borderless stacked
+//! content pane on `surface`) laid out by [`righttype::ui_layout`]. Every
+//! change applies and saves immediately, except list additions which use Add /
+//! Save actions. Only one Settings window exists at a time.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 
 use native_windows_gui as nwg;
-use righttype::i18n::{self, tr, trf, Lang, T};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Gdi::HDC;
-use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
-
-use crate::ui::{self, card, divider, field, pal, rect, track, Gfx, Surface, TextStyle};
-use crate::{config, hook, icons, learn, overlay, safety, startup};
 use righttype::hotkeys::{Action, Hotkeys, Refusal};
+use righttype::i18n::{self, tr, trf, Lang, T};
+use righttype::liquid_ink::InkStyle;
 use righttype::per_app::AppMode;
+use righttype::theme::{self, AccentTemplate};
+use righttype::ui_layout::{
+    self, Band, BandKind, LayoutConfig, RowControl, RowSpec, RuleLine, StackItem,
+};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, HDC};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
 use zeroize::Zeroize;
+
+use crate::ui::{
+    self, field, measure_width, pal, px, rect, track, FigureCell, FigurePart, FigureSpec,
+    FigureState, Gfx, MenuItemSpec, Surface, TextStyle,
+};
+use crate::{config, hook, icons, learn, overlay, safety, startup};
 
 /// The open settings window, if any.
 static OPEN: AtomicIsize = AtomicIsize::new(0);
 
-/// Client size and layout, in 96-DPI units.
-const W: i32 = 760;
-const H: i32 = 700;
-const X0: i32 = 232;
-const CW: i32 = 504;
-/// The snippet scope buttons ("English only" is the widest): together with
-/// their frame they end before the Add / save button.
-const SNIP_SCOPE_WIDTHS: [i32; 4] = [68, 84, 62, 68];
+/// Default client dimensions in 96-DPI units (resizable down to 580x500).
+const DEFAULT_W: i32 = 840;
+const DEFAULT_H: i32 = 700;
+const MIN_W: i32 = 580;
+const MIN_H: i32 = 500;
 
-// Where buttons go, on every page:
-// - a button that acts on one row or card sits at that card's right edge;
-// - buttons that act on a list sit in one row under it: the ones that add or
-//   open things on the left, the ones that take things away on the right
-//   (Remove, then Clear all, last at the edge);
-// - the one accent button belongs to an input and sits right after it;
-// - a button on a section's heading line is right-aligned (Check again);
-// - every button is 34 high, and buttons in one row are of one family of widths.
-const PAGE_GENERAL: u8 = 1;
-const PAGE_HOTKEYS: u8 = 2;
-const PAGE_LEARNED: u8 = 3;
-const PAGE_BLOCKED: u8 = 4;
-const PAGE_ABOUT: u8 = 5;
-const PAGE_SNIPPETS: u8 = 6;
-const PAGE_KEYBOARD: u8 = 7;
-const PAGE_TOOLS: u8 = 8;
-const PAGE_SPONSOR: u8 = 9;
+/// Rev 3 eight-page hierarchy (1..=8).
+const PAGE_FIXING: u8 = 1;
+const PAGE_CURSOR: u8 = 2;
+const PAGE_KEYBOARD: u8 = 3;
+const PAGE_SWITCHING: u8 = 4;
+const PAGE_WORDS: u8 = 5;
+const PAGE_TOOLS: u8 = 6;
+const PAGE_PRIVACY: u8 = 7;
+const PAGE_HELP: u8 = 8;
+
 #[allow(dead_code)]
-pub const PAGE_BEHAVIOUR: u8 = PAGE_GENERAL;
+pub const PAGE_BEHAVIOUR: u8 = PAGE_FIXING;
 #[allow(dead_code)]
 pub const PAGE_TYPING: u8 = PAGE_KEYBOARD;
-/// Width of the box a word is typed in on the Learned words page; the Add
-/// button follows it and the Remove button sits at the right edge.
-const LEARNED_WORD_W: i32 = 240;
-/// Total scrollable height of the Learned words + Remembered lines page.
-const LEARNED_HEIGHT: i32 = 892;
-const PAGE_ACTIVITY: u8 = 10;
-/// Sidebar entries, top to bottom, and their pages.
-const NAV: [(T, u8, char); 10] = [
-    (T::NavGeneral, PAGE_GENERAL, icons::GENERAL),
-    (T::NavKeyboard, PAGE_KEYBOARD, icons::KEYBOARD),
+
+const WORDS_TAB_LEARNED: usize = 0;
+const WORDS_TAB_SNIPPETS: usize = 1;
+const WORDS_TAB_APPS: usize = 2;
+
+/// Sidebar entries in top-to-bottom order and their group headings.
+const NAV: [(T, u8, char); 8] = [
+    (T::NavFixing, PAGE_FIXING, icons::GENERAL),
+    (T::NavCursor, PAGE_CURSOR, icons::CURSOR_HINTS),
+    (T::NavKeyboardShortcuts, PAGE_KEYBOARD, icons::KEYBOARD),
+    (T::NavSwitching, PAGE_SWITCHING, icons::LANGUAGE_SWITCH),
+    (T::NavWordsApps, PAGE_WORDS, icons::LEARNED),
     (T::NavTools, PAGE_TOOLS, icons::TOOLS),
-    (T::NavHotkeys, PAGE_HOTKEYS, icons::HOTKEYS),
-    (T::NavLearned, PAGE_LEARNED, icons::LEARNED),
-    (T::NavSnippets, PAGE_SNIPPETS, icons::SNIPPETS),
-    (T::NavBlocked, PAGE_BLOCKED, icons::APPS),
-    (T::NavActivity, PAGE_ACTIVITY, icons::HISTORY),
-    (T::NavAbout, PAGE_ABOUT, icons::PRIVACY),
-    (T::NavSponsor, PAGE_SPONSOR, icons::SUPPORT),
+    (T::NavAbout, PAGE_PRIVACY, icons::PRIVACY),
+    (T::NavHelpMessages, PAGE_HELP, icons::HISTORY),
+];
+
+const NAV_GROUPS: [(T, std::ops::Range<usize>); 4] = [
+    (T::NavGroupTyping, 0..2),
+    (T::NavGroupKeys, 2..4),
+    (T::NavGroupWordsApps, 4..6),
+    (T::NavGroupAbout, 6..8),
+];
+
+/// Figure tags for `BandKind::Figure`.
+const FIG_MODE: u16 = 1;
+const FIG_LIVE: u16 = 2;
+const FIG_SENTENCE: u16 = 3;
+const FIG_NUMBERS: u16 = 4;
+const FIG_FEEDBACK: u16 = 5;
+const FIG_PREVIEW: u16 = 6;
+const FIG_SHORTCUTS: u16 = 7;
+const FIG_GUARD: u16 = 8;
+const FIG_QR: u16 = 9;
+
+/// Segment track tags.
+const TRACK_MODE: u16 = 1;
+const TRACK_FEEDBACK: u16 = 2;
+const TRACK_OFFER_STYLE: u16 = 3;
+const TRACK_CAPS_HOLD: u16 = 4;
+const TRACK_NUMLOCK: u16 = 5;
+const TRACK_INSERT: u16 = 6;
+const TRACK_WORDS_TAB: u16 = 7;
+const TRACK_SNIP_SCOPE: u16 = 8;
+const TRACK_APPS_MODE: u16 = 9;
+const TRACK_TIP_NET: u16 = 10;
+
+/// Indices into `UiState.more_open` for inline "More" expanders.
+const MORE_LIVE: usize = 0;
+const MORE_SPELLING: usize = 1;
+const MORE_ADDRESSES: usize = 2;
+const MORE_LEARN: usize = 3;
+const MORE_SHORT_NUMBERS: usize = 4;
+const MORE_PREDICT: usize = 5;
+const MORE_COMPLETE: usize = 6;
+const MORE_REMEMBER_LINES: usize = 7;
+const MORE_PASSWORD_TAG: usize = 8;
+const MORE_CARET_LIST: usize = 9;
+const MORE_GHOSTS: usize = 10;
+const MORE_CYCLE: usize = 11;
+const MORE_SHOW_KEYS: usize = 12;
+const MORE_REST: usize = 13;
+const MORE_SHORTCUTS: usize = 14;
+const MORE_ACCENTS: usize = 15;
+const MORE_CTRL_HOLD: usize = 16;
+const MORE_SCANNER: usize = 17;
+const MORE_FAKE: usize = 18;
+const MORE_GUARD: usize = 19;
+const MORE_GRAVE: usize = 20;
+const MORE_SYNC_SETTINGS: usize = 21;
+const MORE_RESTART: usize = 22;
+const MORE_COUNT: usize = 23;
+
+/// Effect picker menu items: 4 Stable (including None) + 4 Lab/Experimental.
+const EFFECT_MENU_CHOICES: [Option<InkStyle>; 8] = [
+    Some(InkStyle::Underline),
+    Some(InkStyle::Highlight),
+    Some(InkStyle::Shine),
+    None,
+    Some(InkStyle::Grain),
+    Some(InkStyle::Fade),
+    Some(InkStyle::Wipe),
+    Some(InkStyle::Chip),
 ];
 
 pub const BTC_LIGHTNING: &str = "yawninggrass92@walletofsatoshi.com";
@@ -200,48 +259,6 @@ pub const QR_BITCOIN: [u64; 33] = [
 
 static TIP_NETWORK: AtomicU8 = AtomicU8::new(0);
 
-const AB_CARD1_Y: i32 = 68;
-const AB_CARD1_H: i32 = 66;
-const AB_CARD2_Y: i32 = AB_CARD1_Y + AB_CARD1_H + 12; // 146
-const AB_CARD2_H: i32 = 186;
-const AB_CARD3_Y: i32 = AB_CARD2_Y + AB_CARD2_H + 12; // 344
-const AB_CARD3_H: i32 = 88;
-const RESTART_Y: i32 = AB_CARD3_Y + AB_CARD3_H + 12; // 428
-
-const SP_CARD1_Y: i32 = 68;
-const SP_CARD1_H: i32 = 92;
-const SP_CARD2_Y: i32 = SP_CARD1_Y + SP_CARD1_H + 14; // 166
-const SP_CARD2_H: i32 = 216;
-
-/// Toggle rows on the General page: y of each row inside the behaviour card.
-const ROW_H: i32 = 64;
-const CARD_B_Y: i32 = 282;
-const SENSORY_Y: i32 = CARD_B_Y + 7 * ROW_H + 64 + 56;
-const OFFERS_Y: i32 = SENSORY_Y + 3 * ROW_H + 8 + 56;
-const GENERAL_HEIGHT: i32 = OFFERS_Y + 4 * ROW_H + 64 + 24;
-/// The per-field language card on the Apps page.
-const PREDICT_Y: i32 = 548;
-/// The Keyboard page: its three cards (y of each card's top) and how tall
-/// the page is (it scrolls).
-const KB_PICK_Y: i32 = 98;
-const KB_TYPING_Y: i32 = 246;
-/// Taller than the General page's rows: a two-line description needs the room.
-const KB_ROW_H: i32 = 72;
-const KB_SWITCH_Y: i32 = KB_TYPING_Y + 5 * KB_ROW_H + 8 + 56;
-const KB_KEYS_Y: i32 = KB_SWITCH_Y + 5 * KB_ROW_H + 8 + 56;
-const KB_DEV_Y: i32 = KB_KEYS_Y + 3 * KB_ROW_H + 8 + 56;
-const KB_SHOW_Y: i32 = KB_DEV_Y + 2 * KB_ROW_H + 8 + 56;
-const KB_CARET_Y: i32 = KB_SHOW_Y + 2 * KB_ROW_H + 8 + 56;
-const KB_HEIGHT: i32 = KB_CARET_Y + 3 * KB_ROW_H + 8 + 24;
-/// The Tools page: the tools' card, the health check's card, the page.
-const TOOLS_Y: i32 = 98;
-const HEALTH_Y: i32 = 294;
-const TOOLS_HEIGHT: i32 = HEALTH_Y + crate::health::COUNT as i32 * ROW_H + 8 + 24;
-/// The segment buttons at the right of a Keyboard-page row.
-const KB_SEG_W: i32 = 66;
-/// Wider ones for the CapsLock mode, whose labels are longer.
-const KB_CAPS_SEG_W: i32 = 92;
-
 /// The label of each hotkey action.
 pub fn action_label(action: Action) -> T {
     match action {
@@ -265,158 +282,299 @@ pub fn hotkey_rows() -> Vec<(T, String)> {
         .collect()
 }
 
+/// One toggle / option row paired with optional subline + inline "More" expander.
+#[derive(Clone, Copy)]
+struct MoreRow {
+    title: u16,
+    sub: Option<u16>,
+    btn: Option<u16>,
+    body: Option<u16>,
+    ctl: u16,
+}
+
+#[derive(Clone, Default)]
+struct PaintCache {
+    rail_w: i32,
+    lang_track: (i32, i32, i32, i32),
+    rules: Vec<RuleLine>,
+    bands: Vec<Band>,
+    figures: Vec<(u16, FigureSpec)>,
+    edit_frames: Vec<(i32, i32, i32, i32)>,
+    preview_flipped: bool,
+}
+
+thread_local! {
+    static HEALTH: RefCell<Vec<crate::health::Check>> = const { RefCell::new(Vec::new()) };
+    static PAINT_CACHE: RefCell<PaintCache> = RefCell::new(PaintCache::default());
+    /// Device-pixel client rectangle of the preview stage's `"สวัสดี"` sample word.
+    static PREVIEW_WORD_DEV: Cell<Option<(i32, i32, i32, i32)>> = const { Cell::new(None) };
+}
+
 struct Ids {
-    nav: [u16; 10],
-    snip_table: u16,
-    snip_trigger: u16,
-    snip_text: u16,
-    /// Puts a date or time field into the text.
-    snip_date: u16,
-    /// Thai, English, either.
-    snip_scope: [u16; 4],
-    snip_save: u16,
-    snip_remove: u16,
-    snip_status: u16,
+    // Sidebar (page = 0)
+    brand_title: u16,
+    brand_tag: u16,
+    nav_groups: [u16; 4],
+    nav: [u16; 8],
     lang_en: u16,
     lang_th: u16,
+    version_lbl: u16,
+
+    // Page 1: Fixing words
+    fixing_title: u16,
+    fixing_state: u16,
     mode_auto: u16,
     mode_suggest: u16,
     mode_manual: u16,
     mode_desc: u16,
-    enabled: u16,
-    startup: u16,
-    learn: u16,
-    /// The button that steps the feedback level, and the line under its name.
-    feedback_level: u16,
-    feedback_sub: u16,
-    spelling: u16,
-    auto_bracket: u16,
-    liquid_ink: u16,
-    ink_style: u16,
-    audio_click: u16,
-    offer_style: u16,
-    offer_sound: u16,
-    complete_thai: u16,
-    remembered_lines_count: u16,
-    edit_phrases: u16,
-    #[allow(dead_code)]
+    sec_what_fixes: u16,
+    live_typing: MoreRow,
+    spelling: MoreRow,
+    kb_addresses: MoreRow,
+    auto_bracket: MoreRow,
+    learn: MoreRow,
+    instant_rev_title: u16,
+    instant_rev_sub: u16,
     instant_reversal: u16,
-    learned: u16,
-    edit_learned: u16,
-    learned_table: u16,
-    learned_word: u16,
-    learned_status: u16,
-    remember_lines: u16,
-    phrases_table: u16,
-    phrases_remove: u16,
-    phrases_clear: u16,
-    phrases_status: u16,
-    activity_table: u16,
-    activity_status: u16,
-    activity_clear: u16,
-    activity_keep: u16,
-    /// Per action (in `Action::ALL` order): its keys label and Change button.
+    sec_righttype: u16,
+    enabled: MoreRow,
+    startup: MoreRow,
+    adv_fixing: u16,
+    kb_short_numbers: MoreRow,
+    predict: MoreRow,
+    clear_habits: u16,
+    hyphens: MoreRow,
+    enter_guard: MoreRow,
+    thai_word_delete: MoreRow,
+
+    // Page 2: At the cursor
+    cursor_title: u16,
+    cursor_state: u16,
+    sec_how_much: u16,
+    fb_title: u16,
+    fb_sub: u16,
+    fb_segs: [u16; 3],
+    audio_click: MoreRow,
+    offer_sound: MoreRow,
+    sec_look: u16,
+    accent_title: u16,
+    accent_sub: u16,
+    accent_menu: u16,
+    effect_title: u16,
+    effect_sub: u16,
+    effect_menu: u16,
+    offer_style_title: u16,
+    offer_style_sub: u16,
+    offer_solid: u16,
+    offer_sheer: u16,
+    preview_replay: u16,
+    preview_hold: u16,
+    sec_also_cursor: u16,
+    complete_thai: MoreRow,
+    remember_lines: MoreRow,
+    edit_phrases: u16,
+    kb_password_tag: MoreRow,
+    adv_cursor: u16,
+    kb_caret_list: MoreRow,
+    kb_ghosts: MoreRow,
+    kb_cycle: MoreRow,
+    kb_show_keys: MoreRow,
+    kb_rest: MoreRow,
+
+    // Page 3: Keyboard and shortcuts
+    keyboard_title: u16,
+    kb_detected: u16,
+    kb_note: u16,
+    sec_shortcuts: u16,
     key_labels: Vec<u16>,
     key_buttons: Vec<u16>,
     keys_status: u16,
     keys_reset: u16,
-    kb_detected: u16,
-    kb_addresses: u16,
-    kb_short_numbers: u16,
-    kb_grave: u16,
-    kb_guard: u16,
-    /// CapsLock mode and hold time: three choices each.
-    kb_caps_mode: [u16; 3],
-    kb_caps_hold: [u16; 3],
-    /// Windows' switch key line, and the warning + button for the grave key.
-    kb_win_key: u16,
-    kb_win_warn: u16,
-    kb_win_fix: u16,
-    kb_accents: u16,
-    kb_shortcuts: u16,
-    kb_ctrl_hold: u16,
-    kb_password_tag: u16,
-    /// NumLock and Insert: off, warn, fix.
+    sec_thai_on: u16,
+    kb_shortcuts: MoreRow,
+    adv_keyboard: u16,
+    kb_accents: MoreRow,
+    kb_ctrl_hold: MoreRow,
+    kb_numlock_title: u16,
+    kb_numlock_sub: u16,
     kb_numlock: [u16; 3],
+    kb_insert_title: u16,
+    kb_insert_sub: u16,
     kb_insert: [u16; 3],
-    kb_scanner: u16,
-    kb_fake: u16,
-    kb_show_keys: u16,
-    kb_rest: u16,
-    kb_caret_list: u16,
-    kb_ghosts: u16,
-    kb_cycle: u16,
-    tools_clean: u16,
-    tools_test: u16,
-    tools_map: u16,
-    tools_practice: u16,
-    health_again: u16,
-    /// Per check: its status line and its fix button.
-    health_status: [u16; crate::health::COUNT],
-    health_fix: [u16; crate::health::COUNT],
+    kb_scanner: MoreRow,
+    kb_fake: MoreRow,
+
+    // Page 4: Switching language
+    switching_title: u16,
+    switching_state: u16,
+    sec_caps_key: u16,
+    kb_caps_title: u16,
+    kb_caps_sub: u16,
+    kb_caps_menu: u16,
+    kb_caps_hold_title: u16,
+    kb_caps_hold_sub: u16,
+    kb_caps_hold: [u16; 3],
+    sec_stray_switch: u16,
+    kb_guard: MoreRow,
+    adv_switching: u16,
+    kb_grave: MoreRow,
+    kb_win_warn_title: u16,
+    kb_win_warn_sub: u16,
+    kb_win_fix: u16,
+    kb_win_key: u16,
+
+    // Page 5: Your words and apps
+    words_title: u16,
+    words_state: u16,
+    words_tabs: [u16; 3],
+    words_tab_desc: u16,
+    // Tab 0: Learned words + Remembered lines
+    learned_table: u16,
+    learned_word_lbl: u16,
+    learned_word: u16,
     learned_add: u16,
+    import_learned: u16,
+    export_learned: u16,
     learned_remove: u16,
     clear_learned: u16,
+    learned_status: u16,
+    sec_phrases: u16,
+    phrases_table: u16,
+    phrases_status: u16,
+    phrases_remove: u16,
+    phrases_clear: u16,
+    // Tab 1: Snippets
+    snip_table: u16,
+    snip_trigger_lbl: u16,
+    snip_trigger: u16,
+    snip_text_lbl: u16,
+    snip_text: u16,
+    snip_scope_lbl: u16,
+    snip_scope: [u16; 4],
+    snip_date: u16,
+    snip_save: u16,
+    snip_remove: u16,
+    snip_status: u16,
+    snip_note: u16,
+    // Tab 2: Ignored apps
     apps_table: u16,
-    /// Mode buttons for the selected app, in [`APP_MODE_CHOICES`] order.
     app_seg: [u16; 5],
+    apps_status: u16,
     apps_add: u16,
     apps_keep: u16,
     apps_remove: u16,
-    apps_status: u16,
-    restart: u16,
-    import_learned: u16,
-    export_learned: u16,
+    apps_blocked_note: u16,
+
+    // Page 6: Tools
+    tools_title: u16,
+    tools_state: u16,
+    sec_your_kb: u16,
+    tool_clean_title: u16,
+    tool_clean_sub: u16,
+    tools_clean: u16,
+    tool_test_title: u16,
+    tool_test_sub: u16,
+    tools_test: u16,
+    tool_map_title: u16,
+    tool_map_sub: u16,
+    tools_map: u16,
+    tool_practice_title: u16,
+    tool_practice_sub: u16,
+    tools_practice: u16,
+    sec_health: u16,
+    health_again: u16,
+    health_title: [u16; crate::health::COUNT],
+    health_status: [u16; crate::health::COUNT],
+    health_fix: [u16; crate::health::COUNT],
+    sec_stats: u16,
+    stats_title: u16,
+    stats_sub: u16,
+    tools_stats: u16,
+    tools_by_app: u16,
+
+    // Page 7: Privacy
+    privacy_title: u16,
+    privacy_state: u16,
+    sec_promises: u16,
+    priv1_title: u16,
+    priv1_sub: u16,
+    priv2_title: u16,
+    priv2_sub: u16,
+    priv3_title: u16,
+    priv3_sub: u16,
+    edit_learned: u16,
+    sec_about: u16,
+    about_ver_title: u16,
+    about_license: u16,
     check_updates: u16,
-    predict: u16,
-    clear_habits: u16,
+    link_github: u16,
+    about_autocorrect: Option<u16>,
+    adv_privacy: u16,
     folder_label: u16,
     sync_folder: u16,
     this_pc: u16,
-    sync_settings: u16,
-    link_github: u16,
+    privacy_status: u16,
+    sync_settings: MoreRow,
+    restart: MoreRow,
+
+    // Page 8: Help and messages
+    help_title: u16,
+    help_state: u16,
+    sec_activity: u16,
+    activity_keep: MoreRow,
+    activity_table: u16,
+    activity_status: u16,
+    activity_clear: u16,
+    sec_help: u16,
+    tour_title: u16,
+    tour_sub: u16,
+    help_tour: u16,
+    hotkeys_win_title: u16,
+    hotkeys_win_sub: u16,
+    help_hotkeys: u16,
+    report_title: u16,
+    report_sub: u16,
+    help_report: u16,
+    sec_sponsor: u16,
+    sponsor_free_title: u16,
+    sponsor_free_sub: u16,
     sponsor_github: u16,
     tip_pp: u16,
     tip_ln: u16,
     tip_onchain: u16,
-    tip_address: u16,
     tip_desc: u16,
+    tip_address: u16,
     tip_copy: u16,
+    tip_qr_note: u16,
 }
 
-thread_local! {
-    /// The health check's last results, for the fix buttons and the painter.
-    static HEALTH: RefCell<Vec<crate::health::Check>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Run the health check and show it.
-fn fill_health(win: &SettingsWindow) {
-    let s = &win.surface;
-    let checks = crate::health::run();
-    for (i, check) in checks.iter().enumerate().take(crate::health::COUNT) {
-        s.set_text(win.ids.health_status[i], &check.status);
-        let button = s.hwnd_of(win.ids.health_fix[i]);
-        match &check.fix {
-            Some((label, _)) => {
-                s.set_text(win.ids.health_fix[i], tr(*label));
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        button,
-                        windows::Win32::UI::WindowsAndMessaging::SW_SHOW,
-                    );
-                }
-            }
-            None => unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    button,
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                );
-            },
-        }
-    }
-    HEALTH.with(|h| *h.borrow_mut() = checks);
-    unsafe {
-        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(s.hwnd, None, true);
+impl Ids {
+    fn all_more_rows(&self) -> [(usize, MoreRow); MORE_COUNT] {
+        [
+            (MORE_LIVE, self.live_typing),
+            (MORE_SPELLING, self.spelling),
+            (MORE_ADDRESSES, self.kb_addresses),
+            (MORE_LEARN, self.learn),
+            (MORE_SHORT_NUMBERS, self.kb_short_numbers),
+            (MORE_PREDICT, self.predict),
+            (MORE_COMPLETE, self.complete_thai),
+            (MORE_REMEMBER_LINES, self.remember_lines),
+            (MORE_PASSWORD_TAG, self.kb_password_tag),
+            (MORE_CARET_LIST, self.kb_caret_list),
+            (MORE_GHOSTS, self.kb_ghosts),
+            (MORE_CYCLE, self.kb_cycle),
+            (MORE_SHOW_KEYS, self.kb_show_keys),
+            (MORE_REST, self.kb_rest),
+            (MORE_SHORTCUTS, self.kb_shortcuts),
+            (MORE_ACCENTS, self.kb_accents),
+            (MORE_CTRL_HOLD, self.kb_ctrl_hold),
+            (MORE_SCANNER, self.kb_scanner),
+            (MORE_FAKE, self.kb_fake),
+            (MORE_GUARD, self.kb_guard),
+            (MORE_GRAVE, self.kb_grave),
+            (MORE_SYNC_SETTINGS, self.sync_settings),
+            (MORE_RESTART, self.restart),
+        ]
     }
 }
 
@@ -427,7 +585,7 @@ const KEY_GUARDS: [hook::KeyGuard; 3] = [
     hook::KeyGuard::Fix,
 ];
 
-/// The modes offered for an app on the Apps page, in button order.
+/// The modes offered for an app on the Apps tab, in button order.
 const APP_MODE_CHOICES: [AppMode; 5] = [
     AppMode::Auto,
     AppMode::Suggest,
@@ -436,23 +594,27 @@ const APP_MODE_CHOICES: [AppMode; 5] = [
     AppMode::Off,
 ];
 
-/// Where an Apps-page row's mode comes from.
+/// The feedback levels on the Cursor page, in segment order.
+const FEEDBACK_LEVELS: [righttype::offer_pill::FeedbackLevel; 3] = [
+    righttype::offer_pill::FeedbackLevel::Minimal,
+    righttype::offer_pill::FeedbackLevel::Normal,
+    righttype::offer_pill::FeedbackLevel::Detailed,
+];
+
+/// Where an Apps-table row's mode comes from.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum RowSource {
     ForNow,
     Chosen,
-    /// No mode of its own, only a keyboard.
     KeyboardOnly,
     Blocked,
     Default,
     Safety,
 }
 
-/// One row of the Apps table.
 #[derive(Clone)]
 struct AppRow {
     exe: String,
-    /// `None` for a blocked app (off, and hotkeys too).
     mode: Option<AppMode>,
     source: RowSource,
 }
@@ -461,28 +623,153 @@ struct SettingsWindow {
     window: nwg::Window,
     surface: Rc<Surface>,
     ids: Ids,
-    /// The Apps table's rows, as shown.
     apps: RefCell<Vec<AppRow>>,
-    /// Where each running program lives, read when the window opened.
     paths: RefCell<std::collections::HashMap<String, String>>,
+    words_tab: Cell<usize>,
+    more_open: RefCell<[bool; MORE_COUNT]>,
+    adv_open: RefCell<[bool; 8]>,
+    preview_flipped: Cell<bool>,
+    last_switch_warn: Cell<bool>,
+    last_swatch_dark: Cell<Option<bool>>,
+    last_accent: Cell<AccentTemplate>,
     handler: RefCell<Option<nwg::EventHandler>>,
     raw: RefCell<Option<nwg::RawEventHandler>>,
 }
 
 /// Open the settings window, or bring the open one forward.
 pub fn open() {
-    open_on(PAGE_GENERAL);
+    open_on(PAGE_FIXING);
 }
 
-/// Open on a given page (1 = General … 5 = Privacy & about); debug harness use.
+/// Open on a given page (1..=8); debug harness use.
 #[cfg(debug_assertions)]
 pub fn open_page(page: u8) {
-    open_on(page.clamp(PAGE_GENERAL, PAGE_ACTIVITY));
+    open_on(page.clamp(PAGE_FIXING, PAGE_HELP));
 }
 
-/// Open on the Recent messages page (a click on a pill).
+/// Open on the Help and messages page (a click on a pill).
 pub fn open_activity() {
-    open_on(PAGE_ACTIVITY);
+    open_on(PAGE_HELP);
+}
+
+fn adv_header_label(count: usize) -> String {
+    let sub = if count == 1 {
+        tr(T::AdvCountOne).to_string()
+    } else {
+        trf(T::AdvCount, &[("n", &count.to_string())])
+    };
+    format!("{}\t{sub}", tr(T::AdvHeader))
+}
+
+fn accent_label(t: AccentTemplate) -> T {
+    match t {
+        AccentTemplate::Indigo => T::AccentIndigo,
+        AccentTemplate::Teal => T::AccentTeal,
+        AccentTemplate::Forest => T::AccentForest,
+        AccentTemplate::Amber => T::AccentAmber,
+        AccentTemplate::Crimson => T::AccentCrimson,
+        AccentTemplate::Plum => T::AccentPlum,
+        AccentTemplate::System => T::AccentSystem,
+    }
+}
+
+fn accent_swatch_for(tmpl: AccentTemplate, dark: bool) -> ui::Rgb {
+    let sys = (tmpl == AccentTemplate::System)
+        .then(ui::windows_accent_rgb)
+        .flatten();
+    theme::tokens(tmpl, dark, sys).ink
+}
+
+fn build_accent_items(dark: bool) -> Vec<MenuItemSpec> {
+    AccentTemplate::ALL
+        .iter()
+        .map(|&tmpl| MenuItemSpec::new(tr(accent_label(tmpl))).swatch(accent_swatch_for(tmpl, dark)))
+        .collect()
+}
+
+fn build_effect_items() -> Vec<MenuItemSpec> {
+    EFFECT_MENU_CHOICES
+        .iter()
+        .enumerate()
+        .map(|(i, opt)| {
+            let label = match opt {
+                Some(st) => tr(ink_style_label(*st)),
+                None => tr(T::InkStyleNone),
+            };
+            let mut spec = MenuItemSpec::new(label);
+            if i == 0 {
+                spec = spec.group_header(tr(T::FxGroupStable));
+            } else if i == 4 {
+                spec = spec
+                    .separator_before(true)
+                    .group_header(tr(T::FxGroupLab));
+            }
+            spec
+        })
+        .collect()
+}
+
+fn effect_menu_index() -> usize {
+    if !righttype::feedback::liquid_ink() {
+        return 3;
+    }
+    let st = righttype::liquid_ink::style();
+    EFFECT_MENU_CHOICES
+        .iter()
+        .position(|&x| x == Some(st))
+        .unwrap_or(0)
+}
+
+fn build_caps_items() -> Vec<MenuItemSpec> {
+    [T::CapsChoiceOff, T::CapsChoiceTap, T::CapsChoiceDisabled]
+        .iter()
+        .map(|&t| MenuItemSpec::new(tr(t)))
+        .collect()
+}
+
+fn build_more_row(
+    s: &Surface,
+    title: T,
+    short_sub: Option<T>,
+    long_sub: Option<T>,
+    ctl: u16,
+    page: u8,
+) -> MoreRow {
+    let bg = pal().surface;
+    let title_id = s.label(tr(title), TextStyle::Body, (0, 0, 200, 22), bg, page);
+    let sub_id = short_sub.map(|k| s.label(tr(k), TextStyle::Small, (0, 0, 200, 20), bg, page));
+    let (btn, body) = match long_sub {
+        Some(k) => (
+            Some(s.link(tr(T::BtnMore), (0, 0, 60, 24), bg, page)),
+            Some(s.label(tr(k), TextStyle::MoreBody, (0, 0, 200, 24), bg, page)),
+        ),
+        None => (None, None),
+    };
+    MoreRow {
+        title: title_id,
+        sub: sub_id,
+        btn,
+        body,
+        ctl,
+    }
+}
+
+fn build_switch_row(
+    s: &Surface,
+    title: T,
+    short_sub: T,
+    long_sub: Option<T>,
+    page: u8,
+) -> MoreRow {
+    let sw = s.switch(
+        tr(title),
+        tr(T::FigOn),
+        tr(T::FigOff),
+        (0, 0, 90, 24),
+        pal().surface,
+        page,
+    );
+    build_more_row(s, title, Some(short_sub), long_sub, sw, page)
 }
 
 fn open_on(page: u8) {
@@ -501,67 +788,62 @@ fn open_on(page: u8) {
     let mut window = nwg::Window::default();
     let _ = nwg::Window::builder()
         .flags(nwg::WindowFlags::WINDOW)
-        .size((W, H))
+        .size((DEFAULT_W, DEFAULT_H))
         .title(tr(T::SettingsTitle))
         .build(&mut window);
 
     let surface = Surface::attach(&window, 0x5254_0010, Box::new(paint));
+    surface.enable_resize(MIN_W, MIN_H);
     let s = &surface;
     let p = pal();
+    let pane_bg = p.surface;
 
-    // --- sidebar (every page) ---------------------------------------------
-    s.label("RightType", TextStyle::Subtitle, (24, 20, 180, 26), p.bg, 0);
-    s.label(
+    // --- Sidebar (page = 0) ------------------------------------------------
+    let brand_title = s.label("RightType", TextStyle::Subtitle, (20, 18, 180, 26), p.bg, 0);
+    let brand_tag = s.label(
         tr(T::BrandTagline),
         TextStyle::Small,
-        (24, 46, 180, 18),
+        (20, 44, 180, 20),
         p.bg,
         0,
     );
-    let mut nav = [0u16; 10];
+    let nav_groups = [
+        s.label(tr(T::NavGroupTyping), TextStyle::NavGroup, (20, 74, 180, 18), p.bg, 0),
+        s.label(tr(T::NavGroupKeys), TextStyle::NavGroup, (20, 160, 180, 18), p.bg, 0),
+        s.label(
+            tr(T::NavGroupWordsApps),
+            TextStyle::NavGroup,
+            (20, 246, 180, 18),
+            p.bg,
+            0,
+        ),
+        s.label(tr(T::NavGroupAbout), TextStyle::NavGroup, (20, 332, 180, 18), p.bg, 0),
+    ];
+    let mut nav = [0u16; 8];
     for (i, (label, p_id, icon)) in NAV.iter().enumerate() {
-        // The first entry starts the radio group, whichever page is shown;
-        // the shown page is checked on its own.
-        nav[i] = s.nav(tr(*label), *icon, i == 0, (12, 74 + i as i32 * 38, 196, 34));
+        nav[i] = s.nav(tr(*label), *icon, i == 0, (12, 96 + i as i32 * 34, 192, 32));
         s.set_checked(nav[i], *p_id == page);
     }
-
-    s.label(
-        tr(T::HeadLanguage),
-        TextStyle::Small,
-        (20, H - 98, 180, 16),
+    let lang_en = s.segment("English", true, (14, DEFAULT_H - 68, 92, 28), p.inset, 0);
+    let lang_th = s.segment("ไทย", false, (108, DEFAULT_H - 68, 92, 28), p.inset, 0);
+    let ver_str = trf(T::VersionLabel, &[("v", env!("CARGO_PKG_VERSION"))]);
+    let version_lbl = s.label(
+        &ver_str,
+        TextStyle::Dim,
+        (16, DEFAULT_H - 34, 180, 20),
         p.bg,
         0,
     );
-    let lang_en = s.segment("English", true, (16, H - 78, 92, 30), p.inset, 0);
-    let lang_th = s.segment("ไทย", false, (112, H - 78, 92, 30), p.inset, 0);
 
-    let ver_str = trf(T::VersionLabel, &[("v", env!("CARGO_PKG_VERSION"))]);
-    s.label(&ver_str, TextStyle::Dim, (20, H - 36, 188, 20), p.bg, 0);
-
-    // --- General ----------------------------------------------------------
-    let g = PAGE_GENERAL;
-    surface.set_page_height(g, GENERAL_HEIGHT);
-    s.label(
-        tr(T::NavGeneral),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        g,
-    );
-    s.label(
-        tr(T::HeadMode),
-        TextStyle::Section(icons::MODE_SECTION),
-        (X0, 70, CW, 20),
-        p.bg,
-        g,
-    );
-    let seg_w = (CW - 32 - 8) / 3;
+    // --- Page 1: Fixing words ----------------------------------------------
+    let g = PAGE_FIXING;
+    let fixing_title = s.label(tr(T::NavFixing), TextStyle::Title, (0, 0, 400, 36), pane_bg, g);
+    let fixing_state = s.label("", TextStyle::State, (0, 0, 400, 24), pane_bg, g);
     let mode_auto = s.segment_icon(
         tr(T::ModeAuto),
         icons::MODE_AUTO,
         true,
-        (X0 + 20, 114, seg_w, 40),
+        (0, 0, 140, 36),
         p.inset,
         g,
     );
@@ -569,7 +851,7 @@ fn open_on(page: u8) {
         tr(T::ModeSuggest),
         icons::MODE_SUGGEST,
         false,
-        (X0 + 20 + seg_w, 114, seg_w, 40),
+        (0, 0, 140, 36),
         p.inset,
         g,
     );
@@ -577,1537 +859,733 @@ fn open_on(page: u8) {
         tr(T::ModeManual),
         icons::MODE_MANUAL,
         false,
-        (X0 + 20 + seg_w * 2, 114, seg_w, 40),
+        (0, 0, 140, 36),
         p.inset,
         g,
     );
-    let mode_desc = s.label(
-        "",
-        TextStyle::Dim,
-        (X0 + 20, 164, CW - 40, 54),
-        p.surface,
-        g,
-    );
+    let mode_desc = s.label("", TextStyle::Dim, (0, 0, 500, 40), pane_bg, g);
 
-    s.label(
-        tr(T::HeadBehaviour),
-        TextStyle::Section(icons::GENERAL),
-        (X0, CARD_B_Y - 26, CW, 20),
-        p.bg,
+    let sec_what_fixes = s.label(tr(T::HeadWhatFixes), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, g);
+    let live_typing = build_switch_row(
+        s,
+        T::RowLiveTyping,
+        T::SubLiveTypingShort,
+        Some(T::SubLiveTyping),
         g,
     );
-    let row = |i: i32| (X0 + 4, CARD_B_Y + 4 + i * ROW_H, CW - 8, ROW_H - 4);
-    let enabled = s.toggle_icon(
-        tr(T::RowEnabled),
-        tr(T::SubEnabled),
-        icons::POWER,
-        row(0),
-        p.surface,
+    let spelling = build_switch_row(
+        s,
+        T::RowSpelling,
+        T::SubSpellingShort,
+        Some(T::SubSpelling),
         g,
     );
-    let startup = s.toggle_icon(
-        tr(T::RowStartup),
-        tr(T::SubStartup),
-        icons::START_WITH_WINDOWS,
-        row(1),
-        p.surface,
+    let kb_addresses = build_switch_row(
+        s,
+        T::RowAddresses,
+        T::SubAddressesShort,
+        Some(T::SubAddresses),
         g,
     );
-    let learn = s.toggle_icon(
-        tr(T::RowLearn),
-        tr(T::SubLearnShort),
-        icons::LEARNED,
-        row(2),
-        p.surface,
-        g,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubLearn),
-        row(2),
-        true,
-        tr(T::RowLearn),
-        p.surface,
-        g,
-    );
-    // What is drawn at the text cursor: a button that steps through the
-    // levels (the old "Hints at the text cursor" switch, as Minimal / Normal).
-    let (_, fy, _, _) = row(3);
-    s.label(
-        tr(T::RowCaret),
+    let auto_bracket = build_switch_row(s, T::RowAutoBracket, T::SubAutoBracket, None, g);
+    let learn = build_switch_row(s, T::RowLearn, T::SubLearnShort, Some(T::SubLearn), g);
+    let instant_rev_title = s.label(
+        tr(T::RowFixSentence),
         TextStyle::Body,
-        (X0 + 64, fy + 8, CW - 64 - 216 - 12, 22),
-        p.surface,
+        (0, 0, 300, 22),
+        pane_bg,
         g,
     );
-    let feedback_sub = s.label(
-        tr(feedback_sub_label(crate::caret::level())),
+    let instant_rev_sub = s.label(
+        tr(T::SubFixSentence),
         TextStyle::Small,
-        (X0 + 64, fy + 30, CW - 64 - 216 - 12, 28),
-        p.surface,
-        g,
-    );
-    let feedback_level = s.button(
-        tr(feedback_level_label(crate::caret::level())),
-        false,
-        (X0 + CW - 216, fy + 14, 196, 32),
-        p.surface,
-        g,
-    );
-    let spelling = s.toggle_icon(
-        tr(T::RowSpelling),
-        tr(T::SubSpellingShort),
-        icons::SPELLING,
-        row(4),
-        p.surface,
-        g,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubSpelling),
-        row(4),
-        true,
-        tr(T::RowSpelling),
-        p.surface,
-        g,
-    );
-    let auto_bracket = s.toggle_icon(
-        tr(T::RowAutoBracket),
-        tr(T::SubAutoBracket),
-        icons::SNIPPETS,
-        row(5),
-        p.surface,
-        g,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubAutoBracket),
-        row(5),
-        true,
-        tr(T::RowAutoBracket),
-        p.surface,
-        g,
-    );
-    let reversal_y = CARD_B_Y + 6 * ROW_H;
-    let keys_w = 175;
-    let x_keys = X0 + CW - 20 - keys_w;
-    s.label(
-        tr(T::RowInstantReversal),
-        TextStyle::Body,
-        (X0 + 64, reversal_y + 14, x_keys - (X0 + 64) - 10, 20),
-        p.surface,
-        g,
-    );
-    s.label(
-        tr(T::SubInstantReversal),
-        TextStyle::Small,
-        (X0 + 64, reversal_y + 36, x_keys - (X0 + 64) - 10, 20),
-        p.surface,
+        (0, 0, 300, 22),
+        pane_bg,
         g,
     );
     let instant_reversal = s.label(
         "Ctrl + Alt + Backspace",
         TextStyle::Keys,
-        (x_keys, reversal_y + 20, keys_w, 24),
-        p.surface,
-        g,
-    );
-    let learned_y = CARD_B_Y + 7 * ROW_H + 14;
-    let learned = s.label(
-        "",
-        TextStyle::Dim,
-        (X0 + 20, learned_y + 6, CW - 160, 20),
-        p.surface,
-        g,
-    );
-    let edit_learned = s.button_icon(
-        tr(T::BtnEditLearned),
-        icons::EDIT,
-        false,
-        (X0 + CW - 136, learned_y, 116, 32),
-        p.surface,
-        g,
-    );
-    s.label(
-        tr(T::HeadSensoryFeedback),
-        TextStyle::Section(icons::CURSOR_HINTS),
-        (X0, SENSORY_Y - 26, CW, 20),
-        p.bg,
-        g,
-    );
-    let sensory_row = |i: i32| (X0 + 4, SENSORY_Y + 4 + i * ROW_H, CW - 8, ROW_H - 4);
-    let liquid_ink = s.toggle_icon(
-        tr(T::OptLiquidInk),
-        "",
-        icons::CURSOR_HINTS,
-        sensory_row(0),
-        p.surface,
-        g,
-    );
-    // The effect's style: a button that steps through them.
-    let (_, sy, _, _) = sensory_row(1);
-    s.label(
-        tr(T::OptInkStyle),
-        TextStyle::Body,
-        (X0 + 64, sy + 8, CW - 64 - 216 - 12, 22),
-        p.surface,
-        g,
-    );
-    s.label(
-        tr(T::SubInkStyle),
-        TextStyle::Small,
-        (X0 + 64, sy + 30, CW - 64 - 216 - 12, 24),
-        p.surface,
-        g,
-    );
-    let ink_style = s.button(
-        tr(ink_style_label(righttype::liquid_ink::style())),
-        false,
-        (X0 + CW - 216, sy + 14, 196, 32),
-        p.surface,
-        g,
-    );
-    let audio_click = s.toggle_icon(
-        tr(T::OptAudioClick),
-        "",
-        icons::SOUND,
-        sensory_row(2),
-        p.surface,
+        (0, 0, 220, 26),
+        pane_bg,
         g,
     );
 
-    s.label(
-        tr(T::HeadOffers),
-        TextStyle::Section(icons::MODE_SUGGEST),
-        (X0, OFFERS_Y - 26, CW, 20),
-        p.bg,
+    let sec_righttype = s.label(tr(T::HeadRightType), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, g);
+    let enabled = build_switch_row(s, T::RowEnabled, T::SubEnabled, None, g);
+    let startup = build_switch_row(s, T::RowStartup, T::SubStartup, None, g);
+
+    let adv_fixing = s.fold_header(&adv_header_label(5), false, (0, 0, 400, 44), pane_bg, g);
+    let kb_short_numbers = build_switch_row(
+        s,
+        T::RowShortNumbers,
+        T::SubShortNumbersShort,
+        Some(T::SubShortNumbers),
         g,
     );
-    let offers_row = |i: i32| (X0 + 4, OFFERS_Y + 4 + i * ROW_H, CW - 8, ROW_H - 4);
-    let (_, oy, _, _) = offers_row(0);
-    s.label(
-        tr(T::OptOfferStyle),
-        TextStyle::Body,
-        (X0 + 64, oy + 10, CW - 64 - 180 - 12, 22),
-        p.surface,
+    let predict_sw = s.switch(
+        tr(T::RowPredict),
+        tr(T::FigOn),
+        tr(T::FigOff),
+        (0, 0, 90, 24),
+        pane_bg,
         g,
     );
-    s.label(
-        tr(T::SubOfferStyle),
-        TextStyle::Small,
-        (X0 + 64, oy + 32, CW - 64 - 180 - 12, 24),
-        p.surface,
+    let clear_habits = s.button(tr(T::BtnClearHabits), false, (0, 0, 88, 30), pane_bg, g);
+    let predict = build_more_row(
+        s,
+        T::RowPredict,
+        Some(T::SubPredictShort),
+        Some(T::SubPredict),
+        predict_sw,
         g,
     );
-    let offer_style = s.button(
-        tr(offer_style_label(overlay::offer_style())),
-        false,
-        (X0 + CW - 180, oy + 14, 160, 32),
-        p.surface,
-        g,
+    let hyphens = build_switch_row(s, T::RowHyphens, T::SubHyphens, None, g);
+    let enter_guard = build_switch_row(s, T::RowEnterGuard, T::SubEnterGuard, None, g);
+    let thai_word_delete = build_switch_row(s, T::RowThaiWordDelete, T::SubThaiWordDelete, None, g);
+
+    // --- Page 2: At the cursor ---------------------------------------------
+    let c = PAGE_CURSOR;
+    let cursor_title = s.label(tr(T::NavCursor), TextStyle::Title, (0, 0, 400, 36), pane_bg, c);
+    let cursor_state = s.label("", TextStyle::State, (0, 0, 400, 24), pane_bg, c);
+    let sec_how_much = s.label(tr(T::HeadHowMuch), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, c);
+    let fb_title = s.label(tr(T::RowWhenFixed), TextStyle::Body, (0, 0, 300, 22), pane_bg, c);
+    let fb_sub = s.label(tr(T::SubWhenFixed), TextStyle::Small, (0, 0, 300, 20), pane_bg, c);
+    let fb_segs = [
+        s.segment(tr(T::FeedbackLevelMinimal), true, (0, 0, 76, 28), p.inset, c),
+        s.segment(tr(T::FeedbackLevelNormal), false, (0, 0, 76, 28), p.inset, c),
+        s.segment(tr(T::FeedbackLevelDetailed), false, (0, 0, 76, 28), p.inset, c),
+    ];
+    let audio_click = build_switch_row(s, T::RowSoftClick, T::SubSoftClick, None, c);
+    let offer_sound = build_switch_row(s, T::OptOfferSound, T::SubOfferSound, None, c);
+
+    let sec_look = s.label(tr(T::HeadLook), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, c);
+    let accent_title = s.label(tr(T::OptAccentTheme), TextStyle::Body, (0, 0, 300, 22), pane_bg, c);
+    let accent_sub = s.label(tr(T::SubAccentTheme), TextStyle::Small, (0, 0, 300, 22), pane_bg, c);
+    let initial_dark = ui::is_dark();
+    let initial_accent = ui::accent_template();
+    let accent_idx = AccentTemplate::ALL
+        .iter()
+        .position(|&t| t == initial_accent)
+        .unwrap_or(0);
+    let accent_menu = s.menu_button(
+        build_accent_items(initial_dark),
+        accent_idx,
+        (0, 0, 190, 30),
+        pane_bg,
+        c,
     );
-    let offer_sound = s.toggle_icon(
-        tr(T::OptOfferSound),
-        tr(T::SubOfferSound),
-        icons::SOUND,
-        offers_row(1),
-        p.surface,
-        g,
+    let effect_title = s.label(tr(T::RowEffectOnWord), TextStyle::Body, (0, 0, 300, 22), pane_bg, c);
+    let effect_sub = s.label(tr(T::SubEffectOnWord), TextStyle::Small, (0, 0, 300, 20), pane_bg, c);
+    let effect_menu = s.menu_button(
+        build_effect_items(),
+        effect_menu_index(),
+        (0, 0, 190, 30),
+        pane_bg,
+        c,
     );
-    let complete_thai = s.toggle_icon(
-        tr(T::RowComplete),
-        tr(T::SubCompleteShort),
-        icons::TAB_COMPLETE,
-        offers_row(2),
-        p.surface,
-        g,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubComplete),
-        offers_row(2),
-        true,
-        tr(T::RowComplete),
-        p.surface,
-        g,
-    );
-    let remember_lines = s.toggle_icon(
+    let offer_style_title = s.label(tr(T::RowCapsuleStyle), TextStyle::Body, (0, 0, 300, 22), pane_bg, c);
+    let offer_style_sub = s.label(tr(T::SubOfferStyle), TextStyle::Small, (0, 0, 300, 22), pane_bg, c);
+    let offer_solid = s.segment(tr(T::OfferStyleGlow), true, (0, 0, 88, 28), p.inset, c);
+    let offer_sheer = s.segment(tr(T::OfferStyleGlass), false, (0, 0, 88, 28), p.inset, c);
+    let preview_replay = s.link(tr(T::BtnPlayAgain), (0, 0, 100, 24), pane_bg, c);
+    let hold_lbl = tr(if initial_dark {
+        T::BtnHoldLight
+    } else {
+        T::BtnHoldDark
+    });
+    let preview_hold = s.hold_button(hold_lbl, (0, 0, 180, 26), pane_bg, c);
+
+    let sec_also_cursor = s.label(tr(T::HeadAlsoCursor), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, c);
+    let complete_thai = build_switch_row(s, T::RowComplete, T::SubCompleteShort, Some(T::SubComplete), c);
+    let remember_sw = s.switch(
         tr(T::RowRememberLines),
-        tr(T::SubRememberLinesShort),
-        icons::TAB_COMPLETE,
-        offers_row(3),
-        p.surface,
-        g,
+        tr(T::FigOn),
+        tr(T::FigOff),
+        (0, 0, 90, 24),
+        pane_bg,
+        c,
     );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubRememberLines),
-        offers_row(3),
-        true,
-        tr(T::RowRememberLines),
-        p.surface,
-        g,
+    let edit_phrases = s.button(tr(T::BtnViewRememberedLines), false, (0, 0, 110, 30), pane_bg, c);
+    let remember_lines = build_more_row(
+        s,
+        T::RowRememberLines,
+        Some(T::SubRememberLinesShort),
+        Some(T::SubRememberLines),
+        remember_sw,
+        c,
     );
-    let phrases_y = OFFERS_Y + 4 * ROW_H + 14;
-    let remembered_lines_count = s.label(
-        "",
-        TextStyle::Dim,
-        (X0 + 20, phrases_y + 6, CW - 180, 20),
-        p.surface,
-        g,
-    );
-    let edit_phrases = s.button_icon(
-        tr(T::BtnViewRememberedLines),
-        icons::EDIT,
-        false,
-        (X0 + CW - 156, phrases_y, 136, 32),
-        p.surface,
-        g,
+    let kb_password_tag = build_switch_row(
+        s,
+        T::RowPasswordTag,
+        T::SubPasswordTagShort,
+        Some(T::SubPasswordTag),
+        c,
     );
 
-    // --- Hotkeys ----------------------------------------------------------
-    let h = PAGE_HOTKEYS;
-    s.label(
-        tr(T::NavHotkeys),
+    let adv_cursor = s.fold_header(&adv_header_label(5), false, (0, 0, 400, 44), pane_bg, c);
+    let kb_caret_list = build_switch_row(s, T::RowCaretList, T::SubCaretListShort, Some(T::SubCaretList), c);
+    let kb_ghosts = build_switch_row(s, T::RowGhosts, T::SubGhostsShort, Some(T::SubGhosts), c);
+    let kb_cycle = build_switch_row(s, T::RowCycleChars, T::SubCycleCharsShort, Some(T::SubCycleChars), c);
+    let kb_show_keys = build_switch_row(s, T::RowShowKeys, T::SubShowKeysShort, Some(T::SubShowKeys), c);
+    let kb_rest = build_switch_row(s, T::RowRest, T::SubRestShort, Some(T::SubRest), c);
+
+    // --- Page 3: Keyboard and shortcuts ------------------------------------
+    let k = PAGE_KEYBOARD;
+    let keyboard_title = s.label(
+        tr(T::NavKeyboardShortcuts),
         TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        h,
+        (0, 0, 400, 36),
+        pane_bg,
+        k,
     );
+    let kb_detected = s.label(&detected_keyboards_line(), TextStyle::State, (0, 0, 400, 24), pane_bg, k);
+    let kb_note = s.label(tr(T::NoteKeyboards), TextStyle::Small, (0, 0, 500, 36), pane_bg, k);
+    let sec_shortcuts = s.label(tr(T::HeadShortcuts), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, k);
     let mut key_labels = Vec::new();
     let mut key_buttons = Vec::new();
-    for (i, (label, keys)) in hotkey_rows().into_iter().enumerate() {
-        let y = 74 + i as i32 * 52;
+    for (label, keys) in hotkey_rows() {
         key_labels.push(s.label(
             &format!("{}\t{keys}", tr(label)),
             TextStyle::Keys,
-            (X0 + 20, y + 12, CW - 40 - 96, 30),
-            p.surface,
-            h,
-        ));
-        key_buttons.push(s.button_icon(
-            tr(T::BtnChange),
-            icons::EDIT,
-            false,
-            (X0 + CW - 20 - 88, y + 10, 88, 32),
-            p.surface,
-            h,
-        ));
-    }
-    let note_y = 74 + Action::ALL.len() as i32 * 52 + 16;
-    let keys_status = s.label(
-        tr(T::NoteHotkeys),
-        TextStyle::Small,
-        (X0, note_y, CW - 170, 44),
-        p.bg,
-        h,
-    );
-    let keys_reset = s.button_icon(
-        tr(T::BtnResetKeys),
-        icons::UNDO,
-        false,
-        (X0 + CW - 150, note_y, 150, 34),
-        p.bg,
-        h,
-    );
-    // --- Keyboard ---------------------------------------------------------
-    let k = PAGE_KEYBOARD;
-    surface.set_page_height(k, KB_HEIGHT);
-    s.label(
-        tr(T::NavKeyboard),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        k,
-    );
-    s.label(
-        tr(T::HeadThaiKeyboard),
-        TextStyle::Section(icons::KEYBOARD),
-        (X0, KB_PICK_Y - 28, CW, 20),
-        p.bg,
-        k,
-    );
-    let kb_detected = s.label(
-        &detected_keyboards_line(),
-        TextStyle::Body,
-        (X0 + 20, KB_PICK_Y + 16, CW - 40, 24),
-        p.surface,
-        k,
-    );
-    s.label(
-        tr(T::NoteKeyboards),
-        TextStyle::Dim,
-        (X0 + 20, KB_PICK_Y + 44, CW - 40, 52),
-        p.surface,
-        k,
-    );
-    s.label(
-        tr(T::HeadWhileTyping),
-        TextStyle::Section(icons::EDIT),
-        (X0, KB_TYPING_Y - 28, CW, 20),
-        p.bg,
-        k,
-    );
-    let kb_row = |top: i32, i: i32| (X0 + 4, top + 4 + i * KB_ROW_H, CW - 8, KB_ROW_H - 4);
-    let kb_addresses = s.toggle_icon(
-        tr(T::RowAddresses),
-        tr(T::SubAddressesShort),
-        icons::WEB_ADDRESSES,
-        kb_row(KB_TYPING_Y, 0),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubAddresses),
-        kb_row(KB_TYPING_Y, 0),
-        true,
-        tr(T::RowAddresses),
-        p.surface,
-        k,
-    );
-    let kb_accents = s.toggle_icon(
-        tr(T::RowHoldAccents),
-        tr(T::SubHoldAccentsShort),
-        icons::HOLD_KEY,
-        kb_row(KB_TYPING_Y, 1),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubHoldAccents),
-        kb_row(KB_TYPING_Y, 1),
-        true,
-        tr(T::RowHoldAccents),
-        p.surface,
-        k,
-    );
-    let kb_shortcuts = s.toggle_icon(
-        tr(T::RowShortcutsEnglish),
-        tr(T::SubShortcutsEnglishShort),
-        icons::SHORTCUTS,
-        kb_row(KB_TYPING_Y, 2),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubShortcutsEnglish),
-        kb_row(KB_TYPING_Y, 2),
-        true,
-        tr(T::RowShortcutsEnglish),
-        p.surface,
-        k,
-    );
-    let kb_ctrl_hold = s.toggle_icon(
-        tr(T::RowCtrlHold),
-        tr(T::SubCtrlHoldShort),
-        icons::KEYBOARD,
-        kb_row(KB_TYPING_Y, 3),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubCtrlHold),
-        kb_row(KB_TYPING_Y, 3),
-        true,
-        tr(T::RowCtrlHold),
-        p.surface,
-        k,
-    );
-    let kb_short_numbers = s.toggle_icon(
-        tr(T::RowShortNumbers),
-        tr(T::SubShortNumbersShort),
-        icons::WEB_ADDRESSES,
-        kb_row(KB_TYPING_Y, 4),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubShortNumbers),
-        kb_row(KB_TYPING_Y, 4),
-        true,
-        tr(T::RowShortNumbers),
-        p.surface,
-        k,
-    );
-    // A row with three choices: title and description left, the choices
-    // right where a toggle's switch would be.
-    let guard_row = |card: i32, i: i32, seg_w: i32, title: T, sub: T, labels: [T; 3]| -> [u16; 3] {
-        let top = card + 4 + i * KB_ROW_H;
-        let text_w = CW - 40 - 3 * seg_w - 16 - 44;
-        s.label(
-            tr(title),
-            TextStyle::Body,
-            (X0 + 20 + 44, top + 12, text_w, 22),
-            p.surface,
+            (0, 0, 400, 26),
+            pane_bg,
             k,
-        );
-        s.label(
-            tr(sub),
-            TextStyle::Small,
-            (X0 + 20 + 44, top + 34, text_w, 36),
-            p.surface,
-            k,
-        );
-        let x = X0 + CW - 20 - 3 * seg_w;
-        labels
-            .iter()
-            .enumerate()
-            .map(|(j, label)| {
-                s.segment(
-                    tr(*label),
-                    j == 0,
-                    (x + j as i32 * seg_w, top + 18, seg_w, 32),
-                    p.inset,
-                    k,
-                )
-            })
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap_or([0; 3])
-    };
-    s.label(
-        tr(T::HeadSwitching),
-        TextStyle::Section(icons::LANGUAGE_SWITCH),
-        (X0, KB_SWITCH_Y - 28, CW, 20),
-        p.bg,
-        k,
-    );
-    let kb_grave = s.toggle_icon(
-        tr(T::RowGrave),
-        tr(T::SubGraveShort),
-        icons::LANGUAGE_SWITCH,
-        kb_row(KB_SWITCH_Y, 0),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubGrave),
-        kb_row(KB_SWITCH_Y, 0),
-        true,
-        tr(T::RowGrave),
-        p.surface,
-        k,
-    );
-    let kb_guard = s.toggle_icon(
-        tr(T::RowGuardSwitch),
-        tr(T::SubGuardSwitchShort),
-        icons::UNDO,
-        kb_row(KB_SWITCH_Y, 1),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubGuardSwitch),
-        kb_row(KB_SWITCH_Y, 1),
-        true,
-        tr(T::RowGuardSwitch),
-        p.surface,
-        k,
-    );
-    let kb_caps_mode = guard_row(
-        KB_SWITCH_Y,
-        2,
-        KB_CAPS_SEG_W,
-        T::RowCapsMode,
-        T::SubCapsMode,
-        [T::CapsModeOff, T::CapsModeTap, T::CapsModeDisabled],
-    );
-    let kb_caps_hold = guard_row(
-        KB_SWITCH_Y,
-        3,
-        KB_SEG_W,
-        T::RowCapsHold,
-        T::SubCapsHold,
-        [T::HoldShort, T::HoldMedium, T::HoldLong],
-    );
-    // Windows' own switch key, and (only for the grave key, which this app
-    // types) a warning with the fix.
-    let win_top = KB_SWITCH_Y + 4 + 4 * KB_ROW_H;
-    let win_btn_w = 150;
-    let win_text_w = CW - 40 - 44 - win_btn_w - 16;
-    let kb_win_key = s.label(
-        "",
-        TextStyle::Body,
-        (X0 + 20 + 44, win_top + 12, win_text_w, 22),
-        p.surface,
-        k,
-    );
-    let kb_win_warn = s.label(
-        tr(T::WarnSwitchGrave),
-        TextStyle::Small,
-        (X0 + 20 + 44, win_top + 34, win_text_w, 30),
-        p.surface,
-        k,
-    );
-    let kb_win_fix = s.button(
-        tr(T::BtnUseAltShift),
-        false,
-        (X0 + CW - 20 - win_btn_w, win_top + 18, win_btn_w, 32),
-        p.surface,
-        k,
-    );
-    s.label(
-        tr(T::HeadStateKeys),
-        TextStyle::Section(icons::SHORTCUTS),
-        (X0, KB_KEYS_Y - 28, CW, 20),
-        p.bg,
-        k,
-    );
-    let kb_password_tag = s.toggle_icon(
-        tr(T::RowPasswordTag),
-        tr(T::SubPasswordTagShort),
-        icons::PRIVACY,
-        kb_row(KB_KEYS_Y, 0),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubPasswordTag),
-        kb_row(KB_KEYS_Y, 0),
-        true,
-        tr(T::RowPasswordTag),
-        p.surface,
-        k,
-    );
-    let kb_numlock = guard_row(
-        KB_KEYS_Y,
-        1,
-        KB_SEG_W,
-        T::RowNumLock,
-        T::SubNumLock,
-        [T::GuardOff, T::GuardWarn, T::GuardFix],
-    );
-    let kb_insert = guard_row(
-        KB_KEYS_Y,
-        2,
-        KB_SEG_W,
-        T::RowInsertKey,
-        T::SubInsertKey,
-        [T::GuardOff, T::GuardWarn, T::GuardBlock],
-    );
-    s.label(
-        tr(T::HeadDevices),
-        TextStyle::Section(icons::SCANNER),
-        (X0, KB_DEV_Y - 28, CW, 20),
-        p.bg,
-        k,
-    );
-    let kb_scanner = s.toggle_icon(
-        tr(T::RowScanner),
-        tr(T::SubScannerShort),
-        icons::SCANNER,
-        kb_row(KB_DEV_Y, 0),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubScanner),
-        kb_row(KB_DEV_Y, 0),
-        true,
-        tr(T::RowScanner),
-        p.surface,
-        k,
-    );
-    let kb_fake = s.toggle_icon(
-        tr(T::RowFakeKeyboard),
-        tr(T::SubFakeKeyboardShort),
-        icons::SHIELD,
-        kb_row(KB_DEV_Y, 1),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubFakeKeyboard),
-        kb_row(KB_DEV_Y, 1),
-        true,
-        tr(T::RowFakeKeyboard),
-        p.surface,
-        k,
-    );
-    s.label(
-        tr(T::HeadComfort),
-        TextStyle::Section(icons::ON_SCREEN),
-        (X0, KB_SHOW_Y - 28, CW, 20),
-        p.bg,
-        k,
-    );
-    let kb_show_keys = s.toggle_icon(
-        tr(T::RowShowKeys),
-        tr(T::SubShowKeysShort),
-        icons::ON_SCREEN,
-        kb_row(KB_SHOW_Y, 0),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubShowKeys),
-        kb_row(KB_SHOW_Y, 0),
-        true,
-        tr(T::RowShowKeys),
-        p.surface,
-        k,
-    );
-    let kb_rest = s.toggle_icon(
-        tr(T::RowRest),
-        tr(T::SubRestShort),
-        icons::REST,
-        kb_row(KB_SHOW_Y, 1),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubRest),
-        kb_row(KB_SHOW_Y, 1),
-        true,
-        tr(T::RowRest),
-        p.surface,
-        k,
-    );
-    s.label(
-        tr(T::HeadCaret),
-        TextStyle::Section(icons::CURSOR_HINTS),
-        (X0, KB_CARET_Y - 28, CW, 20),
-        p.bg,
-        k,
-    );
-    let kb_caret_list = s.toggle_icon(
-        tr(T::RowCaretList),
-        tr(T::SubCaretListShort),
-        icons::SEARCH,
-        kb_row(KB_CARET_Y, 0),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubCaretList),
-        kb_row(KB_CARET_Y, 0),
-        true,
-        tr(T::RowCaretList),
-        p.surface,
-        k,
-    );
-    let kb_ghosts = s.toggle_icon(
-        tr(T::RowGhosts),
-        tr(T::SubGhostsShort),
-        icons::MATH,
-        kb_row(KB_CARET_Y, 1),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubGhosts),
-        kb_row(KB_CARET_Y, 1),
-        true,
-        tr(T::RowGhosts),
-        p.surface,
-        k,
-    );
-    let kb_cycle = s.toggle_icon(
-        tr(T::RowCycleChars),
-        tr(T::SubCycleCharsShort),
-        icons::REFRESH,
-        kb_row(KB_CARET_Y, 2),
-        p.surface,
-        k,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubCycleChars),
-        kb_row(KB_CARET_Y, 2),
-        true,
-        tr(T::RowCycleChars),
-        p.surface,
-        k,
-    );
-
-    // --- Tools ------------------------------------------------------------
-    let t = PAGE_TOOLS;
-    surface.set_page_height(t, TOOLS_HEIGHT);
-    s.label(tr(T::NavTools), TextStyle::Title, (X0, 18, CW, 36), p.bg, t);
-    let tool_w = (CW - 32 - 8) / 2;
-    let tool = |i: i32, label: T, icon: char| {
-        s.button_icon(
-            tr(label),
-            icon,
-            false,
-            (
-                X0 + 16 + (i % 2) * (tool_w + 8),
-                TOOLS_Y + 16 + (i / 2) * 48,
-                tool_w,
-                40,
-            ),
-            p.surface,
-            t,
-        )
-    };
-    let tools_clean = tool(0, T::ToolClean, icons::TOOL_CLEAN);
-    let tools_test = tool(1, T::ToolTest, icons::TOOL_TEST);
-    let tools_map = tool(2, T::KeyMapTitle, icons::TOOL_MAP);
-    let tools_practice = tool(3, T::PracticeTitle, icons::TOOL_PRACTICE);
-    s.label(
-        tr(T::HeadHealth),
-        TextStyle::Section(icons::HEALTH),
-        (X0, HEALTH_Y - 28, CW - 160, 20),
-        p.bg,
-        t,
-    );
-    let health_again = s.button_icon(
-        tr(T::BtnCheckAgain),
-        icons::REFRESH,
-        false,
-        (X0 + CW - 140, HEALTH_Y - 36, 140, 30),
-        p.bg,
-        t,
-    );
-    let checks = crate::health::run();
-    let mut health_status = [0u16; crate::health::COUNT];
-    let mut health_fix = [0u16; crate::health::COUNT];
-    for (i, check) in checks.iter().enumerate().take(crate::health::COUNT) {
-        let top = HEALTH_Y + 4 + i as i32 * ROW_H;
-        let text_w = CW - 56 - 160;
-        s.label(
-            tr(check.title),
-            TextStyle::Body,
-            (X0 + 56, top + 8, text_w, 22),
-            p.surface,
-            t,
-        );
-        health_status[i] = s.label(
-            "",
-            TextStyle::Small,
-            (X0 + 56, top + 30, text_w, 30),
-            p.surface,
-            t,
-        );
-        health_fix[i] = s.button(
-            "",
-            false,
-            (X0 + CW - 16 - 140, top + 14, 140, 34),
-            p.surface,
-            t,
-        );
+        ));
+        key_buttons.push(s.button(tr(T::BtnChange), false, (0, 0, 88, 30), pane_bg, k));
     }
-
-    // --- Learned words ----------------------------------------------------
-    let l = PAGE_LEARNED;
-    surface.set_page_height(l, LEARNED_HEIGHT);
-    s.label(
-        tr(T::NavLearned),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        l,
-    );
-    s.label(
-        tr(T::LearnedIntro),
-        TextStyle::Dim,
-        (X0, 58, CW, 40),
-        p.bg,
-        l,
-    );
-    let learned_table = s.table(
-        &[(tr(T::ColWord), 330), (tr(T::ColKeyboard), 150)],
-        (X0, 102, CW, 196),
-        l,
-    );
-    s.label(
-        tr(T::ColWord),
-        TextStyle::Small,
-        (X0, 310, 150, 18),
-        p.bg,
-        l,
-    );
-    let learned_word = s.line_edit("", (X0 + 4, 334, LEARNED_WORD_W, 24), l);
-    let learned_add = s.button_icon(
-        tr(T::BtnAddWord),
-        icons::ADD,
-        true,
-        (X0 + LEARNED_WORD_W + 16, 330, 100, 34),
-        p.bg,
-        l,
-    );
-    let learned_remove = s.button_icon(
-        tr(T::BtnRemoveApp),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 128 - 8 - 112, 404, 112, 34),
-        p.bg,
-        l,
-    );
-    let learned_status = s.label("", TextStyle::Small, (X0, 372, CW, 22), p.bg, l);
-    let import_learned = s.button_icon(
-        tr(T::BtnImport),
-        icons::IMPORT,
-        false,
-        (X0, 404, 100, 34),
-        p.bg,
-        l,
-    );
-    let export_learned = s.button_icon(
-        tr(T::BtnExport),
-        icons::EXPORT,
-        false,
-        (X0 + 106, 404, 100, 34),
-        p.bg,
-        l,
-    );
-    let clear_learned = s.button_icon(
-        tr(T::BtnClearAll),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 128, 404, 128, 34),
-        p.bg,
-        l,
-    );
-    let folder_label = s.label(
-        "",
-        TextStyle::Small,
-        (X0 + 16, 466, CW - 340, 36),
-        p.surface,
-        l,
-    );
-    let sync_folder = s.button_icon(
-        tr(T::BtnSyncFolder),
-        icons::FOLDER,
-        false,
-        (X0 + CW - 16 - 126 - 8 - 150, 463, 150, 34),
-        p.bg,
-        l,
-    );
-    let this_pc = s.button_icon(
-        tr(T::BtnThisPc),
-        icons::APPS,
-        false,
-        (X0 + CW - 16 - 126, 463, 126, 34),
-        p.bg,
-        l,
-    );
-    let sync_settings = s.toggle_icon(
-        tr(T::RowSyncSettings),
-        tr(T::SubSyncSettingsShort),
-        icons::FOLDER,
-        (X0 + 4, 528, CW - 8, 64),
-        p.surface,
-        l,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubSyncSettings),
-        (X0 + 4, 528, CW - 8, 64),
-        true,
-        tr(T::RowSyncSettings),
-        p.surface,
-        l,
-    );
-    s.label(
-        tr(T::HeadRememberedLines),
-        TextStyle::Section(icons::TAB_COMPLETE),
-        (X0, 618, CW, 20),
-        p.bg,
-        l,
-    );
-    let phrases_table = s.table(&[(tr(T::ColLine), CW - 20)], (X0, 648, CW, 172), l);
-    let phrases_status = s.label("", TextStyle::Small, (X0, 836, CW - 256, 22), p.bg, l);
-    let phrases_remove = s.button_icon(
-        tr(T::BtnRemoveApp),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 128 - 8 - 112, 830, 112, 34),
-        p.bg,
-        l,
-    );
-    let phrases_clear = s.button_icon(
-        tr(T::BtnClearAll),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 128, 830, 128, 34),
-        p.bg,
-        l,
+    let keys_status = s.label(tr(T::NoteHotkeys), TextStyle::Small, (0, 0, 400, 24), pane_bg, k);
+    let keys_reset = s.button(tr(T::BtnResetKeys), false, (0, 0, 120, 30), pane_bg, k);
+    let sec_thai_on = s.label(tr(T::HeadThaiOn), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, k);
+    let kb_shortcuts = build_switch_row(
+        s,
+        T::RowShortcutsEnglish,
+        T::SubShortcutsEnglishShort,
+        Some(T::SubShortcutsEnglish),
+        k,
     );
 
-    // --- Recent messages ----------------------------------------------------
-    let m = PAGE_ACTIVITY;
-    s.label(
-        tr(T::NavActivity),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        m,
-    );
-    s.label(
-        tr(T::ActivityIntro),
-        TextStyle::Dim,
-        (X0, 58, CW, 40),
-        p.bg,
-        m,
-    );
-    let activity_table = s.table(
-        &[
-            (tr(T::ColWhen), 56),
-            (tr(T::ColKind), 84),
-            (tr(T::ColMessage), 340),
-        ],
-        (X0, 108, CW, 282),
-        m,
-    );
-    let activity_clear = s.button_icon(
-        tr(T::BtnClearAll),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 136, 402, 136, 34),
-        p.bg,
-        m,
-    );
-    let activity_status = s.label("", TextStyle::Small, (X0, 408, CW - 150, 22), p.bg, m);
-    let activity_keep = s.toggle_icon(
-        tr(T::RowKeepMessages),
-        tr(T::SubKeepMessages),
-        icons::HISTORY,
-        (X0 + 4, 452, CW - 8, 64),
-        p.surface,
-        m,
-    );
-    s.set_checked(activity_keep, righttype::notice::keeping());
+    let adv_keyboard = s.fold_header(&adv_header_label(6), false, (0, 0, 400, 44), pane_bg, k);
+    let kb_accents = build_switch_row(s, T::RowHoldAccents, T::SubHoldAccentsShort, Some(T::SubHoldAccents), k);
+    let kb_ctrl_hold = build_switch_row(s, T::RowCtrlHold, T::SubCtrlHoldShort, Some(T::SubCtrlHold), k);
+    let kb_numlock_title = s.label(tr(T::RowNumLock), TextStyle::Body, (0, 0, 300, 22), pane_bg, k);
+    let kb_numlock_sub = s.label(tr(T::SubNumLock), TextStyle::Small, (0, 0, 300, 20), pane_bg, k);
+    let kb_numlock = [
+        s.segment(tr(T::GuardOff), true, (0, 0, 68, 28), p.inset, k),
+        s.segment(tr(T::GuardWarn), false, (0, 0, 68, 28), p.inset, k),
+        s.segment(tr(T::GuardFix), false, (0, 0, 68, 28), p.inset, k),
+    ];
+    let kb_insert_title = s.label(tr(T::RowInsertKey), TextStyle::Body, (0, 0, 300, 22), pane_bg, k);
+    let kb_insert_sub = s.label(tr(T::SubInsertKey), TextStyle::Small, (0, 0, 300, 20), pane_bg, k);
+    let kb_insert = [
+        s.segment(tr(T::GuardOff), true, (0, 0, 68, 28), p.inset, k),
+        s.segment(tr(T::GuardWarn), false, (0, 0, 68, 28), p.inset, k),
+        s.segment(tr(T::GuardBlock), false, (0, 0, 68, 28), p.inset, k),
+    ];
+    let kb_scanner = build_switch_row(s, T::RowScanner, T::SubScannerShort, Some(T::SubScanner), k);
+    let kb_fake = build_switch_row(s, T::RowFakeKeyboard, T::SubFakeKeyboardShort, Some(T::SubFakeKeyboard), k);
 
-    // --- Snippets -----------------------------------------------------------
-    let n = PAGE_SNIPPETS;
-    s.label(
-        tr(T::NavSnippets),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        n,
+    // --- Page 4: Switching language ----------------------------------------
+    let swp = PAGE_SWITCHING;
+    let switching_title = s.label(tr(T::NavSwitching), TextStyle::Title, (0, 0, 400, 36), pane_bg, swp);
+    let switching_state = s.label("", TextStyle::State, (0, 0, 400, 24), pane_bg, swp);
+    let sec_caps_key = s.label(tr(T::HeadCapsKey), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, swp);
+    let kb_caps_title = s.label(tr(T::RowCapsMode), TextStyle::Body, (0, 0, 300, 22), pane_bg, swp);
+    let kb_caps_sub = s.label(tr(T::SubCapsMode), TextStyle::Small, (0, 0, 300, 20), pane_bg, swp);
+    let caps_mode_idx = CAPS_MODES
+        .iter()
+        .position(|&m| m == hook::caps_mode())
+        .unwrap_or(0);
+    let kb_caps_menu = s.menu_button(build_caps_items(), caps_mode_idx, (0, 0, 200, 30), pane_bg, swp);
+    let kb_caps_hold_title = s.label(tr(T::RowCapsHold), TextStyle::Body, (0, 0, 300, 22), pane_bg, swp);
+    let kb_caps_hold_sub = s.label(tr(T::SubCapsHold), TextStyle::Small, (0, 0, 300, 20), pane_bg, swp);
+    let kb_caps_hold = [
+        s.segment(tr(T::HoldShort), true, (0, 0, 68, 28), p.inset, swp),
+        s.segment(tr(T::HoldMedium), false, (0, 0, 68, 28), p.inset, swp),
+        s.segment(tr(T::HoldLong), false, (0, 0, 68, 28), p.inset, swp),
+    ];
+    let sec_stray_switch = s.label(
+        tr(T::HeadStraySwitch),
+        TextStyle::BodyStrong,
+        (0, 0, 300, 22),
+        pane_bg,
+        swp,
     );
-    s.label(
-        tr(T::SnippetsIntro),
-        TextStyle::Dim,
-        (X0, 58, CW, 40),
-        p.bg,
-        n,
+    let kb_guard = build_switch_row(
+        s,
+        T::RowGuardSwitch,
+        T::SubGuardSwitchShort,
+        Some(T::SubGuardSwitch),
+        swp,
     );
+    let initial_warn = show_switch_warning(crate::health::windows_switch_key(), hook::grave_types());
+    let adv_switching = s.fold_header(&adv_header_label(2), initial_warn, (0, 0, 400, 44), pane_bg, swp);
+    let kb_grave = build_switch_row(s, T::RowGrave, T::SubGraveShort, Some(T::SubGrave), swp);
+    let kb_win_warn_title = s.label(
+        tr(T::RowSwitchWarningTitle),
+        TextStyle::WarningTitle,
+        (0, 0, 300, 22),
+        p.attention_fill,
+        swp,
+    );
+    let kb_win_warn_sub = s.label(
+        tr(T::RowSwitchWarningSub),
+        TextStyle::WarningBody,
+        (0, 0, 300, 22),
+        p.attention_fill,
+        swp,
+    );
+    let kb_win_fix = s.button(tr(T::BtnUseAltShift), false, (0, 0, 140, 30), p.attention_fill, swp);
+    let kb_win_key = s.label("", TextStyle::Dim, (0, 0, 400, 22), pane_bg, swp);
+
+    // --- Page 5: Your words and apps ---------------------------------------
+    let wp = PAGE_WORDS;
+    let words_title = s.label(tr(T::NavWordsApps), TextStyle::Title, (0, 0, 400, 36), pane_bg, wp);
+    let words_state = s.label("", TextStyle::State, (0, 0, 400, 24), pane_bg, wp);
+    let words_tabs = [
+        s.segment(tr(T::NavLearned), true, (0, 0, 150, 34), p.inset, wp),
+        s.segment(tr(T::NavSnippets), false, (0, 0, 150, 34), p.inset, wp),
+        s.segment(tr(T::NavBlocked), false, (0, 0, 150, 34), p.inset, wp),
+    ];
+    let words_tab_desc = s.label(tr(T::LearnedIntro), TextStyle::Small, (0, 0, 500, 36), pane_bg, wp);
+
+    // Tab 0: Learned words + Remembered lines
+    let learned_table = s.table(&[(tr(T::ColWord), 340), (tr(T::ColKeyboard), 150)], (0, 0, 500, 196), wp);
+    let learned_word_lbl = s.label(tr(T::ColWord), TextStyle::Small, (0, 0, 150, 18), pane_bg, wp);
+    let learned_word = s.line_edit("", (0, 0, 240, 24), wp);
+    let learned_add = s.button_icon(tr(T::BtnAddWord), icons::ADD, true, (0, 0, 92, 30), pane_bg, wp);
+    let import_learned = s.button_icon(tr(T::BtnImport), icons::IMPORT, false, (0, 0, 98, 30), pane_bg, wp);
+    let export_learned = s.button_icon(tr(T::BtnExport), icons::EXPORT, false, (0, 0, 98, 30), pane_bg, wp);
+    let learned_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 96, 30), pane_bg, wp);
+    let clear_learned = s.button_icon(tr(T::BtnClearAll), icons::REMOVE, false, (0, 0, 114, 30), pane_bg, wp);
+    let learned_status = s.label("", TextStyle::Small, (0, 0, 400, 22), pane_bg, wp);
+    let sec_phrases = s.label(tr(T::HeadRememberedLines), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, wp);
+    let phrases_table = s.table(&[(tr(T::ColLine), 500)], (0, 0, 500, 168), wp);
+    let phrases_status = s.label("", TextStyle::Small, (0, 0, 400, 22), pane_bg, wp);
+    let phrases_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 100, 30), pane_bg, wp);
+    let phrases_clear = s.button_icon(tr(T::BtnClearAll), icons::REMOVE, false, (0, 0, 116, 30), pane_bg, wp);
+
+    // Tab 1: Snippets
     let snip_table = s.table(
         &[
             (tr(T::ColTrigger), 110),
             (tr(T::ColText), 270),
             (tr(T::ColKeyboard), 110),
         ],
-        (X0, 102, CW, 210),
-        n,
+        (0, 0, 500, 196),
+        wp,
     );
-    s.label(
-        tr(T::ColTrigger),
-        TextStyle::Small,
-        (X0, 324, 150, 18),
-        p.bg,
-        n,
-    );
-    let snip_trigger = s.line_edit("", (X0 + 4, 348, 142, 24), n);
-    s.label(
-        tr(T::ColText),
-        TextStyle::Small,
-        (X0 + 160, 324, CW - 160, 18),
-        p.bg,
-        n,
-    );
-    let snip_text = s.edit("", (X0 + 164, 348, CW - 168 - 126, 60), n);
-    let snip_date = s.button_icon(
-        tr(T::BtnInsertDate),
-        icons::CALENDAR,
-        false,
-        (X0 + CW - 120, 348, 120, 32),
-        p.bg,
-        n,
-    );
-    let mut snip_scope = [0u16; 4];
-    let mut left = X0 + 4;
-    for (i, key) in [T::ScopeThai, T::ScopeEnglish, T::ScopeEither, T::ScopeTypo]
-        .iter()
-        .enumerate()
-    {
-        snip_scope[i] = s.segment(
-            tr(*key),
-            i == 0,
-            (left, 426, SNIP_SCOPE_WIDTHS[i], 32),
-            p.inset,
-            n,
-        );
-        left += SNIP_SCOPE_WIDTHS[i];
-    }
-    let snip_save = s.button_icon(
-        tr(T::BtnSaveSnippet),
-        icons::SAVE,
-        true,
-        (X0, 472, 130, 34),
-        p.bg,
-        n,
-    );
-    let snip_remove = s.button_icon(
-        tr(T::BtnRemoveApp),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 110, 472, 110, 34),
-        p.bg,
-        n,
-    );
-    let snip_status = s.label("", TextStyle::Small, (X0, 514, CW, 22), p.bg, n);
-    s.label(
-        tr(T::SnippetsNote),
-        TextStyle::Small,
-        (X0, 540, CW, 110),
-        p.bg,
-        n,
-    );
+    let snip_trigger_lbl = s.label(tr(T::ColTrigger), TextStyle::Small, (0, 0, 150, 18), pane_bg, wp);
+    let snip_trigger = s.line_edit("", (0, 0, 200, 24), wp);
+    let snip_text_lbl = s.label(tr(T::ColText), TextStyle::Small, (0, 0, 150, 18), pane_bg, wp);
+    let snip_text = s.edit("", (0, 0, 400, 60), wp);
+    let snip_scope_lbl = s.label(tr(T::ColKeyboard), TextStyle::Body, (0, 0, 160, 22), pane_bg, wp);
+    let snip_scope = [
+        s.segment(tr(T::ScopeThai), true, (0, 0, 74, 28), p.inset, wp),
+        s.segment(tr(T::ScopeEnglish), false, (0, 0, 88, 28), p.inset, wp),
+        s.segment(tr(T::ScopeEither), false, (0, 0, 64, 28), p.inset, wp),
+        s.segment(tr(T::ScopeTypo), false, (0, 0, 74, 28), p.inset, wp),
+    ];
+    let snip_date = s.button_icon(tr(T::BtnInsertDate), icons::CALENDAR, false, (0, 0, 120, 30), pane_bg, wp);
+    let snip_save = s.button_icon(tr(T::BtnSaveSnippet), icons::SAVE, true, (0, 0, 126, 30), pane_bg, wp);
+    let snip_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 100, 30), pane_bg, wp);
+    let snip_status = s.label("", TextStyle::Small, (0, 0, 400, 22), pane_bg, wp);
+    let snip_note = s.label(tr(T::SnippetsNote), TextStyle::Small, (0, 0, 500, 44), pane_bg, wp);
 
-    // --- Apps: a table of every app with a mode of its own ------------------
-    let b = PAGE_BLOCKED;
-    s.label(
-        tr(T::NavBlocked),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        b,
-    );
-    s.label(tr(T::AppsIntro), TextStyle::Dim, (X0, 58, CW, 40), p.bg, b);
+    // Tab 2: Ignored apps
     let apps_table = s.table(
         &[
-            (tr(T::ColApp), 150),
-            (tr(T::ColMode), 104),
-            (tr(T::ColKeyboard), 110),
-            (tr(T::ColSetBy), 120),
-            (tr(T::ColWhere), 190),
+            (tr(T::ColApp), 130),
+            (tr(T::ColMode), 96),
+            (tr(T::ColKeyboard), 104),
+            (tr(T::ColSetBy), 114),
+            (tr(T::ColWhere), 170),
         ],
-        (X0, 102, CW, 232),
-        b,
+        (0, 0, 500, 220),
+        wp,
     );
-    let seg_w = CW / 5;
-    let mut app_seg = [0u16; 5];
-    for (i, mode) in APP_MODE_CHOICES.iter().enumerate() {
-        app_seg[i] = s.segment_icon(
-            tr(crate::tray::app_mode_name(*mode)),
-            [
-                icons::MODE_AUTO,
-                icons::MODE_SUGGEST,
-                icons::MODE_MANUAL,
-                icons::MODE_CODE,
-                icons::MODE_OFF,
-            ][i],
-            i == 0,
-            (X0 + 4 + i as i32 * seg_w, 346, seg_w - 2, 32),
-            p.inset,
-            b,
-        );
-    }
-    let apps_add = s.button_icon(
-        tr(T::BtnAddApp),
-        icons::ADD,
-        false,
-        (X0, 392, 210, 34),
-        p.bg,
-        b,
-    );
-    let apps_keep = s.button_icon(
-        tr(T::BtnKeepMode),
-        icons::PIN,
-        false,
-        (X0 + 216, 392, 150, 34),
-        p.bg,
-        b,
-    );
-    let apps_remove = s.button_icon(
-        tr(T::BtnRemoveApp),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 120, 392, 120, 34),
-        p.bg,
-        b,
-    );
-    let apps_status = s.label("", TextStyle::Small, (X0, 432, CW, 22), p.bg, b);
-    s.label(
-        tr(T::BlockedAlways),
-        TextStyle::Small,
-        (X0, 458, CW, 40),
-        p.bg,
-        b,
-    );
-    let predict = s.toggle_icon(
-        tr(T::RowPredict),
-        tr(T::SubPredictShort),
-        icons::GUESS,
-        (X0 + 4, PREDICT_Y + 4, CW - 136, 68),
-        p.surface,
-        b,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubPredict),
-        (X0 + 4, PREDICT_Y + 4, CW - 136, 68),
-        true,
-        tr(T::RowPredict),
-        p.surface,
-        b,
-    );
-    let clear_habits = s.button_icon(
-        tr(T::BtnClearHabits),
-        icons::REMOVE,
-        false,
-        (X0 + CW - 116, PREDICT_Y + 21, 100, 34),
-        p.surface,
-        b,
-    );
+    let app_seg = [
+        s.segment_icon(tr(crate::tray::app_mode_name(APP_MODE_CHOICES[0])), icons::MODE_AUTO, true, (0, 0, 96, 34), p.inset, wp),
+        s.segment_icon(tr(crate::tray::app_mode_name(APP_MODE_CHOICES[1])), icons::MODE_SUGGEST, false, (0, 0, 96, 34), p.inset, wp),
+        s.segment_icon(tr(crate::tray::app_mode_name(APP_MODE_CHOICES[2])), icons::MODE_MANUAL, false, (0, 0, 96, 34), p.inset, wp),
+        s.segment_icon(tr(crate::tray::app_mode_name(APP_MODE_CHOICES[3])), icons::MODE_CODE, false, (0, 0, 96, 34), p.inset, wp),
+        s.segment_icon(tr(crate::tray::app_mode_name(APP_MODE_CHOICES[4])), icons::MODE_OFF, false, (0, 0, 96, 34), p.inset, wp),
+    ];
+    let apps_status = s.label("", TextStyle::Small, (0, 0, 500, 22), pane_bg, wp);
+    let apps_add = s.button_icon(tr(T::BtnAddApp), icons::ADD, false, (0, 0, 200, 30), pane_bg, wp);
+    let apps_keep = s.button_icon(tr(T::BtnKeepMode), icons::PIN, false, (0, 0, 140, 30), pane_bg, wp);
+    let apps_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 110, 30), pane_bg, wp);
+    let apps_blocked_note = s.label(tr(T::BlockedAlways), TextStyle::Small, (0, 0, 500, 36), pane_bg, wp);
 
-    // --- Privacy ----------------------------------------------------------
-    let a = PAGE_ABOUT;
-    s.label(
-        tr(T::HeadPrivacy),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        a,
-    );
+    // --- Page 6: Tools -----------------------------------------------------
+    let tp = PAGE_TOOLS;
+    let tools_title = s.label(tr(T::NavTools), TextStyle::Title, (0, 0, 400, 36), pane_bg, tp);
+    let tools_state = s.label("", TextStyle::State, (0, 0, 400, 24), pane_bg, tp);
+    let sec_your_kb = s.label(tr(T::HeadYourKeyboard), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, tp);
+    let tool_clean_title = s.label(tr(T::RowToolClean), TextStyle::Body, (0, 0, 240, 22), pane_bg, tp);
+    let tool_clean_sub = s.label(tr(T::SubToolClean), TextStyle::Small, (0, 0, 240, 20), pane_bg, tp);
+    let tools_clean = s.button(tr(T::BtnLockKeys), false, (0, 0, 108, 30), pane_bg, tp);
+    let tool_test_title = s.label(tr(T::RowToolTest), TextStyle::Body, (0, 0, 240, 22), pane_bg, tp);
+    let tool_test_sub = s.label(tr(T::SubToolTest), TextStyle::Small, (0, 0, 240, 20), pane_bg, tp);
+    let tools_test = s.button(tr(T::BtnOpen), false, (0, 0, 92, 30), pane_bg, tp);
+    let tool_map_title = s.label(tr(T::RowToolMap), TextStyle::Body, (0, 0, 240, 22), pane_bg, tp);
+    let tool_map_sub = s.label(tr(T::SubToolMap), TextStyle::Small, (0, 0, 240, 20), pane_bg, tp);
+    let tools_map = s.button(tr(T::BtnOpen), false, (0, 0, 92, 30), pane_bg, tp);
+    let tool_practice_title = s.label(tr(T::RowToolPractice), TextStyle::Body, (0, 0, 240, 22), pane_bg, tp);
+    let tool_practice_sub = s.label(tr(T::SubToolPractice), TextStyle::Small, (0, 0, 240, 20), pane_bg, tp);
+    let tools_practice = s.button(tr(T::BtnOpen), false, (0, 0, 92, 30), pane_bg, tp);
 
-    // Card 1: Software info & Github link
-    s.label(
-        "RightType",
-        TextStyle::BodyStrong,
-        (X0 + 20, AB_CARD1_Y + 12, 280, 22),
-        p.surface,
-        a,
-    );
-    s.label(
-        tr(T::PrivacyLicense),
-        TextStyle::Dim,
-        (X0 + 20, AB_CARD1_Y + 36, 320, 20),
-        p.surface,
-        a,
-    );
-    let link_github = s.button_icon(
-        tr(T::BtnGitHub),
-        icons::OPEN_LINK,
-        false,
-        (X0 + CW - 110, AB_CARD1_Y + 17, 94, 32),
-        p.surface,
-        a,
-    );
-
-    // Card 2: Privacy promises
-    for (i, (head, sub)) in [
-        (T::Privacy1, T::SubPrivacy1),
-        (T::Privacy2, T::SubPrivacy2),
-        (T::Privacy3, T::SubPrivacy3),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let y = AB_CARD2_Y + 8 + i as i32 * 58;
-        s.label(
-            tr(*head),
-            TextStyle::BodyStrong,
-            (X0 + 64, y + 6, CW - 84, 22),
-            p.surface,
-            a,
-        );
-        s.label(
-            tr(*sub),
-            TextStyle::Dim,
-            (X0 + 64, y + 28, CW - 84, 20),
-            p.surface,
-            a,
-        );
+    let sec_health = s.label(tr(T::HeadHealth), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, tp);
+    let health_again = s.button_icon(tr(T::BtnCheckAgain), icons::REFRESH, false, (0, 0, 136, 30), pane_bg, tp);
+    let init_checks = crate::health::run();
+    let mut health_title = [0u16; crate::health::COUNT];
+    let mut health_status = [0u16; crate::health::COUNT];
+    let mut health_fix = [0u16; crate::health::COUNT];
+    for (i, check) in init_checks.iter().enumerate().take(crate::health::COUNT) {
+        let style = if check.ok { TextStyle::Body } else { TextStyle::WarningTitle };
+        health_title[i] = s.label(tr(check.title), style, (0, 0, 300, 22), pane_bg, tp);
+        health_status[i] = s.label(&check.status, TextStyle::Small, (0, 0, 300, 22), pane_bg, tp);
+        let fix_lbl = check.fix.as_ref().map(|(l, _)| tr(*l)).unwrap_or("");
+        health_fix[i] = s.button(fix_lbl, false, (0, 0, 128, 30), pane_bg, tp);
     }
 
-    // Card 3: Updates
-    s.label(
-        tr(T::HeadUpdates),
-        TextStyle::BodyStrong,
-        (X0 + 20, AB_CARD3_Y + 14, 250, 22),
-        p.surface,
-        a,
-    );
-    s.label(
-        tr(T::AboutUpdates),
-        TextStyle::Dim,
-        (X0 + 20, AB_CARD3_Y + 38, CW - 200, 40),
-        p.surface,
-        a,
-    );
-    let check_updates = s.button_icon(
-        tr(T::BtnCheckUpdates),
-        icons::REFRESH,
-        false,
-        (X0 + CW - 172, AB_CARD3_Y + 20, 156, 32),
-        p.surface,
-        a,
-    );
+    let sec_stats = s.label(tr(T::TrayStats).trim_end_matches('…'), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, tp);
+    let stats_title = s.label(tr(T::RowToolStats), TextStyle::Body, (0, 0, 260, 22), pane_bg, tp);
+    let stats_sub = s.label(tr(T::SubToolStats), TextStyle::Small, (0, 0, 260, 22), pane_bg, tp);
+    let tools_stats = s.button(tr(T::BtnOpen), false, (0, 0, 88, 30), pane_bg, tp);
+    let tools_by_app = s.button(tr(T::ByAppButton), false, (0, 0, 96, 30), pane_bg, tp);
 
-    // Card 4: Crash recovery toggle
-    let restart = s.toggle_icon(
-        tr(T::RowRestart),
-        tr(T::SubRestartShort),
-        icons::RESTART,
-        (X0 + 4, RESTART_Y + 4, CW - 8, 60),
-        p.surface,
-        a,
-    );
-    s.info_after(
-        tr(T::InfoMore),
-        tr(T::SubRestart),
-        (X0 + 4, RESTART_Y + 4, CW - 8, 60),
-        true,
-        tr(T::RowRestart),
-        p.surface,
-        a,
-    );
-    let sp = PAGE_SPONSOR;
+    // --- Page 7: Privacy ---------------------------------------------------
+    let pr = PAGE_PRIVACY;
+    let privacy_title = s.label(tr(T::NavAbout), TextStyle::Title, (0, 0, 400, 36), pane_bg, pr);
+    let privacy_state = s.label(tr(T::StatePrivacy), TextStyle::State, (0, 0, 400, 24), pane_bg, pr);
+    let sec_promises = s.label(tr(T::HeadPromises), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, pr);
+    let priv1_title = s.label(tr(T::Privacy1), TextStyle::Body, (0, 0, 300, 22), pane_bg, pr);
+    let priv1_sub = s.label(tr(T::SubPrivacy1), TextStyle::Small, (0, 0, 300, 22), pane_bg, pr);
+    let priv2_title = s.label(tr(T::Privacy2), TextStyle::Body, (0, 0, 300, 22), pane_bg, pr);
+    let priv2_sub = s.label(tr(T::SubPrivacy2), TextStyle::Small, (0, 0, 300, 22), pane_bg, pr);
+    let priv3_title = s.label(tr(T::Privacy3), TextStyle::Body, (0, 0, 300, 22), pane_bg, pr);
+    let priv3_sub = s.label(tr(T::SubPrivacy3), TextStyle::Small, (0, 0, 300, 22), pane_bg, pr);
+    let edit_learned = s.button(tr(T::BtnEditLearned), false, (0, 0, 100, 30), pane_bg, pr);
 
-    if ui::windows_autocorrects() {
+    let sec_about = s.label(tr(T::HeadAbout), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, pr);
+    let about_ver_text = trf(T::AboutVersion, &[("v", env!("CARGO_PKG_VERSION"))]);
+    let about_ver_title = s.label(&about_ver_text, TextStyle::Body, (0, 0, 240, 22), pane_bg, pr);
+    let about_license = s.label(tr(T::PrivacyLicense), TextStyle::Small, (0, 0, 260, 22), pane_bg, pr);
+    let check_updates = s.button_icon(tr(T::BtnCheckUpdates), icons::REFRESH, false, (0, 0, 150, 30), pane_bg, pr);
+    let link_github = s.button_icon(tr(T::BtnGitHub), icons::OPEN_LINK, false, (0, 0, 96, 30), pane_bg, pr);
+    let about_autocorrect = ui::windows_autocorrects().then(|| {
         s.label(
             tr(T::AboutWindowsAutocorrect),
             TextStyle::Small,
-            (X0, RESTART_Y + 70, CW, 36),
-            p.bg,
-            a,
-        );
-    }
+            (0, 0, 500, 36),
+            pane_bg,
+            pr,
+        )
+    });
 
-    // --- Sponsor / Support ------------------------------------------------
+    let adv_privacy = s.fold_header(&adv_header_label(3), false, (0, 0, 400, 44), pane_bg, pr);
+    let folder_label = s.label("", TextStyle::Small, (0, 0, 260, 24), pane_bg, pr);
+    let sync_folder = s.button_icon(tr(T::BtnSyncFolder), icons::FOLDER, false, (0, 0, 130, 30), pane_bg, pr);
+    let this_pc = s.button(tr(T::BtnThisPc), false, (0, 0, 104, 30), pane_bg, pr);
+    let privacy_status = s.label("", TextStyle::Small, (0, 0, 400, 22), pane_bg, pr);
+    let sync_settings = build_switch_row(
+        s,
+        T::RowSyncSettings,
+        T::SubSyncSettingsShort,
+        Some(T::SubSyncSettings),
+        pr,
+    );
+    let restart = build_switch_row(s, T::RowRestart, T::SubRestartShort, Some(T::SubRestart), pr);
 
-    s.label(
-        tr(T::HeadSponsor),
-        TextStyle::Title,
-        (X0, 18, CW, 36),
-        p.bg,
-        sp,
+    // --- Page 8: Help and messages -----------------------------------------
+    let hp = PAGE_HELP;
+    let help_title = s.label(tr(T::NavHelpMessages), TextStyle::Title, (0, 0, 400, 36), pane_bg, hp);
+    let help_state = s.label("", TextStyle::State, (0, 0, 400, 24), pane_bg, hp);
+    let sec_activity = s.label(tr(T::NavActivity), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, hp);
+    let activity_keep = build_switch_row(s, T::RowKeepMessages, T::SubKeepMessages, None, hp);
+    let activity_table = s.table(
+        &[
+            (tr(T::ColWhen), 64),
+            (tr(T::ColKind), 88),
+            (tr(T::ColMessage), 340),
+        ],
+        (0, 0, 500, 210),
+        hp,
     );
+    let activity_status = s.label("", TextStyle::Small, (0, 0, 300, 22), pane_bg, hp);
+    let activity_clear = s.button_icon(tr(T::BtnClearAll), icons::REMOVE, false, (0, 0, 116, 30), pane_bg, hp);
 
-    // Card 1: Free and open source
-    s.label(
-        tr(T::SponsorFreeHead),
-        TextStyle::BodyStrong,
-        (X0 + 64, SP_CARD1_Y + 12, CW - 84 - 110, 22),
-        p.surface,
-        sp,
-    );
-    s.label(
-        tr(T::SponsorFreeSub),
-        TextStyle::Dim,
-        (X0 + 64, SP_CARD1_Y + 36, CW - 84 - 110, 42),
-        p.surface,
-        sp,
-    );
-    let sponsor_github = s.button_icon(
-        tr(T::BtnGitHub),
-        icons::OPEN_LINK,
-        false,
-        (X0 + CW - 110, SP_CARD1_Y + (SP_CARD1_H - 32) / 2, 94, 32),
-        p.surface,
-        sp,
-    );
+    let sec_help = s.label(tr(T::HeadHelp), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, hp);
+    let tour_title = s.label(tr(T::RowHelpTour), TextStyle::Body, (0, 0, 280, 22), pane_bg, hp);
+    let tour_sub = s.label(tr(T::SubHelpTour), TextStyle::Small, (0, 0, 280, 22), pane_bg, hp);
+    let help_tour = s.button(tr(T::BtnStartTour), false, (0, 0, 88, 30), pane_bg, hp);
+    let hotkeys_win_title = s.label(tr(T::RowHelpHotkeys), TextStyle::Body, (0, 0, 280, 22), pane_bg, hp);
+    let hotkeys_win_sub = s.label(tr(T::SubHelpHotkeys), TextStyle::Small, (0, 0, 280, 22), pane_bg, hp);
+    let help_hotkeys = s.button(tr(T::BtnOpen), false, (0, 0, 88, 30), pane_bg, hp);
+    let report_title = s.label(tr(T::RowHelpReport), TextStyle::Body, (0, 0, 280, 22), pane_bg, hp);
+    let report_sub = s.label(tr(T::SubHelpReport), TextStyle::Small, (0, 0, 280, 22), pane_bg, hp);
+    let help_report = s.button(tr(T::BtnSaveReport), false, (0, 0, 88, 30), pane_bg, hp);
 
-    // Card 2: Support options
-    s.label(
-        tr(T::SponsorChannelHead),
-        TextStyle::BodyStrong,
-        (X0 + 20, SP_CARD2_Y + 14, 200, 24),
-        p.surface,
-        sp,
-    );
-    let tip_seg_w = 88;
-    let tip_pp = s.segment(
-        "PromptPay",
-        true,
-        (
-            X0 + CW - 20 - 3 * tip_seg_w - 8,
-            SP_CARD2_Y + 12,
-            tip_seg_w,
-            28,
-        ),
-        p.inset,
-        sp,
-    );
-    let tip_ln = s.segment(
-        "Lightning",
-        false,
-        (
-            X0 + CW - 20 - 2 * tip_seg_w - 4,
-            SP_CARD2_Y + 12,
-            tip_seg_w,
-            28,
-        ),
-        p.inset,
-        sp,
-    );
-    let tip_onchain = s.segment(
-        "Bitcoin",
-        false,
-        (X0 + CW - 20 - tip_seg_w, SP_CARD2_Y + 12, tip_seg_w, 28),
-        p.inset,
-        sp,
-    );
-
-    let tip_desc = s.label(
-        tr(T::SponsorPpDesc),
-        TextStyle::Dim,
-        (X0 + 172, SP_CARD2_Y + 54, 312, 22),
-        p.surface,
-        sp,
-    );
+    let sec_sponsor = s.label(tr(T::HeadSponsor), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, hp);
+    let sponsor_free_title = s.label(tr(T::SponsorFreeHead), TextStyle::Body, (0, 0, 280, 22), pane_bg, hp);
+    let sponsor_free_sub = s.label(tr(T::SponsorFreeSub), TextStyle::Small, (0, 0, 280, 24), pane_bg, hp);
+    let sponsor_github = s.button_icon(tr(T::BtnGitHub), icons::OPEN_LINK, false, (0, 0, 96, 30), pane_bg, hp);
+    let tip_pp = s.segment("PromptPay", true, (0, 0, 100, 32), p.inset, hp);
+    let tip_ln = s.segment("Lightning", false, (0, 0, 100, 32), p.inset, hp);
+    let tip_onchain = s.segment("Bitcoin", false, (0, 0, 100, 32), p.inset, hp);
+    let tip_desc = s.label(tr(T::SponsorPpDesc), TextStyle::Small, (0, 0, 400, 22), pane_bg, hp);
     let tip_address = s.label(
         &address_lines(PROMPTPAY_DISPLAY),
         TextStyle::SmallMiddle,
-        (X0 + 180, SP_CARD2_Y + 84, 218, 34),
+        (0, 0, 320, 36),
         p.inset,
-        sp,
+        hp,
     );
-    let tip_copy = s.button_icon(
-        tr(T::BtnCopy),
-        icons::COPY,
-        false,
-        (X0 + CW - 20 - 80, SP_CARD2_Y + 85, 76, 32),
-        p.surface,
-        sp,
-    );
-    s.label(
-        tr(T::SponsorQrNote),
-        TextStyle::Dim,
-        (X0 + 172, SP_CARD2_Y + 128, 312, 44),
-        p.surface,
-        sp,
-    );
+    let tip_copy = s.button_icon(tr(T::BtnCopy), icons::COPY, false, (0, 0, 92, 30), pane_bg, hp);
+    let tip_qr_note = s.label(tr(T::SponsorQrNote), TextStyle::Small, (0, 0, 480, 30), pane_bg, hp);
 
     let ids = Ids {
+        brand_title,
+        brand_tag,
+        nav_groups,
         nav,
-        snip_table,
-        snip_trigger,
-        snip_text,
-        snip_date,
-        snip_scope,
-        snip_save,
-        snip_remove,
-        snip_status,
         lang_en,
         lang_th,
+        version_lbl,
+        fixing_title,
+        fixing_state,
         mode_auto,
         mode_suggest,
         mode_manual,
         mode_desc,
+        sec_what_fixes,
+        live_typing,
+        spelling,
+        kb_addresses,
+        auto_bracket,
+        learn,
+        instant_rev_title,
+        instant_rev_sub,
+        instant_reversal,
+        sec_righttype,
         enabled,
         startup,
-        learn,
-        feedback_level,
-        feedback_sub,
-        spelling,
-        auto_bracket,
-        liquid_ink,
-        ink_style,
+        adv_fixing,
+        kb_short_numbers,
+        predict,
+        clear_habits,
+        hyphens,
+        enter_guard,
+        thai_word_delete,
+        cursor_title,
+        cursor_state,
+        sec_how_much,
+        fb_title,
+        fb_sub,
+        fb_segs,
         audio_click,
-        offer_style,
         offer_sound,
+        sec_look,
+        accent_title,
+        accent_sub,
+        accent_menu,
+        effect_title,
+        effect_sub,
+        effect_menu,
+        offer_style_title,
+        offer_style_sub,
+        offer_solid,
+        offer_sheer,
+        preview_replay,
+        preview_hold,
+        sec_also_cursor,
         complete_thai,
-        remembered_lines_count,
-        edit_phrases,
-        instant_reversal,
-        learned,
-        edit_learned,
-        learned_table,
-        learned_word,
-        learned_status,
         remember_lines,
-        phrases_table,
-        phrases_remove,
-        phrases_clear,
-        phrases_status,
-        activity_table,
-        activity_status,
-        activity_clear,
-        activity_keep,
+        edit_phrases,
+        kb_password_tag,
+        adv_cursor,
+        kb_caret_list,
+        kb_ghosts,
+        kb_cycle,
+        kb_show_keys,
+        kb_rest,
+        keyboard_title,
+        kb_detected,
+        kb_note,
+        sec_shortcuts,
         key_labels,
         key_buttons,
         keys_status,
         keys_reset,
-        kb_detected,
-        kb_addresses,
-        kb_short_numbers,
-        kb_grave,
-        kb_guard,
-        kb_caps_mode,
-        kb_caps_hold,
-        kb_win_key,
-        kb_win_warn,
-        kb_win_fix,
-        kb_accents,
+        sec_thai_on,
         kb_shortcuts,
+        adv_keyboard,
+        kb_accents,
         kb_ctrl_hold,
-        kb_password_tag,
+        kb_numlock_title,
+        kb_numlock_sub,
         kb_numlock,
+        kb_insert_title,
+        kb_insert_sub,
         kb_insert,
         kb_scanner,
         kb_fake,
-        kb_show_keys,
-        kb_rest,
-        kb_caret_list,
-        kb_ghosts,
-        kb_cycle,
-        tools_clean,
-        tools_test,
-        tools_map,
-        tools_practice,
-        health_again,
-        health_status,
-        health_fix,
+        switching_title,
+        switching_state,
+        sec_caps_key,
+        kb_caps_title,
+        kb_caps_sub,
+        kb_caps_menu,
+        kb_caps_hold_title,
+        kb_caps_hold_sub,
+        kb_caps_hold,
+        sec_stray_switch,
+        kb_guard,
+        adv_switching,
+        kb_grave,
+        kb_win_warn_title,
+        kb_win_warn_sub,
+        kb_win_fix,
+        kb_win_key,
+        words_title,
+        words_state,
+        words_tabs,
+        words_tab_desc,
+        learned_table,
+        learned_word_lbl,
+        learned_word,
         learned_add,
+        import_learned,
+        export_learned,
         learned_remove,
         clear_learned,
+        learned_status,
+        sec_phrases,
+        phrases_table,
+        phrases_status,
+        phrases_remove,
+        phrases_clear,
+        snip_table,
+        snip_trigger_lbl,
+        snip_trigger,
+        snip_text_lbl,
+        snip_text,
+        snip_scope_lbl,
+        snip_scope,
+        snip_date,
+        snip_save,
+        snip_remove,
+        snip_status,
+        snip_note,
         apps_table,
         app_seg,
+        apps_status,
         apps_add,
         apps_keep,
         apps_remove,
-        apps_status,
-        restart,
-        import_learned,
-        export_learned,
+        apps_blocked_note,
+        tools_title,
+        tools_state,
+        sec_your_kb,
+        tool_clean_title,
+        tool_clean_sub,
+        tools_clean,
+        tool_test_title,
+        tool_test_sub,
+        tools_test,
+        tool_map_title,
+        tool_map_sub,
+        tools_map,
+        tool_practice_title,
+        tool_practice_sub,
+        tools_practice,
+        sec_health,
+        health_again,
+        health_title,
+        health_status,
+        health_fix,
+        sec_stats,
+        stats_title,
+        stats_sub,
+        tools_stats,
+        tools_by_app,
+        privacy_title,
+        privacy_state,
+        sec_promises,
+        priv1_title,
+        priv1_sub,
+        priv2_title,
+        priv2_sub,
+        priv3_title,
+        priv3_sub,
+        edit_learned,
+        sec_about,
+        about_ver_title,
+        about_license,
         check_updates,
-        predict,
-        clear_habits,
+        link_github,
+        about_autocorrect,
+        adv_privacy,
         folder_label,
         sync_folder,
         this_pc,
+        privacy_status,
         sync_settings,
-        link_github,
+        restart,
+        help_title,
+        help_state,
+        sec_activity,
+        activity_keep,
+        activity_table,
+        activity_status,
+        activity_clear,
+        sec_help,
+        tour_title,
+        tour_sub,
+        help_tour,
+        hotkeys_win_title,
+        hotkeys_win_sub,
+        help_hotkeys,
+        report_title,
+        report_sub,
+        help_report,
+        sec_sponsor,
+        sponsor_free_title,
+        sponsor_free_sub,
         sponsor_github,
         tip_pp,
         tip_ln,
         tip_onchain,
-        tip_address,
         tip_desc,
+        tip_address,
         tip_copy,
+        tip_qr_note,
     };
 
-    ui::size_and_center(surface.hwnd, W, H);
+    ui::size_and_center(surface.hwnd, DEFAULT_W, DEFAULT_H);
     let hwnd_isize = surface.hwnd.0 as isize;
+    let mut adv_init = [false; 8];
+    adv_init[(PAGE_SWITCHING - 1) as usize] = initial_warn;
+    HEALTH.with(|h| *h.borrow_mut() = init_checks);
+
     let win = Rc::new(SettingsWindow {
         window,
         surface,
         ids,
         apps: RefCell::new(Vec::new()),
         paths: RefCell::new(crate::apps::running().into_iter().collect()),
+        words_tab: Cell::new(WORDS_TAB_LEARNED),
+        more_open: RefCell::new([false; MORE_COUNT]),
+        adv_open: RefCell::new(adv_init),
+        preview_flipped: Cell::new(false),
+        last_switch_warn: Cell::new(initial_warn),
+        last_swatch_dark: Cell::new(Some(initial_dark)),
+        last_accent: Cell::new(initial_accent),
         handler: RefCell::new(None),
         raw: RefCell::new(None),
     });
+
     fill_apps(&win, None);
     fill_snippets(&win, None);
     fill_learned(&win, None);
@@ -2115,20 +1593,18 @@ fn open_on(page: u8) {
     fill_activity(&win);
     win.surface.set_checked(win.ids.snip_scope[2], true);
     sync(&win);
-    if let Some(i) = NAV.iter().position(|(_, p, _)| *p == page) {
+    if let Some(i) = NAV.iter().position(|(_, p_id, _)| *p_id == page) {
         win.surface.set_checked(win.ids.nav[i], true);
     }
+    let weak = Rc::downgrade(&win);
+    win.surface.on_relayout(move |w96, h96| {
+        if let Some(win) = weak.upgrade() {
+            layout_at(&win, w96, h96);
+        }
+    });
+
     win.surface.show_page(page);
-    sync_switch(&win);
-    if page == PAGE_TOOLS {
-        fill_health(&win);
-    }
-    if let Some(h) = win.window.handle.hwnd() {
-        crate::ui::present(HWND(h as _), "settings", started);
-    } else {
-        win.window.set_visible(true);
-    }
-    OPEN.store(hwnd_isize, Ordering::Release);
+    relayout(&win);
 
     let weak = Rc::downgrade(&win);
     win.surface.on_click(move |id| {
@@ -2136,6 +1612,27 @@ fn open_on(page: u8) {
             clicked(&win, id);
         }
     });
+
+    let weak = Rc::downgrade(&win);
+    win.surface.on_hold(move |id, active| {
+        if let Some(win) = weak.upgrade() {
+            if id == win.ids.preview_hold {
+                win.preview_flipped.set(active);
+                PAINT_CACHE.with(|c| {
+                    c.borrow_mut().preview_flipped = active;
+                });
+                ui::redraw_all(win.surface.hwnd);
+            }
+        }
+    });
+
+    let weak = Rc::downgrade(&win);
+    win.surface.on_menu_pick(move |id, chosen| {
+        if let Some(win) = weak.upgrade() {
+            menu_picked(&win, id, chosen);
+        }
+    });
+
     let weak = Rc::downgrade(&win);
     win.surface.on_table(move |id, event| {
         if let Some(win) = weak.upgrade() {
@@ -2145,11 +1642,18 @@ fn open_on(page: u8) {
                 learned_table_event(&win, event);
             } else if id == win.ids.phrases_table {
                 phrases_table_event(&win, event);
-            } else {
+            } else if id == win.ids.apps_table {
                 app_table_event(&win, event);
             }
         }
     });
+
+    if let Some(h) = win.window.handle.hwnd() {
+        crate::ui::present(HWND(h as _), "settings", started);
+    } else {
+        win.window.set_visible(true);
+    }
+    OPEN.store(hwnd_isize, Ordering::Release);
 
     let win_h = win.clone();
     let handler = nwg::full_bind_event_handler(&win.window.handle, move |evt, _data, handle| {
@@ -2173,9 +1677,1125 @@ fn open_on(page: u8) {
     *win.raw.borrow_mut() = raw;
 }
 
-/// Reflect the running state in every control.
-/// "Detected: Thai Kedmanee · English Dvorak": the keyboards the tables in
-/// use come from, found from the keyboard being typed on.
+// --------------------------------------------------------- Layout & figures
+
+fn relayout(win: &SettingsWindow) {
+    win.surface.trigger_relayout();
+    ui::redraw_all(win.surface.hwnd);
+}
+
+fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
+    let s = &win.surface;
+    let ids = &win.ids;
+    let ts = ui::text_scale_pct();
+
+    let now_dark = ui::is_dark();
+    if win.last_swatch_dark.get() != Some(now_dark) {
+        let accent_idx = AccentTemplate::ALL
+            .iter()
+            .position(|&t| t == ui::accent_template())
+            .unwrap_or(0);
+        s.set_menu_items(ids.accent_menu, build_accent_items(now_dark), accent_idx);
+        s.set_text(
+            ids.preview_hold,
+            tr(if now_dark { T::BtnHoldLight } else { T::BtnHoldDark }),
+        );
+        win.preview_flipped.set(false);
+        s.set_hold_active(ids.preview_hold, false);
+        win.last_swatch_dark.set(Some(now_dark));
+    }
+
+    // 1. Dynamic left navigation rail (216..=300 in 96-DPI units).
+    let widest_nav_w = ids
+        .nav
+        .iter()
+        .map(|&nid| {
+            let (mw, _) = s.measure_control(nid, 300);
+            // `measure_control` for Kind::Nav includes 46 px icon+padding; keep
+            // a slightly wider buffer so bold selected nav labels never elide.
+            (mw - 30).max(40)
+        })
+        .max()
+        .unwrap_or(140);
+    let rail_w = ui_layout::rail_width(widest_nav_w);
+    let inner_w = (rail_w - 32).max(120);
+    let mut sb_moves: Vec<(u16, (i32, i32, i32, i32))> = Vec::with_capacity(20);
+
+    let brand_h = s.measure_control(ids.brand_title, inner_w).1.max(24);
+    sb_moves.push((ids.brand_title, (20, 16, inner_w, brand_h)));
+    let tag_y = 16 + brand_h + 2;
+    let tag_h = s.measure_control(ids.brand_tag, inner_w).1.max(18);
+    sb_moves.push((ids.brand_tag, (20, tag_y, inner_w, tag_h)));
+
+    let mut ny = tag_y + tag_h + 12;
+    let nav_h = ui_layout::scale_text(32, ts).max(28);
+    for (g_idx, (_, range)) in NAV_GROUPS.iter().enumerate() {
+        if g_idx > 0 {
+            ny += 10;
+        }
+        let gid = ids.nav_groups[g_idx];
+        let gh = s.measure_control(gid, inner_w).1.max(16);
+        sb_moves.push((gid, (20, ny, inner_w, gh)));
+        ny += gh + 3;
+        for idx in range.clone() {
+            sb_moves.push((ids.nav[idx], (12, ny, rail_w - 24, nav_h)));
+            ny += nav_h + 2;
+        }
+    }
+
+    let seg_h = ui_layout::scale_text(28, ts).max(26);
+    let track_h = seg_h + 4;
+    let ver_h = s.measure_control(ids.version_lbl, inner_w).1.max(18);
+    let footer_h = track_h + 8 + ver_h + 14;
+    let footer_y = (h96 - footer_h).max(ny + 12);
+    let lang_track = (12, footer_y, rail_w - 24, track_h);
+    let half = (rail_w - 28) / 2;
+    sb_moves.push((ids.lang_en, (14, footer_y + 2, half, seg_h)));
+    sb_moves.push((ids.lang_th, (14 + half, footer_y + 2, rail_w - 28 - half, seg_h)));
+    sb_moves.push((ids.version_lbl, (16, footer_y + track_h + 8, rail_w - 28, ver_h)));
+    s.move_controls(&sb_moves);
+
+    // 2. Right pane stack layout.
+    let page = s.page();
+    let pane_x = rail_w + 1;
+    let pane_w = (w96 - pane_x).max(240);
+    let cfg = LayoutConfig::for_pane(pane_x, pane_w, ts);
+
+    let (items, mut extra_hidden, figures) = build_page_stack(win, page, ts);
+    let mut res = ui_layout::layout(&items, &cfg, &|id, avail| s.measure_control(id, avail));
+
+    // Adjust Edit/Address control rects inside `field()` frames and collect edit frames.
+    let mut edit_frames = Vec::new();
+    for pl in &mut res.placed {
+        if pl.id == ids.learned_word {
+            let fw = pl.rc.2.min(300).max(160);
+            let frame = (pl.rc.0, pl.rc.1, fw, pl.rc.3);
+            edit_frames.push(frame);
+            pl.rc = (
+                frame.0 + 4,
+                frame.1 + 4,
+                (frame.2 - 8).max(40),
+                (frame.3 - 8).max(18),
+            );
+        } else if pl.id == ids.snip_trigger {
+            let fw = pl.rc.2.min(260).max(140);
+            let frame = (pl.rc.0, pl.rc.1, fw, pl.rc.3);
+            edit_frames.push(frame);
+            pl.rc = (
+                frame.0 + 4,
+                frame.1 + 4,
+                (frame.2 - 8).max(40),
+                (frame.3 - 8).max(18),
+            );
+        } else if pl.id == ids.snip_text {
+            let frame = pl.rc;
+            edit_frames.push(frame);
+            pl.rc = (
+                frame.0 + 4,
+                frame.1 + 4,
+                (frame.2 - 8).max(60),
+                (frame.3 - 8).max(36),
+            );
+        } else if pl.id == ids.tip_address {
+            let fh = pl.rc.3.max(ui_layout::scale_text(34, ts));
+            let frame = (res.content_x, pl.rc.1 - 3, (pl.rc.0 - res.content_x + pl.rc.2).max(140), fh + 6);
+            edit_frames.push(frame);
+            pl.rc = (
+                frame.0 + 8,
+                frame.1 + 3,
+                (frame.2 - 16).max(60),
+                fh,
+            );
+        }
+    }
+
+    for hid in extra_hidden.drain(..) {
+        if !res.hidden.contains(&hid) && !res.placed.iter().any(|p| p.id == hid) {
+            res.hidden.push(hid);
+        }
+    }
+
+    // Resize table columns proportionally to `res.content_w`.
+    match page {
+        PAGE_WORDS => match win.words_tab.get() {
+            WORDS_TAB_LEARNED => {
+                let c0 = (res.content_w - 150 - 20).max(160);
+                s.set_table_col_widths(ids.learned_table, &[c0, 150]);
+                s.set_table_col_widths(ids.phrases_table, &[(res.content_w - 20).max(200)]);
+            }
+            WORDS_TAB_SNIPPETS => {
+                let c1 = (res.content_w - 110 - 110 - 20).max(120);
+                s.set_table_col_widths(ids.snip_table, &[110, c1, 110]);
+            }
+            WORDS_TAB_APPS | _ => {
+                let c4 = (res.content_w - 130 - 96 - 104 - 114 - 20).max(96);
+                s.set_table_col_widths(ids.apps_table, &[130, 96, 104, 114, c4]);
+            }
+        },
+        PAGE_HELP => {
+            let c2 = (res.content_w - 64 - 88 - 20).max(160);
+            s.set_table_col_widths(ids.activity_table, &[64, 88, c2]);
+        }
+        _ => {}
+    }
+
+    s.apply_layout(&res, page);
+
+    PAINT_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        cache.rail_w = rail_w;
+        cache.lang_track = lang_track;
+        cache.rules = res.rules;
+        cache.bands = res.bands;
+        cache.figures = figures;
+        cache.edit_frames = edit_frames;
+        cache.preview_flipped = win.preview_flipped.get();
+    });
+}
+
+fn push_more_row(items: &mut Vec<StackItem>, row: MoreRow, more_open: &[bool], more_idx: usize, fig: Option<ui_layout::FigureSlot>, ctl_override: Option<RowControl>) {
+    let mut spec = RowSpec::new(row.title);
+    if let Some(s) = row.sub {
+        spec = spec.sub(s);
+    }
+    if let (Some(btn), Some(body)) = (row.btn, row.body) {
+        spec = spec.more(btn, body, more_open[more_idx]);
+    }
+    spec = spec.control(ctl_override.unwrap_or(RowControl::Single(row.ctl)));
+    if let Some(f) = fig {
+        spec = spec.figure(f);
+    }
+    items.push(StackItem::Row(spec));
+}
+
+fn build_page_stack(
+    win: &SettingsWindow,
+    page: u8,
+    ts: u32,
+) -> (Vec<StackItem>, Vec<u16>, Vec<(u16, FigureSpec)>) {
+    let ids = &win.ids;
+    let more = win.more_open.borrow().clone();
+    let adv_open = win.adv_open.borrow()[(page.saturating_sub(1) as usize).min(7)];
+    let mut items = Vec::new();
+    let mut extra_hidden = Vec::new();
+    let mut figures = Vec::new();
+
+    match page {
+        PAGE_FIXING => {
+            items.push(StackItem::Title(ids.fixing_title));
+            items.push(StackItem::State(ids.fixing_state));
+            items.push(StackItem::ModeBox {
+                seg_ids: vec![ids.mode_auto, ids.mode_suggest, ids.mode_manual],
+                min_h: 36,
+                track_tag: TRACK_MODE,
+                desc_id: ids.mode_desc,
+            });
+            let mode_h = ui_layout::scale_text(86, ts).max(80);
+            items.push(StackItem::Figure(ui_layout::FigureSlot {
+                tag: FIG_MODE,
+                height: mode_h,
+                control_id: None,
+            }));
+            figures.push((FIG_MODE, mode_figure()));
+
+            items.push(StackItem::Section(ids.sec_what_fixes));
+            let live_h = ui_layout::scale_text(86, ts).max(80);
+            push_more_row(
+                &mut items,
+                ids.live_typing,
+                &more,
+                MORE_LIVE,
+                Some(ui_layout::FigureSlot {
+                    tag: FIG_LIVE,
+                    height: live_h,
+                    control_id: None,
+                }),
+                None,
+            );
+            figures.push((FIG_LIVE, live_figure()));
+            push_more_row(&mut items, ids.spelling, &more, MORE_SPELLING, None, None);
+            push_more_row(&mut items, ids.kb_addresses, &more, MORE_ADDRESSES, None, None);
+            push_more_row(&mut items, ids.auto_bracket, &more, 0, None, None);
+            push_more_row(&mut items, ids.learn, &more, MORE_LEARN, None, None);
+            let sent_h = ui_layout::scale_text(82, ts).max(76);
+            items.push(StackItem::Row(
+                RowSpec::new(ids.instant_rev_title)
+                    .sub(ids.instant_rev_sub)
+                    .control(RowControl::Single(ids.instant_reversal))
+                    .figure(ui_layout::FigureSlot {
+                        tag: FIG_SENTENCE,
+                        height: sent_h,
+                        control_id: None,
+                    }),
+            ));
+            figures.push((FIG_SENTENCE, sentence_figure()));
+
+            items.push(StackItem::Section(ids.sec_righttype));
+            push_more_row(&mut items, ids.enabled, &more, 0, None, None);
+            push_more_row(&mut items, ids.startup, &more, 0, None, None);
+
+            let mut adv_children = Vec::new();
+            let num_h = ui_layout::scale_text(82, ts).max(76);
+            push_more_row(
+                &mut adv_children,
+                ids.kb_short_numbers,
+                &more,
+                MORE_SHORT_NUMBERS,
+                Some(ui_layout::FigureSlot {
+                    tag: FIG_NUMBERS,
+                    height: num_h,
+                    control_id: None,
+                }),
+                None,
+            );
+            figures.push((FIG_NUMBERS, numbers_figure()));
+            push_more_row(
+                &mut adv_children,
+                ids.predict,
+                &more,
+                MORE_PREDICT,
+                None,
+                Some(RowControl::InlineGroup {
+                    ids: vec![ids.clear_habits, ids.predict.ctl],
+                    gap: 10,
+                }),
+            );
+            push_more_row(&mut adv_children, ids.hyphens, &more, 0, None, None);
+            push_more_row(&mut adv_children, ids.enter_guard, &more, 0, None, None);
+            push_more_row(&mut adv_children, ids.thai_word_delete, &more, 0, None, None);
+            items.push(StackItem::Advanced {
+                header_btn: ids.adv_fixing,
+                open: adv_open,
+                children: adv_children,
+            });
+        }
+
+        PAGE_CURSOR => {
+            items.push(StackItem::Title(ids.cursor_title));
+            items.push(StackItem::State(ids.cursor_state));
+
+            items.push(StackItem::Section(ids.sec_how_much));
+            let fb_h = ui_layout::scale_text(88, ts).max(82);
+            items.push(StackItem::Row(
+                RowSpec::new(ids.fb_title)
+                    .sub(ids.fb_sub)
+                    .control(RowControl::Segment {
+                        ids: ids.fb_segs.to_vec(),
+                        min_h: 28,
+                        track_tag: TRACK_FEEDBACK,
+                    })
+                    .figure(ui_layout::FigureSlot {
+                        tag: FIG_FEEDBACK,
+                        height: fb_h,
+                        control_id: None,
+                    }),
+            ));
+            figures.push((FIG_FEEDBACK, feedback_figure()));
+            push_more_row(&mut items, ids.audio_click, &more, 0, None, None);
+            push_more_row(&mut items, ids.offer_sound, &more, 0, None, None);
+
+            items.push(StackItem::Section(ids.sec_look));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.accent_title)
+                    .sub(ids.accent_sub)
+                    .control(RowControl::Single(ids.accent_menu)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.effect_title)
+                    .sub(ids.effect_sub)
+                    .control(RowControl::Single(ids.effect_menu)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.offer_style_title)
+                    .sub(ids.offer_style_sub)
+                    .control(RowControl::Segment {
+                        ids: vec![ids.offer_solid, ids.offer_sheer],
+                        min_h: 28,
+                        track_tag: TRACK_OFFER_STYLE,
+                    })
+                    .divider(false),
+            ));
+            let prev_h = ui_layout::scale_text(148, ts).max(148);
+            items.push(StackItem::Figure(ui_layout::FigureSlot {
+                tag: FIG_PREVIEW,
+                height: prev_h,
+                control_id: None,
+            }));
+            if ui::is_high_contrast() {
+                extra_hidden.push(ids.preview_hold);
+                items.push(StackItem::InlineActions {
+                    ids: vec![ids.preview_replay],
+                    gap: 12,
+                    min_h: 26,
+                    gap_after: 8,
+                });
+            } else {
+                items.push(StackItem::InlineActions {
+                    ids: vec![ids.preview_replay, ids.preview_hold],
+                    gap: 12,
+                    min_h: 26,
+                    gap_after: 8,
+                });
+            }
+
+            items.push(StackItem::Section(ids.sec_also_cursor));
+            push_more_row(&mut items, ids.complete_thai, &more, MORE_COMPLETE, None, None);
+            push_more_row(
+                &mut items,
+                ids.remember_lines,
+                &more,
+                MORE_REMEMBER_LINES,
+                None,
+                Some(RowControl::InlineGroup {
+                    ids: vec![ids.edit_phrases, ids.remember_lines.ctl],
+                    gap: 10,
+                }),
+            );
+            push_more_row(
+                &mut items,
+                ids.kb_password_tag,
+                &more,
+                MORE_PASSWORD_TAG,
+                None,
+                None,
+            );
+
+            let mut adv_children = Vec::new();
+            push_more_row(&mut adv_children, ids.kb_caret_list, &more, MORE_CARET_LIST, None, None);
+            push_more_row(&mut adv_children, ids.kb_ghosts, &more, MORE_GHOSTS, None, None);
+            push_more_row(&mut adv_children, ids.kb_cycle, &more, MORE_CYCLE, None, None);
+            push_more_row(&mut adv_children, ids.kb_show_keys, &more, MORE_SHOW_KEYS, None, None);
+            push_more_row(&mut adv_children, ids.kb_rest, &more, MORE_REST, None, None);
+            items.push(StackItem::Advanced {
+                header_btn: ids.adv_cursor,
+                open: adv_open,
+                children: adv_children,
+            });
+        }
+
+        PAGE_KEYBOARD => {
+            items.push(StackItem::Title(ids.keyboard_title));
+            items.push(StackItem::State(ids.kb_detected));
+            items.push(StackItem::Lead(ids.kb_note));
+
+            items.push(StackItem::Section(ids.sec_shortcuts));
+            for (&lbl, &btn) in ids.key_labels.iter().zip(&ids.key_buttons) {
+                items.push(StackItem::Row(
+                    RowSpec::new(lbl).control(RowControl::Single(btn)),
+                ));
+            }
+            items.push(StackItem::Row(
+                RowSpec::new(ids.keys_status)
+                    .control(RowControl::Single(ids.keys_reset))
+                    .divider(false),
+            ));
+
+            items.push(StackItem::Section(ids.sec_thai_on));
+            let sc_h = ui_layout::scale_text(86, ts).max(80);
+            push_more_row(
+                &mut items,
+                ids.kb_shortcuts,
+                &more,
+                MORE_SHORTCUTS,
+                Some(ui_layout::FigureSlot {
+                    tag: FIG_SHORTCUTS,
+                    height: sc_h,
+                    control_id: None,
+                }),
+                None,
+            );
+            figures.push((FIG_SHORTCUTS, shortcuts_figure()));
+
+            let mut adv_children = Vec::new();
+            push_more_row(&mut adv_children, ids.kb_accents, &more, MORE_ACCENTS, None, None);
+            push_more_row(&mut adv_children, ids.kb_ctrl_hold, &more, MORE_CTRL_HOLD, None, None);
+            adv_children.push(StackItem::Row(
+                RowSpec::new(ids.kb_numlock_title)
+                    .sub(ids.kb_numlock_sub)
+                    .control(RowControl::Segment {
+                        ids: ids.kb_numlock.to_vec(),
+                        min_h: 28,
+                        track_tag: TRACK_NUMLOCK,
+                    }),
+            ));
+            adv_children.push(StackItem::Row(
+                RowSpec::new(ids.kb_insert_title)
+                    .sub(ids.kb_insert_sub)
+                    .control(RowControl::Segment {
+                        ids: ids.kb_insert.to_vec(),
+                        min_h: 28,
+                        track_tag: TRACK_INSERT,
+                    }),
+            ));
+            push_more_row(&mut adv_children, ids.kb_scanner, &more, MORE_SCANNER, None, None);
+            push_more_row(&mut adv_children, ids.kb_fake, &more, MORE_FAKE, None, None);
+            items.push(StackItem::Advanced {
+                header_btn: ids.adv_keyboard,
+                open: adv_open,
+                children: adv_children,
+            });
+        }
+
+        PAGE_SWITCHING => {
+            items.push(StackItem::Title(ids.switching_title));
+            items.push(StackItem::State(ids.switching_state));
+
+            items.push(StackItem::Section(ids.sec_caps_key));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.kb_caps_title)
+                    .sub(ids.kb_caps_sub)
+                    .control(RowControl::Single(ids.kb_caps_menu)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.kb_caps_hold_title)
+                    .sub(ids.kb_caps_hold_sub)
+                    .control(RowControl::Segment {
+                        ids: ids.kb_caps_hold.to_vec(),
+                        min_h: 28,
+                        track_tag: TRACK_CAPS_HOLD,
+                    }),
+            ));
+
+            items.push(StackItem::Section(ids.sec_stray_switch));
+            let guard_h = ui_layout::scale_text(86, ts).max(80);
+            push_more_row(
+                &mut items,
+                ids.kb_guard,
+                &more,
+                MORE_GUARD,
+                Some(ui_layout::FigureSlot {
+                    tag: FIG_GUARD,
+                    height: guard_h,
+                    control_id: None,
+                }),
+                None,
+            );
+            figures.push((FIG_GUARD, guard_figure()));
+
+            let warn = show_switch_warning(crate::health::windows_switch_key(), hook::grave_types());
+            let mut adv_children = Vec::new();
+            push_more_row(&mut adv_children, ids.kb_grave, &more, MORE_GRAVE, None, None);
+            if warn {
+                adv_children.push(StackItem::Row(
+                    RowSpec::new(ids.kb_win_warn_title)
+                        .sub(ids.kb_win_warn_sub)
+                        .control(RowControl::Single(ids.kb_win_fix))
+                        .warning(true),
+                ));
+            } else {
+                extra_hidden.push(ids.kb_win_warn_title);
+                extra_hidden.push(ids.kb_win_warn_sub);
+                extra_hidden.push(ids.kb_win_fix);
+            }
+            adv_children.push(StackItem::Row(
+                RowSpec::new(ids.kb_win_key).divider(false),
+            ));
+            items.push(StackItem::Advanced {
+                header_btn: ids.adv_switching,
+                open: adv_open,
+                children: adv_children,
+            });
+        }
+
+        PAGE_WORDS => {
+            items.push(StackItem::Title(ids.words_title));
+            items.push(StackItem::State(ids.words_state));
+            items.push(StackItem::ModeBox {
+                seg_ids: ids.words_tabs.to_vec(),
+                min_h: 34,
+                track_tag: TRACK_WORDS_TAB,
+                desc_id: ids.words_tab_desc,
+            });
+            items.push(StackItem::Gap(8));
+
+            let learned_ids = [
+                ids.learned_table,
+                ids.learned_word_lbl,
+                ids.learned_word,
+                ids.learned_add,
+                ids.import_learned,
+                ids.export_learned,
+                ids.learned_remove,
+                ids.clear_learned,
+                ids.learned_status,
+                ids.sec_phrases,
+                ids.phrases_table,
+                ids.phrases_status,
+                ids.phrases_remove,
+                ids.phrases_clear,
+            ];
+            let snip_ids = [
+                ids.snip_table,
+                ids.snip_trigger_lbl,
+                ids.snip_trigger,
+                ids.snip_text_lbl,
+                ids.snip_text,
+                ids.snip_scope_lbl,
+                ids.snip_scope[0],
+                ids.snip_scope[1],
+                ids.snip_scope[2],
+                ids.snip_scope[3],
+                ids.snip_date,
+                ids.snip_save,
+                ids.snip_remove,
+                ids.snip_status,
+                ids.snip_note,
+            ];
+            let apps_ids = [
+                ids.apps_table,
+                ids.app_seg[0],
+                ids.app_seg[1],
+                ids.app_seg[2],
+                ids.app_seg[3],
+                ids.app_seg[4],
+                ids.apps_status,
+                ids.apps_add,
+                ids.apps_keep,
+                ids.apps_remove,
+                ids.apps_blocked_note,
+            ];
+
+            match win.words_tab.get() {
+                WORDS_TAB_LEARNED => {
+                    extra_hidden.extend_from_slice(&snip_ids);
+                    extra_hidden.extend_from_slice(&apps_ids);
+                    let edit_h = ui_layout::scale_text(32, ts).max(32);
+                    items.push(StackItem::Custom {
+                        id: ids.learned_table,
+                        height: 196,
+                        gap_after: 12,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.learned_word_lbl,
+                        height: 0,
+                        gap_after: 4,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.learned_word,
+                        height: edit_h,
+                        gap_after: 10,
+                    });
+                    items.push(StackItem::InlineActions {
+                        ids: vec![
+                            ids.learned_add,
+                            ids.import_learned,
+                            ids.export_learned,
+                            ids.learned_remove,
+                            ids.clear_learned,
+                        ],
+                        gap: 8,
+                        min_h: 30,
+                        gap_after: 8,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.learned_status,
+                        height: 0,
+                        gap_after: 8,
+                    });
+                    items.push(StackItem::Section(ids.sec_phrases));
+                    items.push(StackItem::Gap(8));
+                    items.push(StackItem::Custom {
+                        id: ids.phrases_table,
+                        height: 168,
+                        gap_after: 8,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.phrases_status,
+                        height: 0,
+                        gap_after: 6,
+                    });
+                    items.push(StackItem::InlineActions {
+                        ids: vec![ids.phrases_remove, ids.phrases_clear],
+                        gap: 8,
+                        min_h: 30,
+                        gap_after: 12,
+                    });
+                }
+                WORDS_TAB_SNIPPETS => {
+                    extra_hidden.extend_from_slice(&learned_ids);
+                    extra_hidden.extend_from_slice(&apps_ids);
+                    let trig_h = ui_layout::scale_text(32, ts).max(32);
+                    let text_h = ui_layout::scale_text(68, ts).max(68);
+                    items.push(StackItem::Custom {
+                        id: ids.snip_table,
+                        height: 196,
+                        gap_after: 12,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.snip_trigger_lbl,
+                        height: 0,
+                        gap_after: 4,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.snip_trigger,
+                        height: trig_h,
+                        gap_after: 10,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.snip_text_lbl,
+                        height: 0,
+                        gap_after: 4,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.snip_text,
+                        height: text_h,
+                        gap_after: 10,
+                    });
+                    items.push(StackItem::Row(
+                        RowSpec::new(ids.snip_scope_lbl)
+                            .control(RowControl::Segment {
+                                ids: ids.snip_scope.to_vec(),
+                                min_h: 28,
+                                track_tag: TRACK_SNIP_SCOPE,
+                            })
+                            .divider(false),
+                    ));
+                    items.push(StackItem::InlineActions {
+                        ids: vec![ids.snip_date, ids.snip_save, ids.snip_remove],
+                        gap: 8,
+                        min_h: 30,
+                        gap_after: 8,
+                    });
+                    items.push(StackItem::Custom {
+                        id: ids.snip_status,
+                        height: 0,
+                        gap_after: 8,
+                    });
+                    items.push(StackItem::Lead(ids.snip_note));
+                }
+                WORDS_TAB_APPS | _ => {
+                    extra_hidden.extend_from_slice(&learned_ids);
+                    extra_hidden.extend_from_slice(&snip_ids);
+                    items.push(StackItem::Custom {
+                        id: ids.apps_table,
+                        height: 220,
+                        gap_after: 6,
+                    });
+                    items.push(StackItem::ModeBox {
+                        seg_ids: ids.app_seg.to_vec(),
+                        min_h: 34,
+                        track_tag: TRACK_APPS_MODE,
+                        desc_id: ids.apps_status,
+                    });
+                    items.push(StackItem::Gap(8));
+                    items.push(StackItem::InlineActions {
+                        ids: vec![ids.apps_add, ids.apps_keep, ids.apps_remove],
+                        gap: 8,
+                        min_h: 30,
+                        gap_after: 12,
+                    });
+                    items.push(StackItem::Lead(ids.apps_blocked_note));
+                }
+            }
+        }
+
+        PAGE_TOOLS => {
+            items.push(StackItem::Title(ids.tools_title));
+            items.push(StackItem::State(ids.tools_state));
+
+            items.push(StackItem::Section(ids.sec_your_kb));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.tool_clean_title)
+                    .sub(ids.tool_clean_sub)
+                    .control(RowControl::Single(ids.tools_clean)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.tool_test_title)
+                    .sub(ids.tool_test_sub)
+                    .control(RowControl::Single(ids.tools_test)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.tool_map_title)
+                    .sub(ids.tool_map_sub)
+                    .control(RowControl::Single(ids.tools_map)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.tool_practice_title)
+                    .sub(ids.tool_practice_sub)
+                    .control(RowControl::Single(ids.tools_practice)),
+            ));
+
+            items.push(StackItem::Section(ids.sec_health));
+            items.push(StackItem::Gap(8));
+            items.push(StackItem::InlineActions {
+                ids: vec![ids.health_again],
+                gap: 8,
+                min_h: 30,
+                gap_after: 4,
+            });
+            HEALTH.with(|h| {
+                let checks = h.borrow();
+                for i in 0..crate::health::COUNT {
+                    let has_fix = checks.get(i).is_some_and(|c| c.fix.is_some());
+                    let mut row = RowSpec::new(ids.health_title[i]).sub(ids.health_status[i]);
+                    if has_fix {
+                        row = row.control(RowControl::Single(ids.health_fix[i]));
+                    } else {
+                        extra_hidden.push(ids.health_fix[i]);
+                    }
+                    items.push(StackItem::Row(row));
+                }
+            });
+
+            items.push(StackItem::Section(ids.sec_stats));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.stats_title)
+                    .sub(ids.stats_sub)
+                    .control(RowControl::InlineGroup {
+                        ids: vec![ids.tools_stats, ids.tools_by_app],
+                        gap: 8,
+                    })
+                    .divider(false),
+            ));
+        }
+
+        PAGE_PRIVACY => {
+            items.push(StackItem::Title(ids.privacy_title));
+            items.push(StackItem::State(ids.privacy_state));
+
+            items.push(StackItem::Section(ids.sec_promises));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.priv1_title).sub(ids.priv1_sub),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.priv2_title).sub(ids.priv2_sub),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.priv3_title)
+                    .sub(ids.priv3_sub)
+                    .control(RowControl::Single(ids.edit_learned)),
+            ));
+
+            items.push(StackItem::Section(ids.sec_about));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.about_ver_title)
+                    .sub(ids.about_license)
+                    .control(RowControl::InlineGroup {
+                        ids: vec![ids.check_updates, ids.link_github],
+                        gap: 8,
+                    })
+                    .divider(false),
+            ));
+            if let Some(ac) = ids.about_autocorrect {
+                items.push(StackItem::Lead(ac));
+            }
+
+            let mut adv_children = Vec::new();
+            adv_children.push(StackItem::Row(
+                RowSpec::new(ids.folder_label)
+                    .control(RowControl::InlineGroup {
+                        ids: vec![ids.sync_folder, ids.this_pc],
+                        gap: 8,
+                    })
+                    .divider(false),
+            ));
+            adv_children.push(StackItem::Custom {
+                id: ids.privacy_status,
+                height: 0,
+                gap_after: 4,
+            });
+            push_more_row(
+                &mut adv_children,
+                ids.sync_settings,
+                &more,
+                MORE_SYNC_SETTINGS,
+                None,
+                None,
+            );
+            push_more_row(&mut adv_children, ids.restart, &more, MORE_RESTART, None, None);
+            items.push(StackItem::Advanced {
+                header_btn: ids.adv_privacy,
+                open: adv_open,
+                children: adv_children,
+            });
+        }
+
+        PAGE_HELP => {
+            items.push(StackItem::Title(ids.help_title));
+            items.push(StackItem::State(ids.help_state));
+
+            items.push(StackItem::Section(ids.sec_activity));
+            push_more_row(&mut items, ids.activity_keep, &more, 0, None, None);
+            items.push(StackItem::Gap(8));
+            items.push(StackItem::Custom {
+                id: ids.activity_table,
+                height: 210,
+                gap_after: 4,
+            });
+            items.push(StackItem::Row(
+                RowSpec::new(ids.activity_status)
+                    .control(RowControl::Single(ids.activity_clear))
+                    .divider(false),
+            ));
+
+            items.push(StackItem::Section(ids.sec_help));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.tour_title)
+                    .sub(ids.tour_sub)
+                    .control(RowControl::Single(ids.help_tour)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.hotkeys_win_title)
+                    .sub(ids.hotkeys_win_sub)
+                    .control(RowControl::Single(ids.help_hotkeys)),
+            ));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.report_title)
+                    .sub(ids.report_sub)
+                    .control(RowControl::Single(ids.help_report)),
+            ));
+
+            items.push(StackItem::Section(ids.sec_sponsor));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.sponsor_free_title)
+                    .sub(ids.sponsor_free_sub)
+                    .control(RowControl::Single(ids.sponsor_github))
+                    .divider(false),
+            ));
+            items.push(StackItem::ModeBox {
+                seg_ids: vec![ids.tip_pp, ids.tip_ln, ids.tip_onchain],
+                min_h: 32,
+                track_tag: TRACK_TIP_NET,
+                desc_id: ids.tip_desc,
+            });
+            items.push(StackItem::Figure(ui_layout::FigureSlot {
+                tag: FIG_QR,
+                height: 152,
+                control_id: None,
+            }));
+            items.push(StackItem::Row(
+                RowSpec::new(ids.tip_address)
+                    .control(RowControl::Single(ids.tip_copy))
+                    .divider(false),
+            ));
+            items.push(StackItem::Lead(ids.tip_qr_note));
+        }
+
+        _ => {}
+    }
+
+    (items, extra_hidden, figures)
+}
+
+fn mode_figure() -> FigureSpec {
+    let mut parts = vec![FigurePart::Cell(FigureCell {
+        label: tr(T::FigYouType).to_string(),
+        content: "l;ylfu".into(),
+        underline_content: false,
+        dim_content: true,
+        note: None,
+    })];
+    match hook::mode() {
+        hook::Mode::Auto => {
+            parts.push(FigurePart::Arrow { via_key: None });
+            parts.push(FigurePart::Cell(FigureCell {
+                label: tr(T::FigYouGet).to_string(),
+                content: "สวัสดี".into(),
+                underline_content: true,
+                dim_content: false,
+                note: None,
+            }));
+        }
+        hook::Mode::Suggest => {
+            parts.push(FigurePart::Arrow { via_key: None });
+            parts.push(FigurePart::Cell(FigureCell {
+                label: tr(T::FigOffers).to_string(),
+                content: "สวัสดี".into(),
+                underline_content: false,
+                dim_content: false,
+                note: None,
+            }));
+            parts.push(FigurePart::Arrow {
+                via_key: Some("Tab".into()),
+            });
+            parts.push(FigurePart::Cell(FigureCell {
+                label: tr(T::FigYouGet).to_string(),
+                content: "สวัสดี".into(),
+                underline_content: true,
+                dim_content: false,
+                note: None,
+            }));
+        }
+        hook::Mode::Manual | hook::Mode::Code => {
+            parts.push(FigurePart::Arrow {
+                via_key: Some("Shift+Backspace".into()),
+            });
+            parts.push(FigurePart::Cell(FigureCell {
+                label: tr(T::FigYouGet).to_string(),
+                content: "สวัสดี".into(),
+                underline_content: true,
+                dim_content: false,
+                note: None,
+            }));
+        }
+    }
+    FigureSpec { parts }
+}
+
+fn live_figure() -> FigureSpec {
+    let on = hook::live_typing();
+    FigureSpec {
+        parts: vec![FigurePart::States(vec![
+            FigureState {
+                label: if on {
+                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
+                } else {
+                    tr(T::FigOn).to_string()
+                },
+                content: "สวัส".into(),
+                note: Some(tr(T::FigLiveOnNote).to_string()),
+                chosen: on,
+            },
+            FigureState {
+                label: if !on {
+                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
+                } else {
+                    tr(T::FigOff).to_string()
+                },
+                content: "l;yl".into(),
+                note: Some(tr(T::FigLiveOffNote).to_string()),
+                chosen: !on,
+            },
+        ])],
+    }
+}
+
+fn sentence_figure() -> FigureSpec {
+    FigureSpec {
+        parts: vec![
+            FigurePart::Cell(FigureCell {
+                label: tr(T::FigYouPress).to_string(),
+                content: "Ctrl+Alt+Backspace".into(),
+                underline_content: false,
+                dim_content: true,
+                note: Some("l;ylfu".into()),
+            }),
+            FigurePart::Arrow { via_key: None },
+            FigurePart::Cell(FigureCell {
+                label: tr(T::FigYouGet).to_string(),
+                content: "สวัสดี".into(),
+                underline_content: true,
+                dim_content: false,
+                note: None,
+            }),
+        ],
+    }
+}
+
+fn numbers_figure() -> FigureSpec {
+    FigureSpec {
+        parts: vec![
+            FigurePart::Cell(FigureCell {
+                label: tr(T::FigYouType).to_string(),
+                content: "-/".into(),
+                underline_content: false,
+                dim_content: true,
+                note: None,
+            }),
+            FigurePart::Arrow { via_key: None },
+            FigurePart::Cell(FigureCell {
+                label: tr(T::FigYouGet).to_string(),
+                content: "32".into(),
+                underline_content: true,
+                dim_content: false,
+                note: None,
+            }),
+        ],
+    }
+}
+
+fn feedback_figure() -> FigureSpec {
+    use righttype::offer_pill::FeedbackLevel;
+    let level = crate::caret::level();
+    let label_for = |t: T, chosen: bool| {
+        if chosen {
+            format!("{}{}", tr(t), tr(T::FigChosen))
+        } else {
+            tr(t).to_string()
+        }
+    };
+    FigureSpec {
+        parts: vec![FigurePart::States(vec![
+            FigureState {
+                label: label_for(T::FeedbackLevelMinimal, level == FeedbackLevel::Minimal),
+                content: "สวัสดี".into(),
+                note: Some(tr(T::FigMinimalNote).to_string()),
+                chosen: level == FeedbackLevel::Minimal,
+            },
+            FigureState {
+                label: label_for(T::FeedbackLevelNormal, level == FeedbackLevel::Normal),
+                content: "สวัสดี · ไทย".into(),
+                note: Some(tr(T::FigNormalNote).to_string()),
+                chosen: level == FeedbackLevel::Normal,
+            },
+            FigureState {
+                label: label_for(T::FeedbackLevelDetailed, level == FeedbackLevel::Detailed),
+                content: "กรุงเ → กรุงเทพฯ".into(),
+                note: Some(tr(T::FigDetailedNote).to_string()),
+                chosen: level == FeedbackLevel::Detailed,
+            },
+        ])],
+    }
+}
+
+fn shortcuts_figure() -> FigureSpec {
+    let on = hook::shortcuts_in_english();
+    FigureSpec {
+        parts: vec![FigurePart::States(vec![
+            FigureState {
+                label: if on {
+                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
+                } else {
+                    tr(T::FigOn).to_string()
+                },
+                content: "Ctrl+C".into(),
+                note: Some(tr(T::FigScOnNote).to_string()),
+                chosen: on,
+            },
+            FigureState {
+                label: if !on {
+                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
+                } else {
+                    tr(T::FigOff).to_string()
+                },
+                content: "Ctrl+แ".into(),
+                note: Some(tr(T::FigScOffNote).to_string()),
+                chosen: !on,
+            },
+        ])],
+    }
+}
+
+fn guard_figure() -> FigureSpec {
+    let on = hook::guards_switch();
+    FigureSpec {
+        parts: vec![FigurePart::States(vec![
+            FigureState {
+                label: if on {
+                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
+                } else {
+                    tr(T::FigOn).to_string()
+                },
+                content: "ไทย → EN → ไทย".into(),
+                note: Some(tr(T::FigGuardOnNote).to_string()),
+                chosen: on,
+            },
+            FigureState {
+                label: if !on {
+                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
+                } else {
+                    tr(T::FigOff).to_string()
+                },
+                content: "ไทย → EN".into(),
+                note: Some(tr(T::FigGuardOffNote).to_string()),
+                chosen: !on,
+            },
+        ])],
+    }
+}
+
+// --------------------------------------------------------- Sync state -> UI
+
 fn detected_keyboards_line() -> String {
     use righttype::layout::{english_variant, thai_variant, EnglishVariant, ThaiVariant};
     let thai = match thai_variant() {
@@ -2200,9 +2820,10 @@ fn sync(win: &SettingsWindow) {
     let ids = &win.ids;
 
     let mode = hook::mode();
+    let is_on = hook::is_enabled();
     s.set_checked(ids.mode_auto, mode == hook::Mode::Auto);
     s.set_checked(ids.mode_suggest, mode == hook::Mode::Suggest);
-    s.set_checked(ids.mode_manual, mode == hook::Mode::Manual);
+    s.set_checked(ids.mode_manual, mode == hook::Mode::Manual || mode == hook::Mode::Code);
     s.set_text(
         ids.mode_desc,
         tr(match mode {
@@ -2211,61 +2832,121 @@ fn sync(win: &SettingsWindow) {
             hook::Mode::Manual | hook::Mode::Code => T::DescManual,
         }),
     );
-    s.set_checked(ids.enabled, hook::is_enabled());
-    s.set_checked(ids.startup, startup::is_enabled());
-    s.set_checked(ids.learn, learn::is_enabled());
-    s.set_checked(ids.spelling, hook::fixes_spelling());
-    s.set_checked(ids.auto_bracket, hook::auto_bracket());
-    s.set_checked(ids.liquid_ink, righttype::feedback::liquid_ink());
     s.set_text(
-        ids.ink_style,
-        tr(ink_style_label(righttype::liquid_ink::style())),
+        ids.fixing_state,
+        tr(if !is_on {
+            T::StateFixingOff
+        } else {
+            match mode {
+                hook::Mode::Auto => T::StateFixingAuto,
+                hook::Mode::Suggest => T::StateFixingSuggest,
+                hook::Mode::Manual | hook::Mode::Code => T::StateFixingManual,
+            }
+        }),
     );
-    // The feedback level may have changed with a synced-settings reload.
-    let level = crate::caret::level();
-    s.set_text(ids.feedback_level, tr(feedback_level_label(level)));
-    s.set_text(ids.feedback_sub, tr(feedback_sub_label(level)));
-    s.set_checked(ids.audio_click, righttype::feedback::audio_click());
-    s.set_text(ids.offer_style, tr(offer_style_label(overlay::offer_style())));
-    s.set_checked(ids.offer_sound, righttype::feedback::offer_sound());
-    s.set_checked(ids.complete_thai, hook::completes_thai());
-    s.set_checked(
-        ids.sync_settings,
-        config::SYNC_SETTINGS.load(Ordering::Relaxed),
+    s.set_text_style(
+        ids.fixing_state,
+        if is_on { TextStyle::State } else { TextStyle::StateOff },
     );
-    s.set_checked(ids.remember_lines, hook::remembers_lines());
-    s.set_checked(ids.predict, crate::habits::is_enabled());
+
+    s.set_checked(ids.live_typing.ctl, hook::live_typing());
+    s.set_checked(ids.spelling.ctl, hook::fixes_spelling());
+    s.set_checked(ids.kb_addresses.ctl, righttype::policy::fixes_addresses());
+    s.set_checked(ids.auto_bracket.ctl, hook::auto_bracket());
+    s.set_checked(ids.learn.ctl, learn::is_enabled());
+    s.set_checked(ids.enabled.ctl, is_on);
+    s.set_checked(ids.startup.ctl, startup::is_enabled());
     s.set_checked(
-        ids.restart,
-        config::RESTART_AFTER_CRASH.load(Ordering::Relaxed),
-    );
-    sync_app_choice(win);
-    s.set_text(ids.kb_detected, &detected_keyboards_line());
-    s.set_checked(ids.kb_addresses, righttype::policy::fixes_addresses());
-    s.set_checked(
-        ids.kb_short_numbers,
+        ids.kb_short_numbers.ctl,
         righttype::policy::reads_short_numbers(),
     );
-    s.set_checked(ids.kb_grave, hook::grave_types());
-    s.set_checked(ids.kb_guard, hook::guards_switch());
-    s.set_checked(ids.kb_accents, hook::holds_for_accents());
-    s.set_checked(ids.kb_shortcuts, hook::shortcuts_in_english());
-    s.set_checked(ids.kb_ctrl_hold, hook::ctrl_hold_opens_sheet());
-    s.set_checked(ids.kb_password_tag, crate::pwhint::is_enabled());
-    s.set_checked(ids.kb_scanner, hook::fixes_scanners());
-    s.set_checked(ids.kb_fake, hook::guards_fake_keyboards());
-    s.set_checked(ids.kb_show_keys, crate::onscreen::enabled());
-    s.set_checked(ids.kb_rest, crate::rest::enabled());
-    s.set_checked(ids.kb_caret_list, crate::caretlist::enabled());
-    s.set_checked(ids.kb_ghosts, hook::ghosts());
-    s.set_checked(ids.kb_cycle, hook::cycles_characters());
-    for (j, id) in ids.kb_numlock.iter().enumerate() {
-        s.set_checked(*id, KEY_GUARDS[j] == hook::numlock_mode());
+    s.set_checked(ids.predict.ctl, crate::habits::is_enabled());
+    s.set_checked(ids.hyphens.ctl, hook::fixes_hyphens());
+    s.set_checked(ids.enter_guard.ctl, hook::guards_enter());
+    s.set_checked(ids.thai_word_delete.ctl, hook::deletes_thai_words());
+
+    // Page 2: At the cursor
+    let level = crate::caret::level();
+    for (j, &id) in ids.fb_segs.iter().enumerate() {
+        s.set_checked(id, FEEDBACK_LEVELS[j] == level);
     }
-    for (j, id) in ids.kb_insert.iter().enumerate() {
-        s.set_checked(*id, KEY_GUARDS[j] == hook::insert_mode());
+    s.set_text(
+        ids.cursor_state,
+        tr(match level {
+            righttype::offer_pill::FeedbackLevel::Minimal => T::StateCursorMinimal,
+            righttype::offer_pill::FeedbackLevel::Normal => T::StateCursorNormal,
+            righttype::offer_pill::FeedbackLevel::Detailed => T::StateCursorDetailed,
+        }),
+    );
+    s.set_checked(ids.audio_click.ctl, righttype::feedback::audio_click());
+    s.set_checked(ids.offer_sound.ctl, righttype::feedback::offer_sound());
+
+    let now_dark = ui::is_dark();
+    let now_accent = ui::accent_template();
+    let accent_idx = AccentTemplate::ALL
+        .iter()
+        .position(|&t| t == now_accent)
+        .unwrap_or(0);
+    if win.last_swatch_dark.get() != Some(now_dark) || win.last_accent.get() != now_accent {
+        s.set_menu_items(ids.accent_menu, build_accent_items(now_dark), accent_idx);
+        win.last_swatch_dark.set(Some(now_dark));
+        win.last_accent.set(now_accent);
+    } else {
+        s.set_menu_selected(ids.accent_menu, accent_idx);
     }
+    s.set_menu_selected(ids.effect_menu, effect_menu_index());
+    let ostyle = overlay::offer_style();
+    s.set_checked(ids.offer_solid, ostyle == overlay::OfferStyle::Glow);
+    s.set_checked(ids.offer_sheer, ostyle == overlay::OfferStyle::Glass);
+    s.set_text(
+        ids.preview_hold,
+        tr(if now_dark { T::BtnHoldLight } else { T::BtnHoldDark }),
+    );
+    s.set_checked(ids.complete_thai.ctl, hook::completes_thai());
+    s.set_checked(ids.remember_lines.ctl, hook::remembers_lines());
+    s.set_checked(ids.kb_password_tag.ctl, crate::pwhint::is_enabled());
+    s.set_checked(ids.kb_caret_list.ctl, crate::caretlist::enabled());
+    s.set_checked(ids.kb_ghosts.ctl, hook::ghosts());
+    s.set_checked(ids.kb_cycle.ctl, hook::cycles_characters());
+    s.set_checked(ids.kb_show_keys.ctl, crate::onscreen::enabled());
+    s.set_checked(ids.kb_rest.ctl, crate::rest::enabled());
+
+    // Page 3: Keyboard and shortcuts
+    s.set_text(ids.kb_detected, &detected_keyboards_line());
+    s.set_checked(ids.kb_shortcuts.ctl, hook::shortcuts_in_english());
+    s.set_checked(ids.kb_accents.ctl, hook::holds_for_accents());
+    s.set_checked(ids.kb_ctrl_hold.ctl, hook::ctrl_hold_opens_sheet());
+    for (j, &id) in ids.kb_numlock.iter().enumerate() {
+        s.set_checked(id, KEY_GUARDS[j] == hook::numlock_mode());
+    }
+    for (j, &id) in ids.kb_insert.iter().enumerate() {
+        s.set_checked(id, KEY_GUARDS[j] == hook::insert_mode());
+    }
+    s.set_checked(ids.kb_scanner.ctl, hook::fixes_scanners());
+    s.set_checked(ids.kb_fake.ctl, hook::guards_fake_keyboards());
+
+    // Page 4: Switching language
+    s.set_checked(ids.kb_guard.ctl, hook::guards_switch());
+    s.set_checked(ids.kb_grave.ctl, hook::grave_types());
     sync_switch(win);
+
+    // Page 5: Your words and apps
+    let tab = win.words_tab.get();
+    for (i, &tid) in ids.words_tabs.iter().enumerate() {
+        s.set_checked(tid, i == tab);
+    }
+    s.set_text(
+        ids.words_tab_desc,
+        tr(match tab {
+            WORDS_TAB_LEARNED => T::LearnedIntro,
+            WORDS_TAB_SNIPPETS => T::SnippetsIntro,
+            WORDS_TAB_APPS | _ => T::AppsIntro,
+        }),
+    );
+    sync_words_summary(win);
+    sync_app_choice(win);
+
+    // Page 7: Privacy
     s.set_text(
         ids.folder_label,
         &match learn::folder() {
@@ -2273,20 +2954,14 @@ fn sync(win: &SettingsWindow) {
             None => tr(T::LearnedHere).to_string(),
         },
     );
-    s.set_text(
-        ids.learned,
-        &trf(T::LearnedCount, &[("n", &learn::count().to_string())]),
+    s.set_checked(ids.sync_settings.ctl, config::SYNC_SETTINGS.load(Ordering::Relaxed));
+    s.set_checked(
+        ids.restart.ctl,
+        config::RESTART_AFTER_CRASH.load(Ordering::Relaxed),
     );
-    s.set_text(
-        ids.remembered_lines_count,
-        &trf(
-            T::RememberedLinesCount,
-            &[("n", &hook::phrases_list().len().to_string())],
-        ),
-    );
-    let lang = i18n::lang();
-    s.set_checked(ids.lang_en, lang == Lang::En);
-    s.set_checked(ids.lang_th, lang == Lang::Th);
+
+    // Page 8: Help and messages
+    s.set_checked(ids.activity_keep.ctl, righttype::notice::keeping());
     let net = TIP_NETWORK.load(Ordering::Relaxed);
     s.set_checked(ids.tip_pp, net == 0);
     s.set_checked(ids.tip_ln, net == 1);
@@ -2305,163 +2980,391 @@ fn sync(win: &SettingsWindow) {
             s.set_text(ids.tip_desc, tr(T::SponsorBtcDesc));
         }
     }
+
+    // Sidebar language selector
+    let lang = i18n::lang();
+    s.set_checked(ids.lang_en, lang == Lang::En);
+    s.set_checked(ids.lang_th, lang == Lang::Th);
+}
+
+fn sync_words_summary(win: &SettingsWindow) {
+    let words = learn::count().to_string();
+    let snips = hook::snippets().len().to_string();
+    let apps = win.apps.borrow().len().to_string();
+    win.surface.set_text(
+        win.ids.words_state,
+        &trf(
+            T::StateWordsSummary,
+            &[("n", &words), ("k", &snips), ("m", &apps)],
+        ),
+    );
+}
+
+fn sync_tools_state(win: &SettingsWindow) {
+    let bad = HEALTH.with(|h| h.borrow().iter().filter(|c| !c.ok).count());
+    let s = &win.surface;
+    if bad == 0 {
+        s.set_text(win.ids.tools_state, tr(T::StateToolsOk));
+        s.set_text_style(win.ids.tools_state, TextStyle::State);
+    } else {
+        s.set_text(
+            win.ids.tools_state,
+            &trf(T::StateToolsAttention, &[("n", &bad.to_string())]),
+        );
+        s.set_text_style(win.ids.tools_state, TextStyle::WarningTitle);
+    }
+}
+
+fn fill_health(win: &SettingsWindow) {
+    let s = &win.surface;
+    let checks = crate::health::run();
+    for (i, check) in checks.iter().enumerate().take(crate::health::COUNT) {
+        s.set_text_style(
+            win.ids.health_title[i],
+            if check.ok { TextStyle::Body } else { TextStyle::WarningTitle },
+        );
+        s.set_text(win.ids.health_status[i], &check.status);
+        let label = check.fix.as_ref().map(|(l, _)| tr(*l)).unwrap_or("");
+        s.set_text(win.ids.health_fix[i], label);
+    }
+    HEALTH.with(|h| *h.borrow_mut() = checks);
+    sync_tools_state(win);
+    if s.page() == PAGE_TOOLS {
+        relayout(win);
+    }
+}
+
+// --------------------------------------------------------- Click & Menu events
+
+fn menu_picked(win: &SettingsWindow, id: u16, chosen: usize) {
+    let ids = &win.ids;
+    if id == ids.accent_menu {
+        if let Some(&tmpl) = AccentTemplate::ALL.get(chosen) {
+            ui::set_accent_template(tmpl);
+            config::persist();
+            ui::refresh_all_surfaces();
+            sync(win);
+            relayout(win);
+        }
+    } else if id == ids.effect_menu {
+        if let Some(&opt) = EFFECT_MENU_CHOICES.get(chosen) {
+            let audio = righttype::feedback::audio_click();
+            match opt {
+                Some(st) => {
+                    righttype::liquid_ink::set_style(st);
+                    hook::set_wave1_feedback(true, audio);
+                    config::persist();
+                    sync(win);
+                    relayout(win);
+                    preview_ink_in_stage(win, st);
+                }
+                None => {
+                    hook::set_wave1_feedback(false, audio);
+                    config::persist();
+                    sync(win);
+                    relayout(win);
+                }
+            }
+        }
+    } else if id == ids.kb_caps_menu {
+        if let Some(&mode) = CAPS_MODES.get(chosen) {
+            hook::set_caps_mode(mode);
+            config::persist();
+            sync(win);
+            ui::redraw_all(win.surface.hwnd);
+        }
+    }
 }
 
 fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     let ids = &win.ids;
     let s = &win.surface;
-    if id == ids.link_github || id == ids.sponsor_github {
-        open_repo_page();
-        return;
-    }
-    for (btn, net) in [(ids.tip_pp, 0), (ids.tip_ln, 1), (ids.tip_onchain, 2)] {
-        if id == btn {
-            TIP_NETWORK.store(net, Ordering::Relaxed);
-            sync(win);
-            ui::redraw_all(s.hwnd);
-            return;
-        }
-    }
-    if id == ids.tip_copy || id == ids.tip_address {
-        let addr = match TIP_NETWORK.load(Ordering::Relaxed) {
-            0 => PROMPTPAY_ID,
-            1 => BTC_LIGHTNING,
-            _ => BTC_MAINNET,
-        };
-        unsafe {
-            let _ = crate::clipboard::set_text(addr);
-        }
-        overlay::show(tr(T::ToastCopied));
-        return;
-    }
+
+    // Navigation rail
     if let Some(i) = ids.nav.iter().position(|&n| n == id) {
+        let target = NAV[i].1;
         for (idx, &btn) in ids.nav.iter().enumerate() {
             s.set_checked(btn, idx == i);
         }
-        s.show_page(NAV[i].1);
-        sync_switch(win);
-        if NAV[i].1 == PAGE_GENERAL {
-            sync(win);
-        }
-        if NAV[i].1 == PAGE_TOOLS {
+        s.show_page(target);
+        if target == PAGE_TOOLS {
             fill_health(win);
-        }
-        if NAV[i].1 == PAGE_LEARNED {
+        } else if target == PAGE_WORDS {
             fill_learned(win, None);
             fill_phrases(win);
-        }
-        if NAV[i].1 == PAGE_ACTIVITY {
+            fill_snippets(win, None);
+            fill_apps(win, None);
+        } else if target == PAGE_HELP {
             fill_activity(win);
         }
+        sync(win);
+        relayout(win);
         return;
     }
-    if id == ids.edit_learned {
-        fill_learned(win, None);
-        fill_phrases(win);
-        go_to(win, PAGE_LEARNED);
-        return;
-    }
-    if id == ids.edit_phrases {
-        fill_learned(win, None);
-        fill_phrases(win);
-        go_to(win, PAGE_LEARNED);
-        win.surface
-            .scroll_into_view(win.surface.hwnd_of(ids.phrases_clear));
-        return;
-    }
-    let mode = if id == ids.mode_auto {
-        Some(hook::Mode::Auto)
-    } else if id == ids.mode_suggest {
-        Some(hook::Mode::Suggest)
-    } else if id == ids.mode_manual {
-        Some(hook::Mode::Manual)
-    } else {
-        None
-    };
-    if let Some(mode) = mode {
-        hook::set_mode(mode);
-        config::persist();
-    } else if id == ids.enabled {
-        hook::set_enabled(s.checked(ids.enabled));
-        config::persist();
-    } else if id == ids.startup {
-        startup::set_enabled(s.checked(ids.startup));
-    } else if id == ids.learn {
-        learn::set_enabled(s.checked(ids.learn));
-        config::persist();
-    } else if id == ids.predict {
-        crate::habits::set_enabled(s.checked(ids.predict));
-        config::persist();
-    } else if id == ids.clear_habits {
-        crate::habits::clear();
-        overlay::show(tr(T::ToastHabitsCleared));
-    } else if id == ids.sync_settings {
-        let on = s.checked(ids.sync_settings);
-        if on && learn::folder().is_none() {
-            s.set_checked(ids.sync_settings, false);
-            s.set_text(ids.learned_status, tr(T::SyncNeedsFolder));
+
+    // Inline "More" expanders
+    for (more_idx, row) in ids.all_more_rows() {
+        if row.btn == Some(id) {
+            let open = {
+                let mut arr = win.more_open.borrow_mut();
+                arr[more_idx] = !arr[more_idx];
+                arr[more_idx]
+            };
+            s.set_text(id, tr(if open { T::BtnLess } else { T::BtnMore }));
+            relayout(win);
             return;
         }
-        config::set_sync_settings(on);
-        // Settings from the folder may have changed what this window shows.
-        fill_apps(win, None);
-        fill_snippets(win, None);
-    } else if id == ids.spelling {
-        hook::set_fixes_spelling(s.checked(ids.spelling));
+    }
+
+    // Collapsible "Advanced" folds
+    let adv_buttons = [
+        (PAGE_FIXING, ids.adv_fixing),
+        (PAGE_CURSOR, ids.adv_cursor),
+        (PAGE_KEYBOARD, ids.adv_keyboard),
+        (PAGE_SWITCHING, ids.adv_switching),
+        (PAGE_PRIVACY, ids.adv_privacy),
+    ];
+    for (p_id, btn_id) in adv_buttons {
+        if id == btn_id {
+            let idx = (p_id - 1) as usize;
+            let open = {
+                let mut arr = win.adv_open.borrow_mut();
+                arr[idx] = !arr[idx];
+                arr[idx]
+            };
+            s.set_fold_open(btn_id, open);
+            relayout(win);
+            return;
+        }
+    }
+
+    // Language switch
+    if id == ids.lang_en || id == ids.lang_th {
+        let lang = if id == ids.lang_th { Lang::Th } else { Lang::En };
+        if lang != i18n::lang() {
+            config::set_language(Some(lang));
+            config::persist();
+            let page = s.page();
+            finish(win);
+            open_on(page);
+        }
+        return;
+    }
+
+    // Page 1: Fixing words
+    if id == ids.mode_auto || id == ids.mode_suggest || id == ids.mode_manual {
+        let mode = if id == ids.mode_auto {
+            hook::Mode::Auto
+        } else if id == ids.mode_suggest {
+            hook::Mode::Suggest
+        } else {
+            hook::Mode::Manual
+        };
+        hook::set_mode(mode);
         config::persist();
-    } else if id == ids.feedback_level {
-        let next = crate::caret::level().next();
-        crate::caret::set_level(next);
-        s.set_text(ids.feedback_level, tr(feedback_level_label(next)));
-        s.set_text(ids.feedback_sub, tr(feedback_sub_label(next)));
+        sync(win);
+        relayout(win);
+        return;
+    }
+    if id == ids.live_typing.ctl {
+        hook::set_live_typing(s.checked(id));
         config::persist();
-    } else if id == ids.auto_bracket {
-        let state = s.checked(ids.auto_bracket);
+        sync(win);
+        relayout(win);
+        return;
+    }
+    if id == ids.spelling.ctl {
+        hook::set_fixes_spelling(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_addresses.ctl {
+        righttype::policy::set_fixes_addresses(s.checked(id));
+        config::persist();
+    } else if id == ids.auto_bracket.ctl {
+        let state = s.checked(id);
         hook::set_auto_bracket(state);
         let mut cfg = config::snapshot();
         cfg.auto_bracket = state;
         config::save(&cfg);
-    } else if id == ids.ink_style {
-        let next = righttype::liquid_ink::style().next();
-        righttype::liquid_ink::set_style(next);
-        s.set_text(ids.ink_style, tr(ink_style_label(next)));
+    } else if id == ids.learn.ctl {
+        learn::set_enabled(s.checked(id));
         config::persist();
-        preview_ink_style(s.hwnd_of(ids.ink_style), next);
-    } else if id == ids.liquid_ink || id == ids.audio_click {
-        hook::set_wave1_feedback(s.checked(ids.liquid_ink), s.checked(ids.audio_click));
+    } else if id == ids.enabled.ctl {
+        hook::set_enabled(s.checked(id));
         config::persist();
-    } else if id == ids.offer_style {
-        let next = next_offer_style(overlay::offer_style());
-        overlay::set_offer_style(next);
-        s.set_text(ids.offer_style, tr(offer_style_label(next)));
+    } else if id == ids.startup.ctl {
+        startup::set_enabled(s.checked(id));
+    } else if id == ids.kb_short_numbers.ctl {
+        righttype::policy::set_reads_short_numbers(s.checked(id));
         config::persist();
-        preview_offer_style(s.hwnd_of(ids.offer_style));
-    } else if id == ids.offer_sound {
-        righttype::feedback::set_offer_sound(s.checked(ids.offer_sound));
+    } else if id == ids.predict.ctl {
+        crate::habits::set_enabled(s.checked(id));
         config::persist();
-    } else if id == ids.complete_thai {
-        hook::set_completes_thai(s.checked(ids.complete_thai));
+    } else if id == ids.clear_habits {
+        crate::habits::clear();
+        overlay::show(tr(T::ToastHabitsCleared));
+    } else if id == ids.hyphens.ctl {
+        hook::set_fixes_hyphens(s.checked(id));
         config::persist();
+    } else if id == ids.enter_guard.ctl {
+        hook::set_guards_enter(s.checked(id));
+        config::persist();
+    } else if id == ids.thai_word_delete.ctl {
+        hook::set_deletes_thai_words(s.checked(id));
+        config::persist();
+    }
+    // Page 2: At the cursor
+    else if let Some(j) = ids.fb_segs.iter().position(|&b| b == id) {
+        crate::caret::set_level(FEEDBACK_LEVELS[j]);
+        config::persist();
+        sync(win);
+        relayout(win);
+        return;
+    } else if id == ids.audio_click.ctl {
+        hook::set_wave1_feedback(righttype::feedback::liquid_ink(), s.checked(id));
+        config::persist();
+    } else if id == ids.offer_sound.ctl {
+        righttype::feedback::set_offer_sound(s.checked(id));
+        config::persist();
+    } else if id == ids.offer_solid || id == ids.offer_sheer {
+        let style = if id == ids.offer_sheer {
+            overlay::OfferStyle::Glass
+        } else {
+            overlay::OfferStyle::Glow
+        };
+        overlay::set_offer_style(style);
+        config::persist();
+        sync(win);
+        ui::redraw_all(s.hwnd);
+        return;
+    } else if id == ids.preview_replay {
+        if righttype::feedback::liquid_ink() {
+            preview_ink_in_stage(win, righttype::liquid_ink::style());
+        }
+        ui::redraw_all(s.hwnd);
+        return;
+    } else if id == ids.complete_thai.ctl {
+        hook::set_completes_thai(s.checked(id));
+        config::persist();
+    } else if id == ids.remember_lines.ctl {
+        hook::set_remembers_lines(s.checked(id));
+        config::persist();
+    } else if id == ids.edit_phrases {
+        win.words_tab.set(WORDS_TAB_LEARNED);
+        fill_learned(win, None);
+        fill_phrases(win);
+        go_to(win, PAGE_WORDS);
+        s.scroll_into_view(s.hwnd_of(ids.phrases_clear));
+        return;
+    } else if id == ids.kb_password_tag.ctl {
+        crate::pwhint::set_enabled(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_caret_list.ctl {
+        crate::caretlist::set_enabled(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_ghosts.ctl {
+        hook::set_ghosts(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_cycle.ctl {
+        hook::set_cycles_characters(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_show_keys.ctl {
+        crate::onscreen::set_enabled(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_rest.ctl {
+        crate::rest::set_enabled(s.checked(id));
+        config::persist();
+    }
+    // Page 3: Keyboard and shortcuts
+    else if let Some(i) = ids.key_buttons.iter().position(|&b| b == id) {
+        let action = Action::ALL[i];
+        hook::begin_capture(action, s.hwnd.0 as isize);
+        s.set_text(
+            ids.keys_status,
+            &trf(T::HkPress, &[("v", tr(action_label(action)))]),
+        );
+        return;
+    } else if id == ids.keys_reset {
+        hook::cancel_capture();
+        hook::set_hotkeys(Hotkeys::default());
+        config::persist();
+        show_hotkeys(win);
+        s.set_text(ids.keys_status, tr(T::HkReset));
+        return;
+    } else if id == ids.kb_shortcuts.ctl {
+        hook::set_shortcuts_in_english(s.checked(id));
+        config::persist();
+        sync(win);
+        relayout(win);
+        return;
+    } else if id == ids.kb_accents.ctl {
+        hook::set_holds_for_accents(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_ctrl_hold.ctl {
+        hook::set_ctrl_hold_opens_sheet(s.checked(id));
+        config::persist();
+    } else if let Some(j) = ids.kb_numlock.iter().position(|&b| b == id) {
+        hook::set_numlock_mode(KEY_GUARDS[j]);
+        config::persist();
+    } else if let Some(j) = ids.kb_insert.iter().position(|&b| b == id) {
+        hook::set_insert_mode(KEY_GUARDS[j]);
+        config::persist();
+    } else if id == ids.kb_scanner.ctl {
+        hook::set_fixes_scanners(s.checked(id));
+        config::persist();
+    } else if id == ids.kb_fake.ctl {
+        hook::set_guards_fake_keyboards(s.checked(id));
+        config::persist();
+    }
+    // Page 4: Switching language
+    else if id == ids.kb_guard.ctl {
+        hook::set_guards_switch(s.checked(id));
+        config::persist();
+        sync(win);
+        relayout(win);
+        return;
+    } else if let Some(j) = ids.kb_caps_hold.iter().position(|&b| b == id) {
+        hook::set_caps_hold_ms(HOLD_PRESETS_MS[j]);
+        config::persist();
+    } else if id == ids.kb_grave.ctl {
+        hook::set_grave_types(s.checked(id));
+        config::persist();
+        sync(win);
+        let warn = show_switch_warning(crate::health::windows_switch_key(), hook::grave_types());
+        if warn {
+            win.adv_open.borrow_mut()[(PAGE_SWITCHING - 1) as usize] = true;
+            s.set_fold_open(ids.adv_switching, true);
+        }
+        relayout(win);
+        return;
+    } else if id == ids.kb_win_fix {
+        if confirm_switch_key(win) {
+            crate::health::apply(&crate::health::Fix::AltShift);
+        }
+        sync(win);
+        relayout(win);
+        return;
+    }
+    // Page 5: Your words and apps
+    else if let Some(tab) = ids.words_tabs.iter().position(|&b| b == id) {
+        if win.words_tab.get() != tab {
+            win.words_tab.set(tab);
+            sync(win);
+            relayout(win);
+        }
+        return;
+    } else if id == ids.learned_add {
+        add_learned(win);
+    } else if id == ids.learned_remove {
+        remove_learned(win);
     } else if id == ids.clear_learned {
         learn::clear();
         fill_learned(win, None);
         s.set_text(ids.learned_status, "");
         overlay::show(tr(T::ToastLearnedCleared));
-    } else if id == ids.activity_clear {
-        righttype::notice::clear();
-        fill_activity(win);
-        s.set_text(ids.activity_status, tr(T::ActivityCleared));
-    } else if id == ids.activity_keep {
-        righttype::notice::set_keeping(s.checked(ids.activity_keep));
-        config::persist();
-        fill_activity(win);
-    } else if id == ids.learned_add {
-        add_learned(win);
-    } else if id == ids.learned_remove {
-        remove_learned(win);
-    } else if id == ids.remember_lines {
-        hook::set_remembers_lines(s.checked(ids.remember_lines));
-        config::persist();
+    } else if id == ids.import_learned {
+        import_learned(win);
+    } else if id == ids.export_learned {
+        export_learned(win);
     } else if id == ids.phrases_remove {
         remove_phrase(win);
     } else if id == ids.phrases_clear {
@@ -2469,23 +3372,65 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         fill_phrases(win);
         s.set_text(ids.phrases_status, "");
         overlay::show(tr(T::ToastPhrasesCleared));
-    } else if let Some(i) = ids.app_seg.iter().position(|&b| b == id) {
-        set_app_mode(win, APP_MODE_CHOICES[i]);
     } else if id == ids.snip_date {
         insert_date_field(win);
+        return;
     } else if id == ids.snip_save {
         save_snippet(win);
     } else if id == ids.snip_remove {
         remove_snippet(win);
+    } else if let Some(i) = ids.app_seg.iter().position(|&b| b == id) {
+        set_app_mode(win, APP_MODE_CHOICES[i]);
     } else if id == ids.apps_add {
         add_app(win);
     } else if id == ids.apps_keep {
         keep_app(win);
     } else if id == ids.apps_remove {
         remove_app(win);
-    } else if id == ids.restart {
-        config::RESTART_AFTER_CRASH.store(s.checked(ids.restart), Ordering::Relaxed);
-        config::persist();
+    }
+    // Page 6: Tools
+    else if id == ids.tools_clean {
+        crate::clean::request_open(crate::clean::Mode::Clean);
+        return;
+    } else if id == ids.tools_test {
+        crate::clean::request_open(crate::clean::Mode::Test);
+        return;
+    } else if id == ids.tools_map {
+        crate::keymap::request_toggle();
+        return;
+    } else if id == ids.tools_practice {
+        crate::practice::request_open();
+        return;
+    } else if id == ids.tools_stats {
+        crate::stats::open();
+        return;
+    } else if id == ids.tools_by_app {
+        crate::by_app::open();
+        return;
+    } else if id == ids.health_again {
+        fill_health(win);
+        return;
+    } else if let Some(i) = ids.health_fix.iter().position(|&b| b == id) {
+        let fix = HEALTH.with(|h| h.borrow().get(i).and_then(|c| c.fix.clone()));
+        if let Some((_, fix)) = fix {
+            crate::health::apply(&fix);
+            fill_health(win);
+        }
+        return;
+    }
+    // Page 7: Privacy
+    else if id == ids.edit_learned {
+        win.words_tab.set(WORDS_TAB_LEARNED);
+        fill_learned(win, None);
+        fill_phrases(win);
+        go_to(win, PAGE_WORDS);
+        return;
+    } else if id == ids.check_updates {
+        open_releases_page();
+        return;
+    } else if id == ids.link_github || id == ids.sponsor_github {
+        open_repo_page();
+        return;
     } else if id == ids.sync_folder || id == ids.this_pc {
         let folder = if id == ids.sync_folder {
             match pick_folder(win) {
@@ -2500,127 +3445,70 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
                 config::persist();
                 fill_learned(win, None);
                 s.set_text(
-                    ids.learned_status,
+                    ids.privacy_status,
                     &trf(T::LearnedMoved, &[("n", &n.to_string())]),
                 );
             }
-            // The folder could not be written: nothing changed.
-            None => s.set_text(ids.learned_status, tr(T::ErrFile)),
+            None => s.set_text(ids.privacy_status, tr(T::ErrFile)),
         }
-    } else if let Some(i) = ids.key_buttons.iter().position(|b| *b == id) {
-        let action = Action::ALL[i];
-        hook::begin_capture(action, s.hwnd.0 as isize);
-        s.set_text(
-            ids.keys_status,
-            &trf(T::HkPress, &[("v", tr(action_label(action)))]),
-        );
-    } else if id == ids.tools_clean {
-        crate::clean::request_open(crate::clean::Mode::Clean);
-    } else if id == ids.tools_test {
-        crate::clean::request_open(crate::clean::Mode::Test);
-    } else if id == ids.tools_map {
-        crate::keymap::request_toggle();
-    } else if id == ids.tools_practice {
-        crate::practice::request_open();
-    } else if id == ids.health_again {
-        fill_health(win);
-    } else if let Some(i) = ids.health_fix.iter().position(|&b| b == id) {
-        let fix = HEALTH.with(|h| h.borrow().get(i).and_then(|c| c.fix.clone()));
-        if let Some((_, fix)) = fix {
-            crate::health::apply(&fix);
-            fill_health(win);
-        }
-    } else if id == ids.kb_addresses {
-        righttype::policy::set_fixes_addresses(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_short_numbers {
-        righttype::policy::set_reads_short_numbers(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_grave {
-        hook::set_grave_types(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_ctrl_hold {
-        hook::set_ctrl_hold_opens_sheet(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_shortcuts {
-        hook::set_shortcuts_in_english(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_accents {
-        hook::set_holds_for_accents(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_guard {
-        hook::set_guards_switch(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_scanner {
-        hook::set_fixes_scanners(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_fake {
-        hook::set_guards_fake_keyboards(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_show_keys {
-        crate::onscreen::set_enabled(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_rest {
-        crate::rest::set_enabled(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_caret_list {
-        crate::caretlist::set_enabled(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_ghosts {
-        hook::set_ghosts(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_cycle {
-        hook::set_cycles_characters(s.checked(id));
-        config::persist();
-    } else if id == ids.kb_password_tag {
-        crate::pwhint::set_enabled(s.checked(id));
-        config::persist();
-    } else if let Some(j) = ids.kb_caps_mode.iter().position(|&b| b == id) {
-        hook::set_caps_mode(CAPS_MODES[j]);
-        config::persist();
-        sync_switch(win);
-    } else if let Some(j) = ids.kb_caps_hold.iter().position(|&b| b == id) {
-        hook::set_caps_hold_ms(HOLD_PRESETS_MS[j]);
-        config::persist();
-    } else if id == ids.kb_win_fix {
-        if confirm_switch_key(win) {
-            crate::health::apply(&crate::health::Fix::AltShift);
-        }
-        sync_switch(win);
-    } else if let Some(j) = ids.kb_numlock.iter().position(|&b| b == id) {
-        hook::set_numlock_mode(KEY_GUARDS[j]);
-        config::persist();
-    } else if let Some(j) = ids.kb_insert.iter().position(|&b| b == id) {
-        hook::set_insert_mode(KEY_GUARDS[j]);
-        config::persist();
-    } else if id == ids.keys_reset {
-        hook::cancel_capture();
-        hook::set_hotkeys(Hotkeys::default());
-        config::persist();
-        show_hotkeys(win);
-        s.set_text(ids.keys_status, tr(T::HkReset));
-    } else if id == ids.import_learned {
-        import_learned(win);
-    } else if id == ids.export_learned {
-        export_learned(win);
-    } else if id == ids.check_updates {
-        open_releases_page();
-    } else if id == ids.lang_en || id == ids.lang_th {
-        let lang = if id == ids.lang_th {
-            Lang::Th
-        } else {
-            Lang::En
-        };
-        if lang != i18n::lang() {
-            config::set_language(Some(lang));
-            config::persist();
-            // Every string in the window changes: rebuild it on the same page.
-            let page = s.page();
-            finish(win);
-            open_on(page);
+    } else if id == ids.sync_settings.ctl {
+        let on = s.checked(id);
+        if on && learn::folder().is_none() {
+            s.set_checked(id, false);
+            s.set_text(ids.privacy_status, tr(T::SyncNeedsFolder));
             return;
         }
+        config::set_sync_settings(on);
+        fill_apps(win, None);
+        fill_snippets(win, None);
+        fill_learned(win, None);
+    } else if id == ids.restart.ctl {
+        config::RESTART_AFTER_CRASH.store(s.checked(id), Ordering::Relaxed);
+        config::persist();
     }
+    // Page 8: Help and messages
+    else if id == ids.activity_clear {
+        righttype::notice::clear();
+        fill_activity(win);
+        s.set_text(ids.activity_status, tr(T::ActivityCleared));
+    } else if id == ids.activity_keep.ctl {
+        righttype::notice::set_keeping(s.checked(id));
+        config::persist();
+        fill_activity(win);
+    } else if id == ids.help_tour {
+        crate::tour::start(crate::tour::Chapter::ALL[0]);
+        return;
+    } else if id == ids.help_hotkeys {
+        crate::onboard::show(false);
+        return;
+    } else if id == ids.help_report {
+        crate::report::save();
+        return;
+    } else if [ids.tip_pp, ids.tip_ln, ids.tip_onchain].contains(&id) {
+        let net = if id == ids.tip_pp {
+            0
+        } else if id == ids.tip_ln {
+            1
+        } else {
+            2
+        };
+        TIP_NETWORK.store(net, Ordering::Relaxed);
+        sync(win);
+        relayout(win);
+        return;
+    } else if id == ids.tip_copy || id == ids.tip_address {
+        let addr = match TIP_NETWORK.load(Ordering::Relaxed) {
+            0 => PROMPTPAY_ID,
+            1 => BTC_LIGHTNING,
+            _ => BTC_MAINNET,
+        };
+        unsafe {
+            let _ = crate::clipboard::set_text(addr);
+        }
+        overlay::show(tr(T::ToastCopied));
+        return;
+    }
+
     sync(win);
 }
 
@@ -2633,7 +3521,6 @@ const SCOPES: [righttype::snippets::Scope; 4] = [
     righttype::snippets::Scope::Typo,
 ];
 
-/// Fill the Snippets table, selecting the snippet `trigger` when given.
 fn fill_snippets(win: &SettingsWindow, trigger: Option<&str>) {
     let list = hook::snippets();
     let cells: Vec<Vec<String>> = list
@@ -2651,6 +3538,7 @@ fn fill_snippets(win: &SettingsWindow, trigger: Option<&str>) {
         .collect();
     let select = trigger.and_then(|t| list.iter().position(|sn| sn.trigger == t));
     win.surface.set_rows(win.ids.snip_table, &cells, select);
+    sync_words_summary(win);
 }
 
 fn snippet_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
@@ -2673,7 +3561,6 @@ fn snippet_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
     }
 }
 
-/// Add the snippet in the boxes, or replace the one with its trigger.
 fn save_snippet(win: &SettingsWindow) {
     use righttype::snippets::{check, Problem, MAX_SNIPPETS};
     let s = &win.surface;
@@ -2733,9 +3620,8 @@ fn remove_snippet(win: &SettingsWindow) {
     s.set_text(win.ids.snip_status, tr(T::SnipRemoved));
 }
 
-// ------------------------------------------------- Recent messages page
+// ------------------------------------------------- Recent messages / Help
 
-/// Minutes the local clock is ahead of UTC right now.
 fn local_offset_minutes() -> i32 {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let local = t.wHour as i32 * 60 + t.wMinute as i32;
@@ -2753,7 +3639,6 @@ fn local_offset_minutes() -> i32 {
     offset
 }
 
-/// Fill the Recent messages table from the memory, newest first.
 fn fill_activity(win: &SettingsWindow) {
     use righttype::notice::{self, Kind};
     let offset = local_offset_minutes();
@@ -2770,6 +3655,10 @@ fn fill_activity(win: &SettingsWindow) {
             vec![notice::clock(n.at, offset), kind.to_string(), n.line()]
         })
         .collect();
+    win.surface.set_text(
+        win.ids.help_state,
+        &trf(T::StateHelpMessages, &[("n", &cells.len().to_string())]),
+    );
     win.surface.set_rows(win.ids.activity_table, &cells, None);
     win.surface.set_text(
         win.ids.activity_status,
@@ -2781,9 +3670,8 @@ fn fill_activity(win: &SettingsWindow) {
     );
 }
 
-// ---------------------------------------------------- Learned words page
+// ---------------------------------------------------- Learned words
 
-/// Fill the Learned words table, selecting `word` when given.
 fn fill_learned(win: &SettingsWindow, word: Option<&str>) {
     let words = learn::list();
     let cells: Vec<Vec<String>> = words
@@ -2796,10 +3684,7 @@ fn fill_learned(win: &SettingsWindow, word: Option<&str>) {
         .collect();
     let select = word.and_then(|x| words.iter().position(|w| w == x));
     win.surface.set_rows(win.ids.learned_table, &cells, select);
-    win.surface.set_text(
-        win.ids.learned,
-        &trf(T::LearnedCount, &[("n", &words.len().to_string())]),
-    );
+    sync_words_summary(win);
 }
 
 fn learned_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
@@ -2808,7 +3693,6 @@ fn learned_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
     }
 }
 
-/// Learn the word in the box (the same checks as a word added from the panel).
 fn add_learned(win: &SettingsWindow) {
     let s = &win.surface;
     match learn::add_explicit(&s.text_of(win.ids.learned_word)) {
@@ -2824,7 +3708,6 @@ fn add_learned(win: &SettingsWindow) {
     }
 }
 
-/// Forget the selected word.
 fn remove_learned(win: &SettingsWindow) {
     let s = &win.surface;
     let mut words = learn::list();
@@ -2841,16 +3724,10 @@ fn remove_learned(win: &SettingsWindow) {
     s.set_text(win.ids.learned_status, tr(T::SnipRemoved));
 }
 
-/// Fill the Remembered lines table on the Learned words page.
 fn fill_phrases(win: &SettingsWindow) {
     let lines = hook::phrases_list();
-    let count = lines.len();
     let cells: Vec<Vec<String>> = lines.into_iter().map(|line| vec![line]).collect();
     win.surface.set_rows(win.ids.phrases_table, &cells, None);
-    win.surface.set_text(
-        win.ids.remembered_lines_count,
-        &trf(T::RememberedLinesCount, &[("n", &count.to_string())]),
-    );
 }
 
 fn phrases_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
@@ -2859,7 +3736,6 @@ fn phrases_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
     }
 }
 
-/// Forget the selected remembered line.
 fn remove_phrase(win: &SettingsWindow) {
     let s = &win.surface;
     let lines = hook::phrases_list();
@@ -2875,10 +3751,8 @@ fn remove_phrase(win: &SettingsWindow) {
     s.set_text(win.ids.phrases_status, tr(T::SnipRemoved));
 }
 
-// ------------------------------------------------------------- Apps page
+// ------------------------------------------------------------- Apps tab
 
-/// Every app with a mode of its own: for now, chosen, blocked, code editors
-/// by default, then the built-in safety list.
 fn app_rows() -> Vec<AppRow> {
     use crate::apps::Source;
     let mut rows: Vec<AppRow> = crate::apps::rows()
@@ -2893,7 +3767,6 @@ fn app_rows() -> Vec<AppRow> {
             },
         })
         .collect();
-    // Apps with only a keyboard of their own.
     for exe in crate::apps::all_keyboards().into_keys() {
         if !rows.iter().any(|r| r.exe == exe) {
             rows.push(AppRow {
@@ -2923,8 +3796,6 @@ fn app_rows() -> Vec<AppRow> {
     rows
 }
 
-/// Rebuild the Apps table, selecting `exe` when given (else keeping the
-/// selected row's place).
 fn fill_apps(win: &SettingsWindow, exe: Option<&str>) {
     let s = &win.surface;
     let keep = s.selected_row(win.ids.apps_table);
@@ -2961,31 +3832,27 @@ fn fill_apps(win: &SettingsWindow, exe: Option<&str>) {
     *win.apps.borrow_mut() = rows;
     s.set_rows(win.ids.apps_table, &cells, select);
     sync_app_choice(win);
+    sync_words_summary(win);
 }
 
-/// The selected row of the Apps table.
 fn selected_app(win: &SettingsWindow) -> Option<AppRow> {
     let i = win.surface.selected_row(win.ids.apps_table)?;
     win.apps.borrow().get(i).cloned()
 }
 
-/// The CapsLock modes, in the order of their segments.
 const CAPS_MODES: [righttype::capskey::CapsMode; 3] = [
     righttype::capskey::CapsMode::Off,
     righttype::capskey::CapsMode::TapSwitches,
     righttype::capskey::CapsMode::CapsDisabled,
 ];
-/// The hold times offered, in ms, in the order of their segments.
 const HOLD_PRESETS_MS: [u32; 3] = [300, 500, 800];
 
-/// The segment closest to a stored hold time (any value 300-1000 is valid).
 fn hold_preset(ms: u32) -> usize {
     (0..HOLD_PRESETS_MS.len())
         .min_by_key(|&i| HOLD_PRESETS_MS[i].abs_diff(ms))
         .unwrap_or(1)
 }
 
-/// The grave key warning is only for a Windows switch key this app now types.
 fn show_switch_warning(key: crate::health::WindowsSwitchKey, grave_types: bool) -> bool {
     key == crate::health::WindowsSwitchKey::Grave && grave_types
 }
@@ -3000,19 +3867,24 @@ fn switch_key_name(key: crate::health::WindowsSwitchKey) -> &'static str {
     }
 }
 
-/// The "Switching language" card's CapsLock choices and Windows line. A page
-/// change shows every control again, so this also runs after one.
 fn sync_switch(win: &SettingsWindow) {
     let s = &win.surface;
     let ids = &win.ids;
     let mode = hook::caps_mode();
-    for (j, id) in ids.kb_caps_mode.iter().enumerate() {
-        s.set_checked(*id, CAPS_MODES[j] == mode);
-    }
+    let mode_idx = CAPS_MODES.iter().position(|&m| m == mode).unwrap_or(0);
+    s.set_menu_selected(ids.kb_caps_menu, mode_idx);
+    s.set_text(
+        ids.switching_state,
+        tr(match mode {
+            righttype::capskey::CapsMode::Off => T::StateCapsOff,
+            righttype::capskey::CapsMode::TapSwitches => T::StateCapsTap,
+            righttype::capskey::CapsMode::CapsDisabled => T::StateCapsDisabled,
+        }),
+    );
     let hold = hold_preset(hook::caps_hold_ms());
-    for (j, id) in ids.kb_caps_hold.iter().enumerate() {
-        s.set_checked(*id, j == hold);
-        s.set_enabled(*id, mode != righttype::capskey::CapsMode::Off);
+    for (j, &id) in ids.kb_caps_hold.iter().enumerate() {
+        s.set_checked(id, j == hold);
+        s.set_enabled(id, mode != righttype::capskey::CapsMode::Off);
     }
     let key = crate::health::windows_switch_key();
     s.set_text(
@@ -3020,11 +3892,18 @@ fn sync_switch(win: &SettingsWindow) {
         &trf(T::RowWindowsSwitch, &[("key", switch_key_name(key))]),
     );
     let warn = show_switch_warning(key, hook::grave_types());
-    s.set_shown(ids.kb_win_warn, warn && s.page() == PAGE_KEYBOARD);
-    s.set_shown(ids.kb_win_fix, warn && s.page() == PAGE_KEYBOARD);
+    let prev = win.last_switch_warn.replace(warn);
+    if warn != prev {
+        if warn {
+            win.adv_open.borrow_mut()[(PAGE_SWITCHING - 1) as usize] = true;
+            s.set_fold_open(ids.adv_switching, true);
+        }
+        if s.page() == PAGE_SWITCHING {
+            relayout(win);
+        }
+    }
 }
 
-/// Ask before changing Windows' language switch key (a per-PC setting).
 fn confirm_switch_key(win: &SettingsWindow) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -3045,7 +3924,6 @@ fn confirm_switch_key(win: &SettingsWindow) -> bool {
     r == IDYES
 }
 
-/// Show the selected app's mode on the mode buttons.
 fn sync_app_choice(win: &SettingsWindow) {
     let row = selected_app(win);
     for (i, id) in win.ids.app_seg.iter().enumerate() {
@@ -3065,7 +3943,6 @@ fn app_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
     }
 }
 
-/// Give the selected app `mode` (chosen, saved).
 fn set_app_mode(win: &SettingsWindow, mode: AppMode) {
     let Some(row) = selected_app(win) else {
         win.surface
@@ -3101,7 +3978,6 @@ fn set_app_mode(win: &SettingsWindow, mode: AppMode) {
     );
 }
 
-/// The selected app goes back to the general mode (or its default).
 fn remove_app(win: &SettingsWindow) {
     let Some(row) = selected_app(win) else {
         win.surface
@@ -3125,7 +4001,6 @@ fn remove_app(win: &SettingsWindow) {
             safety::set_custom_list(rest);
         }
     }
-    // Removing an app forgets its keyboard too.
     crate::apps::set_keyboard(&row.exe, None);
     config::persist();
     fill_apps(win, None);
@@ -3135,7 +4010,6 @@ fn remove_app(win: &SettingsWindow) {
     );
 }
 
-/// Keep the selected app's mode for now for good.
 fn keep_app(win: &SettingsWindow) {
     let Some(row) = selected_app(win).filter(|r| r.source == RowSource::ForNow) else {
         win.surface
@@ -3148,8 +4022,6 @@ fn keep_app(win: &SettingsWindow) {
     win.surface.set_text(win.ids.apps_status, tr(T::AppsSaved));
 }
 
-/// Pick a program that has a window open now and add it to the table (with
-/// the general mode, to change from there).
 fn add_app(win: &SettingsWindow) {
     let have: Vec<String> = win.apps.borrow().iter().map(|r| r.exe.clone()).collect();
     let running: Vec<(String, String)> = crate::apps::running()
@@ -3169,11 +4041,8 @@ fn add_app(win: &SettingsWindow) {
     }
     let labels: Vec<String> = running.iter().map(|(exe, _)| exe.clone()).collect();
     let rc = unsafe {
-        let mut rc = windows::Win32::Foundation::RECT::default();
-        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
-            win.surface.hwnd_of(win.ids.apps_add),
-            &mut rc,
-        );
+        let mut rc = RECT::default();
+        let _ = GetWindowRect(win.surface.hwnd_of(win.ids.apps_add), &mut rc);
         rc
     };
     let Some(i) = popup(win, &labels, rc.left, rc.bottom) else {
@@ -3187,7 +4056,6 @@ fn add_app(win: &SettingsWindow) {
         .set_text(win.ids.apps_status, &trf(T::AppsAdded, &[("app", exe)]));
 }
 
-/// Right-click on a row: its actions.
 fn app_menu(win: &Rc<SettingsWindow>, x: i32, y: i32) {
     let Some(row) = selected_app(win) else {
         return;
@@ -3199,52 +4067,29 @@ fn app_menu(win: &Rc<SettingsWindow>, x: i32, y: i32) {
     }
     let mut labels: Vec<String> = APP_MODE_CHOICES
         .iter()
-        .map(|m| {
-            let mark = if row.mode == Some(*m) { "✓  " } else { "" };
-            format!("{mark}{}", tr(crate::tray::app_mode_name(*m)))
-        })
+        .map(|m| tr(crate::tray::app_mode_name(*m)).to_string())
         .collect();
-    // The keyboard the app starts with.
-    let keyboards: Vec<Option<righttype::per_app::AppKeyboard>> = std::iter::once(None)
-        .chain(righttype::per_app::AppKeyboard::ALL.map(Some))
-        .collect();
-    let current = crate::apps::keyboard(&row.exe);
-    for k in &keyboards {
-        let mark = if *k == current { "✓  " } else { "" };
-        labels.push(format!(
-            "{mark}{}: {}",
-            tr(T::ColKeyboard),
-            tr(crate::palette::keyboard_name(*k))
-        ));
-    }
-    let keep = row.source == RowSource::ForNow;
-    if keep {
+    let can_keep = row.source == RowSource::ForNow;
+    let removable = !matches!(row.source, RowSource::Safety | RowSource::Default);
+    let path = win.paths.borrow().get(&row.exe).cloned();
+    if can_keep {
         labels.push(tr(T::BtnKeepMode).to_string());
     }
-    let removable = row.source != RowSource::Default;
     if removable {
         labels.push(tr(T::BtnRemoveApp).to_string());
     }
-    let path = win.paths.borrow().get(&row.exe).cloned();
     if path.is_some() {
         labels.push(tr(T::BtnShowFile).to_string());
     }
-    let Some(i) = popup(win, &labels, x, y) else {
+    let Some(choice) = popup(win, &labels, x, y) else {
         return;
     };
-    let n = APP_MODE_CHOICES.len();
-    if i < n {
-        set_app_mode(win, APP_MODE_CHOICES[i]);
+    if let Some(&mode) = APP_MODE_CHOICES.get(choice) {
+        set_app_mode(win, mode);
         return;
     }
-    if i < n + keyboards.len() {
-        crate::apps::set_keyboard(&row.exe, keyboards[i - n]);
-        config::persist();
-        fill_apps(win, Some(&row.exe));
-        return;
-    }
-    let mut rest = i - n - keyboards.len();
-    if keep {
+    let mut rest = choice - APP_MODE_CHOICES.len();
+    if can_keep {
         if rest == 0 {
             keep_app(win);
             return;
@@ -3265,17 +4110,15 @@ fn app_menu(win: &Rc<SettingsWindow>, x: i32, y: i32) {
     }
 }
 
-/// The date and time fields, each with what it gives today, under the
-/// button; the one picked goes into the snippet's text at the caret.
 fn insert_date_field(win: &SettingsWindow) {
     use righttype::snippets::{fill, FIELDS};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW};
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
     let now = crate::hook::snippet_now();
     let labels: Vec<String> = FIELDS
         .iter()
         .map(|(name, _, _)| format!("{name}\t{}", fill(name, &now)))
         .collect();
-    let mut rc = windows::Win32::Foundation::RECT::default();
+    let mut rc = RECT::default();
     unsafe {
         let _ = GetWindowRect(win.surface.hwnd_of(win.ids.snip_date), &mut rc);
     }
@@ -3296,7 +4139,6 @@ fn insert_date_field(win: &SettingsWindow) {
     }
 }
 
-/// A popup menu of `labels` at screen `(x, y)`; the index picked.
 fn popup(win: &SettingsWindow, labels: &[String], x: i32, y: i32) -> Option<usize> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -3326,7 +4168,6 @@ fn popup(win: &SettingsWindow, labels: &[String], x: i32, y: i32) -> Option<usiz
     }
 }
 
-/// Open Explorer with `path` selected.
 fn show_in_folder(path: &str) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -3346,8 +4187,6 @@ fn show_in_folder(path: &str) {
     }
 }
 
-/// Where new versions are published. Opened in the browser: RightType itself
-/// never connects to a network.
 const REPO_URL: &str = "https://github.com/k-affan-th/RightType";
 const RELEASES_URL: &str = "https://github.com/k-affan-th/RightType/releases/latest";
 
@@ -3401,13 +4240,13 @@ fn draw_qr(hdc: HDC, x0: i32, y0: i32, size: i32, matrix: &[u64; 33]) {
                 if (row & (1 << c)) != 0 {
                     let rx = x0 + pad + c * cell;
                     let ry = y0 + pad + r as i32 * cell;
-                    let rect = windows::Win32::Foundation::RECT {
+                    let rc = RECT {
                         left: rx,
                         top: ry,
                         right: rx + cell,
                         bottom: ry + cell,
                     };
-                    windows::Win32::Graphics::Gdi::FillRect(hdc, &rect, brush);
+                    windows::Win32::Graphics::Gdi::FillRect(hdc, &rc, brush);
                 }
             }
         }
@@ -3415,10 +4254,8 @@ fn draw_qr(hdc: HDC, x0: i32, y0: i32, size: i32, matrix: &[u64; 33]) {
     }
 }
 
-/// Learned-word files larger than this are refused (a word list is small).
 const MAX_IMPORT_BYTES: u64 = 1 << 20;
 
-/// Ask for a `.txt` file to open (`save` = false) or write.
 fn pick_file(win: &SettingsWindow, save: bool) -> Option<std::path::PathBuf> {
     let mut dialog = nwg::FileDialog::default();
     let filters = format!("{}|All files (*.*)", tr(T::FileFilter));
@@ -3441,9 +4278,6 @@ fn pick_file(win: &SettingsWindow, save: bool) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// An address as shown: on two lines when it is longer than one line of the
-/// box holds (a drawn word is never broken in the middle, so the line break
-/// is put in). What Copy puts on the clipboard is the address itself.
 fn address_lines(addr: &str) -> String {
     const ONE_LINE: usize = 34;
     let n = addr.chars().count();
@@ -3453,13 +4287,9 @@ fn address_lines(addr: &str) -> String {
     let cut = n.div_ceil(2);
     let first: String = addr.chars().take(cut).collect();
     let rest: String = addr.chars().skip(cut).collect();
-    format!(
-        "{first}
-{rest}"
-    )
+    format!("{first}\n{rest}")
 }
 
-/// Ask for a folder (the sync folder for learned words).
 fn pick_folder(win: &SettingsWindow) -> Option<std::path::PathBuf> {
     let mut dialog = nwg::FileDialog::default();
     nwg::FileDialog::builder()
@@ -3472,8 +4302,6 @@ fn pick_folder(win: &SettingsWindow) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(dialog.get_selected_item().ok()?))
 }
 
-/// Add the words in a file to the learned list (nothing already there is
-/// removed). The words pass the same checks as ones typed in the editor.
 fn import_learned(win: &SettingsWindow) {
     let Some(path) = pick_file(win, false) else {
         return;
@@ -3509,7 +4337,6 @@ fn import_learned(win: &SettingsWindow) {
     overlay::show(tr(T::ToastSaved));
 }
 
-/// Write the learned list to a file of the user's choosing, one word per line.
 fn export_learned(win: &SettingsWindow) {
     let Some(path) = pick_file(win, true) else {
         return;
@@ -3529,7 +4356,6 @@ fn export_learned(win: &SettingsWindow) {
     );
 }
 
-/// Put the current chords in the Hotkeys page's labels.
 fn show_hotkeys(win: &SettingsWindow) {
     for ((action, keys), label) in hotkey_rows().iter().zip(&win.ids.key_labels) {
         win.surface
@@ -3537,7 +4363,6 @@ fn show_hotkeys(win: &SettingsWindow) {
     }
 }
 
-/// The keyboard hook captured a chord for the action being changed.
 fn captured(win: &SettingsWindow) {
     let Some((action, chord)) = hook::take_captured() else {
         return;
@@ -3553,8 +4378,6 @@ fn captured(win: &SettingsWindow) {
             hook::set_hotkeys(keys);
             config::persist();
             show_hotkeys(win);
-            // Saved either way; the typist is told when the keys were
-            // already someone else's (RightType's hook sees them first).
             let note = if let Some(what) = righttype::hotkeys::common_use(chord) {
                 trf(T::HkSavedCommon, &[("v", tr(what))])
             } else if registered_elsewhere(chord) {
@@ -3571,8 +4394,6 @@ fn captured(win: &SettingsWindow) {
     }
 }
 
-/// Has another program registered `chord` as its own system-wide hotkey?
-/// Trying to register it tells (and it is let go at once).
 fn registered_elsewhere(chord: righttype::hotkeys::Chord) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -3599,19 +4420,21 @@ fn registered_elsewhere(chord: righttype::hotkeys::Chord) -> bool {
     }
 }
 
-/// Switch page as if its sidebar entry had been clicked.
 fn go_to(win: &SettingsWindow, page: u8) {
     for (i, nav) in win.ids.nav.iter().enumerate() {
         win.surface.set_checked(*nav, NAV[i].1 == page);
     }
     win.surface.show_page(page);
-    sync_switch(win);
+    sync(win);
+    relayout(win);
 }
 
 fn finish(win: &Rc<SettingsWindow>) {
     let my = win.surface.hwnd.0 as isize;
     let _ = OPEN.compare_exchange(my, 0, Ordering::AcqRel, Ordering::Acquire);
     hook::cancel_capture();
+    PAINT_CACHE.with(|c| *c.borrow_mut() = PaintCache::default());
+    PREVIEW_WORD_DEV.with(|c| c.set(None));
     win.surface.detach();
     if let Some(h) = win.handler.borrow_mut().take() {
         nwg::unbind_event_handler(&h);
@@ -3622,240 +4445,451 @@ fn finish(win: &Rc<SettingsWindow>) {
     win.window.close();
 }
 
-/// Cards and decoration behind the controls of `page`.
-fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8) {
-    // Sidebar language picker track.
-    track(g, rect(16, H - 80, 188, 34));
-    match page {
-        PAGE_GENERAL => {
-            let dy = ui::page_scroll();
-            card(g, rect(X0, 98 - dy, CW, 132));
-            track(g, rect(X0 + 16, 110 - dy, CW - 32, 48));
-            card(g, rect(X0, CARD_B_Y - dy, CW, 7 * ROW_H + 64));
-            card(g, rect(X0, SENSORY_Y - dy, CW, 3 * ROW_H + 8));
-            divider(hdc, X0 + 16, SENSORY_Y + ROW_H + 2 - dy, CW - 32);
-            divider(hdc, X0 + 16, SENSORY_Y + 2 * ROW_H + 2 - dy, CW - 32);
-            ui::icon_tile(
-                g,
-                hdc,
-                rect(X0 + 20, SENSORY_Y + ROW_H + 18 - dy, 32, 32),
-                icons::CURSOR_HINTS,
-                true,
-            );
-            card(g, rect(X0, OFFERS_Y - dy, CW, 4 * ROW_H + 64));
-            for i in 1..=4 {
-                divider(hdc, X0 + 16, OFFERS_Y + i * ROW_H + 2 - dy, CW - 32);
-            }
-            ui::icon_tile(
-                g,
-                hdc,
-                rect(X0 + 20, OFFERS_Y + 18 - dy, 32, 32),
-                icons::MODE_SUGGEST,
-                true,
-            );
-            for i in 1..=7 {
-                divider(hdc, X0 + 16, CARD_B_Y + i * ROW_H + 2 - dy, CW - 32);
-            }
-            ui::icon_tile(
-                g,
-                hdc,
-                rect(X0 + 20, CARD_B_Y + 3 * ROW_H + 18 - dy, 32, 32),
-                icons::CURSOR_HINTS,
-                true,
-            );
-            ui::icon_tile(
-                g,
-                hdc,
-                rect(X0 + 20, CARD_B_Y + 6 * ROW_H + 18 - dy, 32, 32),
-                icons::UNDO,
-                true,
-            );
+// --------------------------------------------------------- Custom Painting
+
+fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
+    let cache = PAINT_CACHE.with(|c| c.borrow().clone());
+    let p = pal();
+    let rail_dev = px(cache.rail_w);
+    let rule_w = px(1).max(1);
+
+    // Split window background: rail (`bg`), 1 px hairline divider, pane (`surface`).
+    ui::fill(
+        hdc,
+        RECT {
+            left: 0,
+            top: 0,
+            right: rail_dev.min(client.right),
+            bottom: client.bottom,
+        },
+        p.bg,
+    );
+    ui::fill(
+        hdc,
+        RECT {
+            left: rail_dev,
+            top: 0,
+            right: client.right,
+            bottom: client.bottom,
+        },
+        p.surface,
+    );
+    ui::fill(
+        hdc,
+        RECT {
+            left: rail_dev,
+            top: 0,
+            right: (rail_dev + rule_w).min(client.right),
+            bottom: client.bottom,
+        },
+        p.hairline,
+    );
+
+    if cache.lang_track.2 > 0 && cache.lang_track.3 > 0 {
+        track(
+            g,
+            rect(
+                cache.lang_track.0,
+                cache.lang_track.1,
+                cache.lang_track.2,
+                cache.lang_track.3,
+            ),
+        );
+    }
+
+    let scroll = ui::page_scroll();
+    ui::paint_layout_bands(g, hdc, &cache.bands, &cache.rules, scroll);
+
+    for &(fx, fy, fw, fh) in &cache.edit_frames {
+        field(g, rect(fx, fy - scroll, fw, fh));
+    }
+
+    for band in &cache.bands {
+        if band.kind != BandKind::Figure {
+            continue;
         }
-        PAGE_TOOLS => {
-            let dy = ui::page_scroll();
-            card(g, rect(X0, TOOLS_Y - dy, CW, 120));
-            card(
-                g,
-                rect(
-                    X0,
-                    HEALTH_Y - dy,
-                    CW,
-                    crate::health::COUNT as i32 * ROW_H + 8,
-                ),
-            );
-            let ok = HEALTH.with(|h| h.borrow().iter().map(|c| c.ok).collect::<Vec<_>>());
-            for (i, ok) in ok.iter().enumerate() {
-                let top = HEALTH_Y + 4 + i as i32 * ROW_H - dy;
-                if i > 0 {
-                    divider(hdc, X0 + 16, top - 2, CW - 32);
-                }
-                // A check mark when fine; an accent "!" where something is
-                // off, so problems stand out in the list.
-                let c = rect(X0 + 18, top + 18, 24, 24);
-                let (fill, ink, mark) = if *ok {
-                    (pal().inset, pal().text_dim, "✓")
-                } else {
-                    (pal().accent, pal().on_accent, "!")
+        let rc = rect(band.rc.0, band.rc.1 - scroll, band.rc.2, band.rc.3);
+        if band.tag == FIG_PREVIEW {
+            paint_preview_stage(g, hdc, rc, cache.preview_flipped);
+        } else if band.tag == FIG_QR {
+            let sz = px(136).min((rc.right - rc.left) - px(16)).min((rc.bottom - rc.top) - px(12));
+            if sz > 16 {
+                let qx = rc.left + ((rc.right - rc.left) - sz) / 2;
+                let qy = rc.top + ((rc.bottom - rc.top) - sz) / 2;
+                let qr_box = RECT {
+                    left: qx,
+                    top: qy,
+                    right: qx + sz,
+                    bottom: qy + sz,
                 };
-                g.fill_round(c, ui::px(12) as f32, fill);
-                if *ok {
-                    g.check_mark(c, ink);
-                } else {
-                    ui::glyph(hdc, mark, c, ink);
-                }
+                g.fill_round(qr_box, ui::pxf(theme::radii::SURFACE as f32), 0x00FF_FFFF);
+                let qr_matrix = match TIP_NETWORK.load(Ordering::Relaxed) {
+                    0 => &QR_PROMPTPAY,
+                    1 => &QR_LIGHTNING,
+                    _ => &QR_BITCOIN,
+                };
+                draw_qr(hdc, qx, qy, sz, qr_matrix);
             }
+        } else if let Some((_, spec)) = cache.figures.iter().find(|(tag, _)| *tag == band.tag) {
+            ui::with_active_fonts(|fonts| {
+                ui::paint_figure(g, hdc, rc, spec, fonts);
+            });
         }
-        PAGE_KEYBOARD => {
-            // The page scrolls: everything moves up by the scroll.
-            let dy = ui::page_scroll();
-            card(g, rect(X0, KB_PICK_Y - dy, CW, 100));
-            card(g, rect(X0, KB_TYPING_Y - dy, CW, 5 * KB_ROW_H + 8));
-            for i in 1..5 {
-                divider(hdc, X0 + 16, KB_TYPING_Y + i * KB_ROW_H + 2 - dy, CW - 32);
-            }
-            card(g, rect(X0, KB_SWITCH_Y - dy, CW, 5 * KB_ROW_H + 8));
-            for i in 1..5 {
-                divider(hdc, X0 + 16, KB_SWITCH_Y + i * KB_ROW_H + 2 - dy, CW - 32);
-            }
-            card(g, rect(X0, KB_KEYS_Y - dy, CW, 3 * KB_ROW_H + 8));
-            card(g, rect(X0, KB_DEV_Y - dy, CW, 2 * KB_ROW_H + 8));
-            divider(hdc, X0 + 16, KB_DEV_Y + KB_ROW_H + 2 - dy, CW - 32);
-            card(g, rect(X0, KB_SHOW_Y - dy, CW, 2 * KB_ROW_H + 8));
-            divider(hdc, X0 + 16, KB_SHOW_Y + KB_ROW_H + 2 - dy, CW - 32);
-            card(g, rect(X0, KB_CARET_Y - dy, CW, 3 * KB_ROW_H + 8));
-            divider(hdc, X0 + 16, KB_CARET_Y + KB_ROW_H + 2 - dy, CW - 32);
-            divider(hdc, X0 + 16, KB_CARET_Y + 2 * KB_ROW_H + 2 - dy, CW - 32);
-            for i in 1..3 {
-                divider(hdc, X0 + 16, KB_KEYS_Y + i * KB_ROW_H + 2 - dy, CW - 32);
-            }
-            // Rows with an icon tile at the left; the three-choice ones also
-            // have a track behind their choices.
-            let tiled = [
-                (KB_KEYS_Y, 1, icons::NUMPAD, KB_SEG_W),
-                (KB_KEYS_Y, 2, icons::INSERT_KEY, KB_SEG_W),
-                (KB_SWITCH_Y, 2, icons::LANGUAGE_SWITCH, KB_CAPS_SEG_W),
-                (KB_SWITCH_Y, 3, icons::HOLD_KEY, KB_SEG_W),
-                (KB_SWITCH_Y, 4, icons::KEYBOARD, 0),
-            ];
-            for (card_y, i, icon, seg_w) in tiled {
-                ui::icon_tile(
-                    g,
-                    hdc,
-                    rect(X0 + 16, card_y + 4 + i * KB_ROW_H + 18 - dy, 32, 32),
-                    icon,
-                    false,
-                );
-                if seg_w > 0 {
-                    let x = X0 + CW - 24 - 3 * seg_w;
-                    track(
-                        g,
-                        rect(x, card_y + 4 + i * KB_ROW_H + 14 - dy, 3 * seg_w + 8, 40),
+    }
+}
+
+fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, flipped: bool) {
+    use windows::Win32::Graphics::Gdi::{
+        DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+    };
+    let hc = ui::is_high_contrast();
+    let host_p = pal();
+    let stage_dark = if hc { ui::is_dark() } else { ui::is_dark() ^ flipped };
+    let tmpl = ui::accent_template();
+    let sys = (tmpl == AccentTemplate::System)
+        .then(ui::windows_accent_rgb)
+        .flatten();
+    let tok = theme::tokens(tmpl, stage_dark, sys);
+
+    let (stage_surf, stage_edge, stage_text, stage_text2, stage_ink, stage_wash, stage_offer_edge) =
+        if hc {
+            (
+                host_p.surface,
+                host_p.border,
+                host_p.text,
+                host_p.text_dim,
+                host_p.accent,
+                host_p.wash,
+                host_p.text,
+            )
+        } else {
+            (
+                tok.surface,
+                tok.hairline,
+                tok.text,
+                tok.text2,
+                tok.ink,
+                tok.wash,
+                tok.offer_edge,
+            )
+        };
+
+    let caption = tr(if hc {
+        T::PreviewOnHc
+    } else if stage_dark {
+        T::PreviewOnDark
+    } else {
+        T::PreviewOnLight
+    });
+
+    ui::with_active_fonts(|fonts| {
+        let pad_x = px(12);
+        let pad_top = px(8);
+        let avail_w = (rc.right - rc.left - pad_x * 2).max(60);
+        let cap_h = ui::measure(hdc, caption, avail_w, fonts.micro).max(px(16));
+        ui::text(
+            hdc,
+            caption,
+            RECT {
+                left: rc.left + pad_x,
+                top: rc.top + pad_top,
+                right: rc.right - pad_x,
+                bottom: rc.top + pad_top + cap_h,
+            },
+            fonts.micro,
+            host_p.text_dim,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        let app_rc = RECT {
+            left: rc.left + pad_x,
+            top: rc.top + pad_top + cap_h + px(6),
+            right: rc.right - pad_x,
+            bottom: (rc.bottom - px(10)).max(rc.top + pad_top + cap_h + px(40)),
+        };
+        let surf_r = ui::pxf(theme::radii::SURFACE as f32);
+        g.fill_round(app_rc, surf_r, stage_surf);
+        g.stroke_round(app_rc, surf_r, ui::pxf(1.0).max(1.0), stage_edge);
+
+        let inner_x = app_rc.left + px(14);
+        let inner_r = app_rc.right - px(14);
+        let half_h = ((app_rc.bottom - app_rc.top) - px(12)) / 2;
+        let row1 = RECT {
+            left: inner_x,
+            top: app_rc.top + px(6),
+            right: inner_r,
+            bottom: app_rc.top + px(6) + half_h,
+        };
+        let row2 = RECT {
+            left: inner_x,
+            top: row1.bottom,
+            right: inner_r,
+            bottom: app_rc.bottom - px(6),
+        };
+
+        // --- Row 1: Fixed word + active effect + concentric language tag ----
+        let lbl1 = tr(T::PreviewFixedLabel);
+        let lbl1_w = measure_width(hdc, lbl1, fonts.small);
+        ui::text(
+            hdc,
+            lbl1,
+            RECT {
+                right: (row1.left + lbl1_w + px(4)).min(row1.right),
+                ..row1
+            },
+            fonts.small,
+            stage_text2,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        let word = "สวัสดี";
+        let wx = row1.left + lbl1_w + px(6);
+        let ww = measure_width(hdc, word, fonts.body_strong);
+        let wh = ui::measure(hdc, word, ww.max(40), fonts.body_strong);
+        let wy = row1.top + ((row1.bottom - row1.top) - wh) / 2;
+        let word_rc = RECT {
+            left: wx,
+            top: wy,
+            right: (wx + ww + px(2)).min(row1.right),
+            bottom: wy + wh,
+        };
+        PREVIEW_WORD_DEV.with(|c| {
+            c.set(Some((
+                word_rc.left,
+                word_rc.top,
+                (word_rc.right - word_rc.left).max(1),
+                (word_rc.bottom - word_rc.top).max(1),
+            )));
+        });
+
+        let fx_on = righttype::feedback::liquid_ink();
+        let fx_style = righttype::liquid_ink::style();
+        let hi_rc = RECT {
+            left: word_rc.left - px(4),
+            top: word_rc.top + px(1),
+            right: word_rc.right + px(4),
+            bottom: word_rc.bottom - px(1),
+        };
+        if fx_on {
+            match fx_style {
+                InkStyle::Highlight => {
+                    let fill_c = if hc { host_p.wash } else { stage_wash };
+                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
+                }
+                InkStyle::Shine => {
+                    let fill_c = ui::blend(stage_surf, stage_ink, 22);
+                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
+                }
+                InkStyle::Fade => {
+                    let fill_c = ui::blend(stage_surf, stage_ink, 18);
+                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
+                }
+                InkStyle::Wipe => {
+                    let half_w = RECT {
+                        right: hi_rc.left + (hi_rc.right - hi_rc.left) * 2 / 3,
+                        ..hi_rc
+                    };
+                    g.fill_round(
+                        half_w,
+                        ui::pxf(theme::radii::CONTROL_INNER as f32),
+                        ui::blend(stage_surf, stage_ink, 24),
                     );
                 }
+                InkStyle::Grain => {
+                    let dot_c = ui::blend(stage_surf, stage_ink, 45);
+                    let step = px(5).max(4);
+                    let sz = px(2).max(2);
+                    let mut gx = hi_rc.left + px(2);
+                    let mut col = 0;
+                    while gx + sz <= hi_rc.right - px(2) {
+                        let gy = hi_rc.top + px(3) + if col % 2 == 0 { 0 } else { step / 2 };
+                        if gy + sz <= hi_rc.bottom - px(3) {
+                            ui::fill(
+                                hdc,
+                                RECT {
+                                    left: gx,
+                                    top: gy,
+                                    right: gx + sz,
+                                    bottom: gy + sz,
+                                },
+                                dot_c,
+                            );
+                        }
+                        gx += step;
+                        col += 1;
+                    }
+                }
+                InkStyle::Chip => {
+                    let fill_c = ui::blend(stage_surf, stage_ink, 16);
+                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
+                    g.stroke_round(
+                        hi_rc,
+                        ui::pxf(theme::radii::CONTROL_INNER as f32),
+                        ui::pxf(1.0).max(1.0),
+                        stage_ink,
+                    );
+                }
+                InkStyle::Underline => {}
             }
         }
-        PAGE_HOTKEYS => {
-            card(g, rect(X0, 68, CW, Action::ALL.len() as i32 * 52 + 8));
-            for i in 1..Action::ALL.len() as i32 {
-                divider(hdc, X0 + 16, 74 + i * 52 - 1, CW - 32);
-            }
-        }
-        PAGE_LEARNED => {
-            let dy = ui::page_scroll();
-            // The word box (its frame is drawn here) and the sync cards.
-            field(g, rect(X0, 330 - dy, LEARNED_WORD_W + 8, 32));
-            card(g, rect(X0, 448 - dy, CW, 64));
-            card(g, rect(X0, 524 - dy, CW, 72));
-        }
-        PAGE_ACTIVITY => {
-            card(g, rect(X0, 448, CW, 72));
-        }
-        PAGE_SNIPPETS => {
-            field(g, rect(X0, 344, 150, 32));
-            field(g, rect(X0 + 160, 344, CW - 160, 68));
-            track(
-                g,
-                rect(X0, 422, SNIP_SCOPE_WIDTHS.iter().sum::<i32>() + 8, 40),
-            );
-        }
-        PAGE_BLOCKED => {
-            track(g, rect(X0, 342, CW, 40));
-            card(g, rect(X0, PREDICT_Y, CW, 76));
-        }
-        PAGE_ABOUT => {
-            card(g, rect(X0, AB_CARD1_Y, CW, AB_CARD1_H));
-            card(g, rect(X0, AB_CARD2_Y, CW, AB_CARD2_H));
-            for i in 1..3 {
-                let y = AB_CARD2_Y + 8 + i * 58;
-                divider(hdc, X0 + 20, y - 2, CW - 40);
-            }
-            for i in 0..3 {
-                let y = AB_CARD2_Y + 8 + i * 58;
-                ui::icon_tile(g, hdc, rect(X0 + 20, y + 11, 32, 32), icons::CHECK, true);
-            }
-            card(g, rect(X0, AB_CARD3_Y, CW, AB_CARD3_H));
-            card(g, rect(X0, RESTART_Y, CW, 68));
-        }
-        PAGE_SPONSOR => {
-            card(g, rect(X0, SP_CARD1_Y, CW, SP_CARD1_H));
-            ui::icon_tile(
-                g,
-                hdc,
-                rect(X0 + 20, SP_CARD1_Y + (SP_CARD1_H - 32) / 2, 32, 32),
-                icons::SUPPORT,
-                true,
-            );
-            card(g, rect(X0, SP_CARD2_Y, CW, SP_CARD2_H));
-            track(
-                g,
-                rect(X0 + CW - 20 - 3 * 88 - 10, SP_CARD2_Y + 10, 3 * 88 + 10, 32),
-            );
 
-            let qr_box = rect(X0 + 20, SP_CARD2_Y + 54, 136, 136);
-            g.fill_round(qr_box, ui::px(8) as f32, 0x00FFFFFF);
-            let qr_matrix = match TIP_NETWORK.load(Ordering::Relaxed) {
-                0 => &QR_PROMPTPAY,
-                1 => &QR_LIGHTNING,
-                _ => &QR_BITCOIN,
+        ui::text(
+            hdc,
+            word,
+            word_rc,
+            fonts.body_strong,
+            stage_text,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        if fx_on && matches!(fx_style, InkStyle::Underline | InkStyle::Shine | InkStyle::Wipe) {
+            let ul_h = px(2).max(2);
+            let ul_y = (word_rc.bottom - px(2)).min(row1.bottom - ul_h);
+            ui::fill(
+                hdc,
+                RECT {
+                    left: word_rc.left,
+                    top: ul_y,
+                    right: word_rc.right,
+                    bottom: ul_y + ul_h,
+                },
+                stage_ink,
+            );
+        }
+
+        if crate::caret::level() != righttype::offer_pill::FeedbackLevel::Minimal {
+            let tag_text = "ไทย";
+            let tw = measure_width(hdc, tag_text, fonts.small);
+            let tag_h = ui::measure(hdc, tag_text, tw.max(20), fonts.small).max(px(22));
+            let tag_w = tw + px(14);
+            let tag_x = (word_rc.right + px(10)).min(row1.right - tag_w);
+            let tag_y = row1.top + ((row1.bottom - row1.top) - tag_h) / 2;
+            if tag_x > word_rc.right + px(2) {
+                let tag_rc = RECT {
+                    left: tag_x,
+                    top: tag_y,
+                    right: tag_x + tag_w,
+                    bottom: tag_y + tag_h,
+                };
+                let tag_r = ui::pxf(theme::radii::TAG as f32);
+                let tag_fill = if hc { host_p.accent } else { 0x5C_5B63 };
+                let tag_border = if hc { host_p.text } else { stage_offer_edge };
+                let tag_fg = if hc { host_p.on_accent } else { 0xFF_FFFF };
+                g.fill_round(tag_rc, tag_r, tag_fill);
+                g.stroke_round(tag_rc, tag_r, ui::pxf(1.0).max(1.0), tag_border);
+                ui::text(
+                    hdc,
+                    tag_text,
+                    tag_rc,
+                    fonts.small,
+                    tag_fg,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
+        }
+
+        // --- Row 2: Offer capsule (neutral charcoal + concentric 10/5 px) --
+        let lbl2 = tr(T::PreviewOfferLabel);
+        let lbl2_w = measure_width(hdc, lbl2, fonts.small);
+        ui::text(
+            hdc,
+            lbl2,
+            RECT {
+                right: (row2.left + lbl2_w + px(4)).min(row2.right),
+                ..row2
+            },
+            fonts.small,
+            stage_text2,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        let typed = "กรุงเ";
+        let tx = row2.left + lbl2_w + px(6);
+        let tw2 = measure_width(hdc, typed, fonts.body);
+        ui::text(
+            hdc,
+            typed,
+            RECT {
+                left: tx,
+                right: (tx + tw2 + px(4)).min(row2.right),
+                ..row2
+            },
+            fonts.body,
+            stage_text,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        let offer_word = "กรุงเทพฯ";
+        let key_text = "Tab";
+        let ow = measure_width(hdc, offer_word, fonts.body_strong);
+        let kw = measure_width(hdc, key_text, fonts.micro) + px(12);
+        let oh = ui::measure(hdc, offer_word, ow.max(40), fonts.body_strong);
+        let cap_pad_x = px(10);
+        let cap_pad_y = px(5);
+        let cap_h = (oh + cap_pad_y * 2).max(px(28));
+        let cap_w = cap_pad_x + ow + px(8) + kw + px(5);
+        let cap_x = tx + tw2 + px(10);
+        let cap_y = row2.top + ((row2.bottom - row2.top) - cap_h) / 2;
+        if cap_x + cap_w <= row2.right {
+            let cap_rc = RECT {
+                left: cap_x,
+                top: cap_y,
+                right: cap_x + cap_w,
+                bottom: cap_y + cap_h,
             };
-            draw_qr(
-                hdc,
-                ui::px(X0 + 20),
-                ui::px(SP_CARD2_Y + 54),
-                ui::px(136),
-                qr_matrix,
+            let outer_r = ui::pxf(theme::radii::CAPSULE as f32);
+            let inner_r = ui::pxf(theme::radii::CAPSULE_KEYCAP as f32);
+            let sheer = overlay::offer_style() == overlay::OfferStyle::Glass;
+            let cap_fill = if hc {
+                host_p.accent
+            } else if sheer {
+                ui::blend(stage_surf, 0x5C_5B63, 86)
+            } else {
+                ui::blend(stage_surf, 0x5C_5B63, 94)
+            };
+            let cap_border = if hc { host_p.text } else { stage_offer_edge };
+            let cap_fg = if hc { host_p.on_accent } else { 0xFF_FFFF };
+            g.fill_round(cap_rc, outer_r, cap_fill);
+            g.stroke_round(
+                cap_rc,
+                outer_r,
+                ui::pxf(if hc { 2.0 } else { 1.0 }).max(1.0),
+                cap_border,
             );
-
-            let addr_box = rect(X0 + 172, SP_CARD2_Y + 82, 312, 38);
-            field(g, addr_box);
+            ui::text(
+                hdc,
+                offer_word,
+                RECT {
+                    left: cap_rc.left + cap_pad_x,
+                    top: cap_rc.top,
+                    right: cap_rc.left + cap_pad_x + ow + px(2),
+                    bottom: cap_rc.bottom,
+                },
+                fonts.body_strong,
+                cap_fg,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            let k_rc = RECT {
+                left: cap_rc.right - px(5) - kw,
+                top: cap_rc.top + px(5),
+                right: cap_rc.right - px(5),
+                bottom: cap_rc.bottom - px(5),
+            };
+            let key_fill = if hc { host_p.surface } else { 0x45_444C };
+            let key_fg = if hc { host_p.text } else { 0xFF_FFFF };
+            g.fill_round(k_rc, inner_r, key_fill);
+            g.stroke_round(k_rc, inner_r, ui::pxf(1.0).max(1.0), cap_border);
+            ui::text(
+                hdc,
+                key_text,
+                k_rc,
+                fonts.micro,
+                key_fg,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
         }
-        _ => {}
-    }
+    });
 }
 
-/// The name Settings shows for a feedback level.
-fn feedback_level_label(level: righttype::offer_pill::FeedbackLevel) -> T {
-    use righttype::offer_pill::FeedbackLevel;
-    match level {
-        FeedbackLevel::Minimal => T::FeedbackLevelMinimal,
-        FeedbackLevel::Normal => T::FeedbackLevelNormal,
-        FeedbackLevel::Detailed => T::FeedbackLevelDetailed,
-    }
-}
-
-/// The line under the feedback level: what that level adds.
-fn feedback_sub_label(level: righttype::offer_pill::FeedbackLevel) -> T {
-    use righttype::offer_pill::FeedbackLevel;
-    match level {
-        FeedbackLevel::Minimal => T::SubFeedbackMinimal,
-        FeedbackLevel::Normal => T::SubFeedbackNormal,
-        FeedbackLevel::Detailed => T::SubFeedbackDetailed,
-    }
-}
-
-/// The name Settings shows for a Liquid-Ink style.
-fn ink_style_label(style: righttype::liquid_ink::InkStyle) -> T {
-    use righttype::liquid_ink::InkStyle;
+fn ink_style_label(style: InkStyle) -> T {
     match style {
         InkStyle::Shine => T::InkStyleShine,
         InkStyle::Fade => T::InkStyleFade,
@@ -3867,7 +4901,7 @@ fn ink_style_label(style: righttype::liquid_ink::InkStyle) -> T {
     }
 }
 
-/// The name Settings shows for an offer style.
+#[cfg(test)]
 fn offer_style_label(style: overlay::OfferStyle) -> T {
     match style {
         overlay::OfferStyle::Glow => T::OfferStyleGlow,
@@ -3875,7 +4909,7 @@ fn offer_style_label(style: overlay::OfferStyle) -> T {
     }
 }
 
-/// The offer style after `style`, stepping between Glow and Glass.
+#[cfg(test)]
 fn next_offer_style(style: overlay::OfferStyle) -> overlay::OfferStyle {
     match style {
         overlay::OfferStyle::Glow => overlay::OfferStyle::Glass,
@@ -3883,32 +4917,22 @@ fn next_offer_style(style: overlay::OfferStyle) -> overlay::OfferStyle {
     }
 }
 
-/// Show a sample offer pill above the Offer style button in the chosen style.
-fn preview_offer_style(button: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-    let mut rc = windows::Win32::Foundation::RECT::default();
-    let anchor = if !button.0.is_null() && unsafe { GetWindowRect(button, &mut rc) }.is_ok() {
-        overlay::Anchor::WordStart(rc)
-    } else {
-        overlay::Anchor::Corner
-    };
-    overlay::offer_at(tr(T::OfferStyleSample), anchor);
-}
-
-/// Play `style` over the style button itself, so the choice is seen at once.
-fn preview_ink_style(button: HWND, style: righttype::liquid_ink::InkStyle) {
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-    let mut rc = windows::Win32::Foundation::RECT::default();
-    if button.0.is_null() || unsafe { GetWindowRect(button, &mut rc) }.is_err() {
+/// Replay `style` inside the live preview stage's `"สวัสดี"` sample word when not flipped.
+fn preview_ink_in_stage(win: &SettingsWindow, style: InkStyle) {
+    if win.preview_flipped.get() {
         return;
     }
-    // Inside the button's border, on its own thread: frames wait for the
-    // screen, and the window that draws them belongs to the thread.
-    let rect = (rc.left + 6, rc.top + 4, rc.right - rc.left - 12, rc.bottom - rc.top - 8);
+    let Some((lx, ly, lw, lh)) = PREVIEW_WORD_DEV.with(|c| c.get()) else {
+        return;
+    };
+    let mut pt = POINT { x: lx, y: ly };
+    if !unsafe { ClientToScreen(win.surface.hwnd, &mut pt) }.as_bool() {
+        return;
+    }
+    let rect = (pt.x - 4, pt.y - 2, lw + 8, lh + 4);
     let _ = std::thread::Builder::new()
         .name("righttype-ink-preview".into())
         .spawn(move || {
-            // The button repaints its new label first.
             std::thread::sleep(std::time::Duration::from_millis(60));
             if let Some(ink) = righttype::liquid_ink::LiquidInkController::new() {
                 ink.set_still(!crate::overlay::client_animation_on());
@@ -3917,6 +4941,8 @@ fn preview_ink_style(button: HWND, style: righttype::liquid_ink::InkStyle) {
             }
         });
 }
+
+// --------------------------------------------------------- Unit Tests
 
 #[cfg(test)]
 mod switch_card_tests {
@@ -3945,8 +4971,10 @@ mod switch_card_tests {
 
     #[test]
     fn page_constants_and_auto_bracket_wiring() {
-        assert_eq!(PAGE_BEHAVIOUR, PAGE_GENERAL);
+        assert_eq!(PAGE_BEHAVIOUR, PAGE_FIXING);
         assert_eq!(PAGE_TYPING, PAGE_KEYBOARD);
+        assert_eq!(NAV.len(), 8);
+        assert_eq!(NAV_GROUPS.len(), 4);
 
         hook::set_auto_bracket(false);
         assert!(!hook::auto_bracket());
@@ -3957,7 +4985,6 @@ mod switch_card_tests {
         hook::set_auto_bracket(true);
         assert!(hook::auto_bracket());
 
-        // Restore
         cfg.auto_bracket = false;
         config::save(&cfg);
         hook::set_auto_bracket(false);
@@ -4012,8 +5039,11 @@ mod switch_card_tests {
         let _lock = hook::COMPLETION_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        assert!(OFFERS_Y > SENSORY_Y);
-        assert!(GENERAL_HEIGHT > OFFERS_Y);
+
+        assert_eq!(AccentTemplate::ALL.len(), 7);
+        assert_eq!(InkStyle::STABLE.len() + InkStyle::LAB.len(), InkStyle::ALL.len());
+        assert_eq!(build_effect_items().len(), 8);
+        assert_eq!(build_accent_items(false).len(), 7);
 
         assert_eq!(offer_style_label(overlay::OfferStyle::Glow), T::OfferStyleGlow);
         assert_eq!(

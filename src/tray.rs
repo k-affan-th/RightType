@@ -430,16 +430,16 @@ pub fn run() {
     #[cfg(debug_assertions)]
     if let Ok(what) = std::env::var("RIGHTTYPE_SHOW") {
         match what.as_str() {
-            "settings" => settings::open(),
-            "settings-hotkeys" => settings::open_page(2),
-            "settings-learned" => settings::open_page(3),
-            "settings-blocked" => settings::open_page(4),
-            "settings-about" => settings::open_page(5),
-            "settings-snippets" => settings::open_page(6),
-            "settings-keyboard" => settings::open_page(7),
-            "settings-tools" => settings::open_page(8),
-            "settings-sponsor" => settings::open_page(9),
-            "settings-activity" => settings::open_page(10),
+            "settings" | "settings-fixing" => settings::open(),
+            "settings-cursor" => settings::open_page(2),
+            "settings-keyboard" | "settings-hotkeys" => settings::open_page(3),
+            "settings-switching" => settings::open_page(4),
+            "settings-words" | "settings-learned" | "settings-snippets" | "settings-blocked" => {
+                settings::open_page(5)
+            }
+            "settings-tools" => settings::open_page(6),
+            "settings-privacy" | "settings-about" => settings::open_page(7),
+            "settings-help" | "settings-activity" | "settings-sponsor" => settings::open_page(8),
             // One pill kept on screen, to look at: pill-done, -undo, -info,
             // -long, -attention, -problem.
             pill if pill.starts_with("pill-") => {
@@ -473,7 +473,7 @@ pub fn run() {
                 ] {
                     overlay::show(&text);
                 }
-                settings::open_page(10);
+                settings::open_activity();
             }
             // tour-a ... tour-d, optionally ":<step>" (counting from 1)
             tour if tour.starts_with("tour-") => {

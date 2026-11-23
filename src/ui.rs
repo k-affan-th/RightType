@@ -514,7 +514,7 @@ fn windows_prefers_dark() -> bool {
 }
 
 /// Windows DWM accent colour (`0xAABBGGRR` -> `0xRRGGBB`), if available.
-fn windows_accent_rgb() -> Option<Rgb> {
+pub fn windows_accent_rgb() -> Option<Rgb> {
     let abgr = user_dword("Software\\Microsoft\\Windows\\DWM", "AccentColor")?;
     let r = abgr & 0xFF;
     let g = (abgr >> 8) & 0xFF;
@@ -562,7 +562,7 @@ pub fn text_px_at(v: i32, dpi: u32, text_scale: u32) -> i32 {
     ((n + half) / 9600) as i32
 }
 
-fn pxf(v: f32) -> f32 {
+pub fn pxf(v: f32) -> f32 {
     v * DPI.load(Ordering::Relaxed) as f32 / 96.0
 }
 
@@ -1189,6 +1189,7 @@ impl Gfx {
 
     /// A check mark drawn as two rounded strokes inside `rc`: a font's own
     /// "✓" reads as a "V" at this size.
+    #[allow(dead_code)]
     pub fn check_mark(&self, rc: RECT, color: Rgb) {
         let (x, y) = (rc.left as f32, rc.top as f32);
         let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
@@ -1352,6 +1353,7 @@ fn label_with_icon(
 /// A rounded tile with `icon` (a glyph of the icon font) in it, for a row that
 /// is not a switch: drawn from a page painter, like a card. Nothing where the
 /// font is missing.
+#[allow(dead_code)]
 pub fn icon_tile(g: &Gfx, hdc: HDC, rc: RECT, icon: char, lit: bool) {
     let p = pal();
     g.fill_round(rc, pxf(8.0), p.inset);
@@ -1390,6 +1392,7 @@ pub fn icon_glyph(hdc: HDC, rc: RECT, icon: char, color: Rgb) {
     }
 }
 
+#[allow(dead_code)]
 pub fn glyph(hdc: HDC, s: &str, rc: RECT, color: Rgb) {
     let size = (rc.bottom - rc.top) * 7 / 10;
     // `make_font` takes 96-DPI units; `rc` is already in device pixels.
@@ -1483,16 +1486,18 @@ fn window_text(hwnd: HWND) -> String {
 
 /// How a text control is drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum TextStyle {
+    #[allow(dead_code)]
     Display,
     Title,
     Subtitle,
     Body,
     BodyStrong,
+    #[allow(dead_code)]
     CaptionStrong,
     Dim,
     Small,
+    #[allow(dead_code)]
     Micro,
     State,
     StateOff,
@@ -1504,6 +1509,7 @@ pub enum TextStyle {
     /// (one line or two, as for a wallet address).
     SmallMiddle,
     /// A single line of text with ellipsis if it overflows, vertically centered.
+    #[allow(dead_code)]
     SingleLine,
     /// A section heading of a page: `icon` (a glyph of the icon font) before
     /// a semibold line.
@@ -1517,7 +1523,6 @@ pub enum TextStyle {
 
 /// One choice inside a [`Kind::MenuButton`] popup menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct MenuItemSpec {
     pub label: String,
     pub note: String,
@@ -1526,7 +1531,6 @@ pub struct MenuItemSpec {
     pub separator_before: bool,
 }
 
-#[allow(dead_code)]
 impl MenuItemSpec {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -1538,6 +1542,7 @@ impl MenuItemSpec {
         }
     }
 
+    #[allow(dead_code)]
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = note.into();
         self
@@ -1561,7 +1566,6 @@ impl MenuItemSpec {
 
 /// One typed-vs-result cell in a Figure band.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct FigureCell {
     pub label: String,
     pub content: String,
@@ -1572,7 +1576,6 @@ pub struct FigureCell {
 
 /// One boxed option inside a Figure's states strip.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct FigureState {
     pub label: String,
     pub content: String,
@@ -1581,7 +1584,6 @@ pub struct FigureState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum FigurePart {
     Cell(FigureCell),
     Arrow { via_key: Option<String> },
@@ -1590,7 +1592,6 @@ pub enum FigurePart {
 
 /// Visual before-and-after or multi-state diagram rendered inside a Figure band.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct FigureSpec {
     pub parts: Vec<FigurePart>,
 }
@@ -1655,6 +1656,7 @@ pub enum Kind {
     },
     /// A small "i" button: a click shows `text` in a popover next to it, so a
     /// long explanation does not have to sit in the row.
+    #[allow(dead_code)]
     Info {
         text: String,
     },
@@ -1778,16 +1780,48 @@ pub struct Surface {
     /// The popover control, once made, and the info button it is open for
     /// (`None` while closed).
     popover: RefCell<(Option<u16>, Option<u16>)>,
+    /// Last appearance snapshot actually applied to this surface's child controls.
+    applied_pal: RefCell<Palette>,
+    applied_ts: std::cell::Cell<u32>,
+    applied_hc: std::cell::Cell<bool>,
+    applied_dark: std::cell::Cell<bool>,
 }
 
 thread_local! {
     /// The scroll of the page being painted, for its painter.
     static PAINT_SCROLL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// HWND of the surface whose [`Painter`] callback is currently executing.
+    static PAINT_HWND: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
 thread_local! {
     /// The open themed windows (UI thread), for [`focus_moved_to`].
     static SURFACES: RefCell<Vec<std::rc::Weak<Surface>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Access the active painting surface's current font set safely from inside a [`Painter`].
+pub fn with_active_fonts<R>(f: impl FnOnce(&Fonts) -> R) -> Option<R> {
+    let target = PAINT_HWND.with(|h| h.get());
+    if target == 0 {
+        return None;
+    }
+    let surface = SURFACES.with(|v| {
+        v.borrow()
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .find(|s| s.hwnd.0 as isize == target)
+    })?;
+    let fonts = surface.fonts.borrow();
+    Some(f(&fonts))
+}
+
+/// Refresh theme, palettes, fonts, and layout on every open surface on this thread.
+pub fn refresh_all_surfaces() {
+    let surfaces: Vec<Rc<Surface>> =
+        SURFACES.with(|v| v.borrow().iter().filter_map(|w| w.upgrade()).collect());
+    for s in surfaces {
+        s.refresh_theme();
+    }
 }
 
 /// Keyboard focus went to `hwnd` (a focus event on the UI thread): if it is
@@ -1944,6 +1978,10 @@ impl Surface {
             page_heights: RefCell::new(HashMap::new()),
             faded: RefCell::new(HashMap::new()),
             popover: RefCell::new((None, None)),
+            applied_pal: RefCell::new(pal().clone()),
+            applied_ts: std::cell::Cell::new(text_scale_pct()),
+            applied_hc: std::cell::Cell::new(is_high_contrast()),
+            applied_dark: std::cell::Cell::new(is_dark()),
         });
         let weak = Rc::downgrade(&surface);
         let handler =
@@ -1995,25 +2033,21 @@ impl Surface {
     }
 
     /// Called with `(client_w_96, client_h_96)` on resize, DPI change, theme/text-scale change, or manual relayout.
-    #[allow(dead_code)]
     pub fn on_relayout(&self, f: impl Fn(i32, i32) + 'static) {
         *self.on_relayout.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Called with `(id, active)` when a [`Kind::HoldButton`] flips (press-and-hold or click/Enter).
-    #[allow(dead_code)]
     pub fn on_hold(&self, f: impl Fn(u16, bool) + 'static) {
         *self.on_hold.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Called with `(id, chosen_index)` when a [`Kind::MenuButton`] item is picked.
-    #[allow(dead_code)]
     pub fn on_menu_pick(&self, f: impl Fn(u16, usize) + 'static) {
         *self.on_menu_pick.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Allow resizing/maximizing this window down to `(min_w_96, min_h_96)` client units.
-    #[allow(dead_code)]
     pub fn enable_resize(&self, min_w_96: i32, min_h_96: i32) {
         self.min_size_96.set((min_w_96.max(240), min_h_96.max(200)));
         unsafe {
@@ -2036,7 +2070,6 @@ impl Surface {
     }
 
     /// Client size in 96-DPI units at this surface's current DPI.
-    #[allow(dead_code)]
     pub fn client_size_96(&self) -> (i32, i32) {
         let mut rc = RECT::default();
         unsafe {
@@ -2047,7 +2080,6 @@ impl Surface {
     }
 
     /// Invoke the registered `on_relayout` callback with current client dimensions.
-    #[allow(dead_code)]
     pub fn trigger_relayout(&self) {
         if self.in_relayout.get() {
             return;
@@ -2064,37 +2096,91 @@ impl Surface {
     /// Re-read theme, High Contrast, and accessibility text scale, rebuild fonts/brushes,
     /// and trigger relayout + full redraw when anything visible changed.
     pub fn refresh_theme(&self) {
-        let old_pal = pal().clone();
-        let old_ts = text_scale_pct();
-        let old_hc = is_high_contrast();
-        let old_dark = is_dark();
+        let old_pal = self.applied_pal.borrow().clone();
+        let old_ts = self.applied_ts.get();
+        let old_hc = self.applied_hc.get();
+        let old_dark = self.applied_dark.get();
         DPI.store(self.dpi.get(), Ordering::Relaxed);
         refresh_appearance();
-        if pal() == &old_pal
-            && text_scale_pct() == old_ts
-            && is_high_contrast() == old_hc
-            && is_dark() == old_dark
+        let new_pal = pal();
+        let new_ts = text_scale_pct();
+        let new_hc = is_high_contrast();
+        let new_dark = is_dark();
+        if new_pal == &old_pal
+            && new_ts == old_ts
+            && new_hc == old_hc
+            && new_dark == old_dark
         {
             return;
         }
+        let edit_theme = if new_hc {
+            "\0"
+        } else if new_dark {
+            "DarkMode_Explorer\0"
+        } else {
+            "Explorer\0"
+        };
+        let edit_theme_w: Vec<u16> = edit_theme.encode_utf16().collect();
         for (_, brush) in self.brushes.borrow_mut().drain() {
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(brush.0));
             }
         }
         let old_fonts = self.fonts.replace(Fonts::new());
-        for c in self.controls.borrow().iter() {
-            let font = self.font_for(&c.kind);
-            unsafe {
-                SendMessageW(c.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
-            }
-            if matches!(c.kind, Kind::Table) {
+        {
+            let mut controls = self.controls.borrow_mut();
+            for c in controls.iter_mut() {
+                c.bg = if old_hc {
+                    match c.kind {
+                        Kind::Edit | Kind::Segment { .. } | Kind::Text(TextStyle::SmallMiddle) => {
+                            new_pal.inset
+                        }
+                        Kind::Text(TextStyle::WarningTitle | TextStyle::WarningBody) => {
+                            new_pal.attention_fill
+                        }
+                        Kind::Nav { .. } => new_pal.bg,
+                        _ if c.page == 0 => new_pal.bg,
+                        _ => new_pal.surface,
+                    }
+                } else if c.bg == old_pal.bg {
+                    new_pal.bg
+                } else if c.bg == old_pal.surface {
+                    new_pal.surface
+                } else if c.bg == old_pal.inset {
+                    new_pal.inset
+                } else if c.bg == old_pal.attention_fill {
+                    new_pal.attention_fill
+                } else if c.bg == old_pal.seg_track {
+                    new_pal.seg_track
+                } else if c.bg == old_pal.wash {
+                    new_pal.wash
+                } else {
+                    c.bg
+                };
+                let font = self.font_for(&c.kind);
                 unsafe {
-                    self.retheme_table(c.hwnd);
+                    SendMessageW(c.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
+                }
+                if matches!(c.kind, Kind::Table) {
+                    unsafe {
+                        self.retheme_table(c.hwnd);
+                    }
+                } else if matches!(c.kind, Kind::Edit) {
+                    unsafe {
+                        let _ = SetWindowTheme(
+                            c.hwnd,
+                            PCWSTR(edit_theme_w.as_ptr()),
+                            PCWSTR::null(),
+                        );
+                    }
                 }
             }
         }
         drop(old_fonts);
+        *self.applied_pal.borrow_mut() = new_pal.clone();
+        self.applied_ts.set(new_ts);
+        self.applied_hc.set(new_hc);
+        self.applied_dark.set(new_dark);
         apply_frame(self.hwnd);
         self.trigger_relayout();
         redraw_all(self.hwnd);
@@ -2306,7 +2392,9 @@ impl Surface {
                 fill(hdc, rc, pal().bg);
                 if let Some(g) = Gfx::new(hdc) {
                     PAINT_SCROLL.with(|s| s.set(self.scroll.get()));
+                    PAINT_HWND.with(|h| h.set(self.hwnd.0 as isize));
                     (self.painter)(&g, hdc, rc, self.page.get());
+                    PAINT_HWND.with(|h| h.set(0));
                     PAINT_SCROLL.with(|s| s.set(0));
                     self.paint_scroll_thumb(&g, rc);
                 }
@@ -2640,7 +2728,6 @@ impl Surface {
     }
 
     /// Update control coordinates in one `DeferWindowPos` batch (with scroll offset preserved).
-    #[allow(dead_code)]
     pub fn move_controls(&self, updates: &[(u16, (i32, i32, i32, i32))]) {
         let mut to_move = Vec::with_capacity(updates.len());
         {
@@ -2663,7 +2750,6 @@ impl Surface {
     /// Apply a pure [`LayoutResult`] to `page`: stores page height, updates `placed`
     /// coordinates, shows active-page placed controls, hides `result.hidden`, and moves
     /// controls cleanly in one `DeferWindowPos` batch.
-    #[allow(dead_code)]
     pub fn apply_layout(&self, result: &LayoutResult, page: u8) {
         self.set_page_height(page, result.height);
         let active = page == 0 || page == self.page.get();
@@ -2754,7 +2840,6 @@ impl Surface {
     }
 
     /// Measure a control's natural `(width, height)` in 96-DPI units within `avail_w_96`.
-    #[allow(dead_code)]
     pub fn measure_control(&self, id: u16, avail_w_96: i32) -> (i32, i32) {
         let Some((hwnd, kind)) = self
             .controls
@@ -3034,6 +3119,7 @@ impl Surface {
 
     /// A small "i" button that shows `text` in a popover (see [`Kind::Info`]).
     /// `label` is what a screen reader says for it.
+    #[allow(dead_code)]
     pub fn info(
         &self,
         label: &str,
@@ -3059,7 +3145,7 @@ impl Surface {
     /// `icon` whether the row has an icon tile), where the title ends: the
     /// pattern is "Title (i)" with a one-line description below. `label` is
     /// what a screen reader says for it, `text` what the popover shows.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub fn info_after(
         &self,
         label: &str,
@@ -4176,7 +4262,6 @@ impl Surface {
     }
 
     /// Plainer Settings switch with state text (`on_label` / `off_label`) before the 40x20 track.
-    #[allow(dead_code)]
     pub fn switch(
         &self,
         name: &str,
@@ -4201,7 +4286,6 @@ impl Surface {
     }
 
     /// Quiet inline link button ("More").
-    #[allow(dead_code)]
     pub fn link(&self, label: &str, rc: (i32, i32, i32, i32), bg: Rgb, page: u8) -> u16 {
         self.create(
             "BUTTON",
@@ -4215,7 +4299,6 @@ impl Surface {
     }
 
     /// Collapsible fold header (`label\tcount`) with a chevron indicator.
-    #[allow(dead_code)]
     pub fn fold_header(
         &self,
         label: &str,
@@ -4238,7 +4321,6 @@ impl Surface {
     }
 
     /// Update the chevron direction of a fold header control.
-    #[allow(dead_code)]
     pub fn set_fold_open(&self, id: u16, open: bool) {
         let hwnd = self.hwnd_of(id);
         for c in self.controls.borrow_mut().iter_mut() {
@@ -4255,7 +4337,6 @@ impl Surface {
     }
 
     /// Native popup menu picker button (chevron on right, optional colour swatch on items).
-    #[allow(dead_code)]
     pub fn menu_button(
         &self,
         items: Vec<MenuItemSpec>,
@@ -4287,7 +4368,6 @@ impl Surface {
         )
     }
 
-    #[allow(dead_code)]
     pub fn set_menu_selected(&self, id: u16, selected: usize) {
         let mut label = None;
         for c in self.controls.borrow_mut().iter_mut() {
@@ -4311,7 +4391,6 @@ impl Surface {
         }
     }
 
-    #[allow(dead_code)]
     pub fn set_menu_items(&self, id: u16, items: Vec<MenuItemSpec>, selected: usize) {
         let sel = if items.is_empty() {
             0
@@ -4349,7 +4428,6 @@ impl Surface {
 
     /// Hold-to-flip contrast peek button: hold >= 220 ms snaps back on release,
     /// short click (< 220 ms) or Enter toggles latched state.
-    #[allow(dead_code)]
     pub fn hold_button(&self, label: &str, rc: (i32, i32, i32, i32), bg: Rgb, page: u8) -> u16 {
         let id = self.create(
             "BUTTON",
@@ -4388,7 +4466,6 @@ impl Surface {
         id
     }
 
-    #[allow(dead_code)]
     pub fn set_hold_active(&self, id: u16, active: bool) {
         let hwnd = self.hwnd_of(id);
         for c in self.controls.borrow_mut().iter_mut() {
@@ -4617,6 +4694,23 @@ impl Surface {
         id
     }
 
+    /// Update a table's column widths (in 96-DPI units).
+    pub fn set_table_col_widths(&self, id: u16, widths_96: &[i32]) {
+        const LVM_SETCOLUMNWIDTH: u32 = 0x101E;
+        let hwnd = self.hwnd_of(id);
+        let dpi = self.dpi.get().max(1);
+        for (i, &w96) in widths_96.iter().enumerate() {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    LVM_SETCOLUMNWIDTH,
+                    WPARAM(i),
+                    LPARAM(px_at(w96.max(20), dpi) as isize),
+                );
+            }
+        }
+    }
+
     /// Replace a table's rows (each a cell per column), keeping the row
     /// `select` selected.
     pub fn set_rows(&self, id: u16, rows: &[Vec<String>], select: Option<usize>) {
@@ -4795,6 +4889,7 @@ impl Surface {
     }
 
     /// Show or hide a control (a page change shows them all again).
+    #[allow(dead_code)]
     pub fn set_shown(&self, id: u16, on: bool) {
         unsafe {
             let _ = ShowWindow(self.hwnd_of(id), if on { SW_SHOW } else { SW_HIDE });
@@ -4806,6 +4901,20 @@ impl Surface {
         unsafe {
             let _ = SetWindowTextW(self.hwnd_of(id), PCWSTR(wide.as_ptr()));
             let _ = InvalidateRect(self.hwnd_of(id), None, true);
+        }
+    }
+
+    /// Change the [`TextStyle`] of a text label and repaint it.
+    pub fn set_text_style(&self, id: u16, style: TextStyle) {
+        let hwnd = self.hwnd_of(id);
+        for c in self.controls.borrow_mut().iter_mut() {
+            if c.id == id {
+                c.kind = Kind::Text(style);
+                break;
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, true);
         }
     }
 
@@ -5073,7 +5182,6 @@ pub fn track(g: &Gfx, rc: RECT) {
 }
 
 /// Draw decorative structural bands and hairline dividers emitted by [`righttype::ui_layout::layout`].
-#[allow(dead_code)]
 pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine], scroll: i32) {
     let p = pal();
     let rule_h = px(1).max(1);
@@ -5116,7 +5224,6 @@ pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine],
 }
 
 /// Paint a Figure diagram (before -> after cells, arrows, or boxed states) centred inside `rc`.
-#[allow(dead_code)]
 pub fn paint_figure(g: &Gfx, hdc: HDC, rc: RECT, spec: &FigureSpec, fonts: &Fonts) {
     if rc.right <= rc.left || rc.bottom <= rc.top || spec.parts.is_empty() {
         return;
