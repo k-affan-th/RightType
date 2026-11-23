@@ -87,6 +87,12 @@ pub fn is_google_docs(title: &str) -> bool {
         .any(|t| title.contains(t))
 }
 
+/// Is a browser window with this title Google Sheets (where Tab moves between
+/// cells and cells auto-complete inline)?
+pub fn is_google_sheets(title: &str) -> bool {
+    title.contains(" - Google Sheets")
+}
+
 /// One character as an app's AutoFormat leaves it: curly quotes and long
 /// dashes back to the plain ones, and letters in lower case.
 fn plain(c: char) -> char {
@@ -183,5 +189,7 @@ mod tests {
         assert!(!tags_language("notepad.exe"));
         assert!(is_google_docs("Report - Google Docs - Google Chrome"));
         assert!(!is_google_docs("Google - Google Chrome"));
+        assert!(is_google_sheets("Budget - Google Sheets - Google Chrome"));
+        assert!(!is_google_sheets("Report - Google Docs - Google Chrome"));
     }
 }

@@ -57,6 +57,29 @@ def lenient(t, name, keys, allowed, then):
     print(f"[{'PASS' if ok_end else 'FAIL'}] {t.name:9} {name}: caret still at the end", flush=True)
 
 
+def tab_stays_tab(t, name, keys, expect, layout=fs.HKL_TH):
+    """Type `keys` then press Tab, asserting no completion happened AND that
+    Tab actually arrived (focus moved to the password field in the web page; a
+    literal `\\t` landed in Notepad)."""
+    def attempt(retry):
+        t.clear()
+        t.layout(layout)
+        fs.type_keys(keys)
+        time.sleep(0.5)
+        fs.tap(0x09)
+        time.sleep(0.8)
+        raw = t.read().rstrip("\r\n")
+        if hasattr(t, "pw"):
+            moved = bool(t.pw.has_keyboard_focus())
+            got = f"{raw} [tab->pw={moved}]"
+            want = f"{expect} [tab->pw=True]"
+            t.focus()
+            return fs.check(t.name, name, got, want, retry)
+        return fs.check(t.name, name, repr(raw), repr(expect + "\t"), retry)
+
+    return attempt(True) or attempt(False)
+
+
 def cases(t):
     # Typed after the hint, as the typist goes on: the later text stays.
     for n in (1, 10, 40):
@@ -108,6 +131,19 @@ def cases(t):
            then=[lambda: fs.tap(fs.HOME), accept])
     # Nothing offered: Accept does nothing.
     fs.run(t, "offer: nothing held, nothing changes", "the dog ", "the dog", then=[accept])
+    # Long-word completions (spec 6.4):
+    # - `ประชาสัม` (`xit=kly,`) uniquely matches `ประชาสัมพันธ์` with 5 chars
+    #   left (`พันธ์`): Tab completes it.
+    # - typing on to `ประชาสัมพ` (`xit=kly,r`, 4 chars left < 5) drops the
+    #   completion so Tab arrives as a real Tab.
+    # - a finished word (`ประชา`, `xit=k`) leaves Tab as a real Tab.
+    fs.run(t, "offer: long Thai prefix completed with Tab", "xit=kly,", "ประชาสัมพันธ์",
+           layout=fs.HKL_TH, then=[lambda: fs.tap(0x09)])
+    tab_stays_tab(t, "offer: typing past 5-char threshold leaves Tab as Tab",
+                  "xit=kly,r", "ประชาสัมพ")
+    tab_stays_tab(t, "offer: finished word leaves Tab as Tab", "xit=k", "ประชา")
+    t.focus()
+    t.layout(fs.HKL_EN)
 
 
 def watch_caps():

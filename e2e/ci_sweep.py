@@ -294,7 +294,7 @@ def thai_text_tools(t):
              traced(lambda: (fs.type_keys("hello "), time.sleep(0.5),
                              palette_search("why")()), "why: KeptEnglish",
                     within=4.0), "yes")
-    fs.run(t, "rest of a long Thai word with Tab", "xit=kly,ry", "ประชาสัมพันธ์",
+    fs.run(t, "rest of a long Thai word with Tab", "xit=kly,", "ประชาสัมพันธ์",
            layout=HKL_TH, then=[lambda: tap(0x09)])
     fs.check(t.name, "mode set to manual", str(fs.set_mode("manual")), "True")
     try:

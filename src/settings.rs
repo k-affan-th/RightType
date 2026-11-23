@@ -3699,4 +3699,23 @@ mod switch_card_tests {
         hook::set_auto_bracket(false);
         assert!(!hook::auto_bracket());
     }
+
+    #[test]
+    fn finish_long_words_label_and_setting_wiring() {
+        let _lock = hook::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(T::RowComplete.get(Lang::En), "Finish long words");
+        assert_eq!(T::RowComplete.get(Lang::Th), "เติมคำยาว");
+        assert_eq!(T::PaletteCompleteThai.get(Lang::En), "Finish long words");
+        assert_eq!(T::PaletteCompleteThai.get(Lang::Th), "เติมคำยาว");
+        let prev = hook::completes_thai();
+        hook::set_completes_thai(true);
+        assert!(hook::completes_thai());
+        assert!(config::snapshot().complete_thai);
+        hook::set_completes_thai(false);
+        assert!(!hook::completes_thai());
+        assert!(!config::snapshot().complete_thai);
+        hook::set_completes_thai(prev);
+    }
 }

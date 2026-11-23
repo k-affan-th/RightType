@@ -154,7 +154,9 @@ pub struct Config {
     /// A language switch that comes with a shortcut (Ctrl/Alt + Shift + a
     /// key) is undone.
     pub guard_switch: bool,
-    /// Offer the rest of a long Thai word, for Tab (opt-in).
+    /// Offer the rest of a long word, for Tab (on for new installs; an
+    /// existing file missing the key keeps it off so upgrades do not flip).
+    #[serde(default)]
     pub complete_thai: bool,
     /// Keys whose bounces (a second press a few ms after the release) are
     /// dropped: scan codes, plus 0x100 for extended keys.
@@ -276,7 +278,7 @@ impl Default for Config {
             fix_addresses: true,
             short_numbers: false,
             guard_switch: false,
-            complete_thai: false,
+            complete_thai: true,
             debounce_keys: Vec::new(),
             fix_scanners: true,
             hold_for_accents: false,
@@ -1008,5 +1010,13 @@ feedback_level = \"loud\"
         assert!(Config::default().chromium_select_edit);
         assert!(parse("").chromium_select_edit);
         assert!(!parse("chromium_select_edit = false\n").chromium_select_edit);
+    }
+
+    #[test]
+    fn complete_thai_is_on_for_new_installs_and_kept_for_existing_configs() {
+        assert!(Config::default().complete_thai);
+        assert!(!parse("enabled = true\n").complete_thai);
+        assert!(!parse("complete_thai = false\n").complete_thai);
+        assert!(parse("complete_thai = true\n").complete_thai);
     }
 }

@@ -303,7 +303,7 @@ texts! {
     RowLiveTyping => "Show Thai while typing", "แสดงภาษาไทยขณะพิมพ์";
     SubLiveTypingShort => "Auto turns letters into Thai as you type. Off: at the end of each word.", "โหมดอัตโนมัติแปลงเป็นไทยขณะพิมพ์ ถ้าปิด จะแปลงเมื่อจบคำ";
     SubLiveTyping => "Off, each word is judged only when it ends. Code editors start with this off; turn it on to override.", "ถ้าปิด จะตัดสินแต่ละคำเมื่อจบคำเท่านั้น โปรแกรมเขียนโค้ดเริ่มต้นด้วยการปิดไว้ เปิดเพื่อใช้ในโปรแกรมเหล่านั้นด้วย";
-    RowComplete => "Finish long Thai words with Tab", "เติมคำไทยยาวด้วย Tab";
+    RowComplete => "Finish long words", "เติมคำยาว";
     SubCompleteShort => "Shows the rest of a long word; Tab takes it.", "แสดงส่วนที่เหลือของคำยาว กด Tab เพื่อเติม";
     SubComplete => "When only one word can follow, the rest is shown next to the cursor; Tab takes it.", "เมื่อเหลือคำเดียวที่เป็นไปได้ จะแสดงส่วนที่เหลือข้างเคอร์เซอร์ กด Tab เพื่อเติม";
     RowGrave => "Grave key (`) types its character", "ปุ่มตัวหนอน (`) พิมพ์ตัวอักษร";
@@ -587,7 +587,7 @@ texts! {
     KeyMapTitle => "Keyboard map", "แผนผังแป้นพิมพ์";
     KeyMapHead => "Click a key to type it · Shift for the upper characters", "คลิกปุ่มเพื่อพิมพ์ตัวนั้น · Shift สำหรับตัวบน";
     PaletteKeyMap => "Keyboard map (Ctrl+Alt+K)", "แผนผังแป้นพิมพ์ (Ctrl+Alt+K)";
-    PaletteCompleteThai => "Complete long Thai words with Tab", "เติมคำไทยยาวด้วย Tab";
+    PaletteCompleteThai => "Finish long words", "เติมคำยาว";
     ScopeTypo => "My typo", "คำผิดของฉัน";
     PaletteWhy => "Why? (the last word)", "ทำไม? (คำล่าสุด)";
     WhyNothing => "No word typed here yet to explain", "ยังไม่มีคำที่พิมพ์ตรงนี้ให้อธิบาย";

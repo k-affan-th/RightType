@@ -5,6 +5,7 @@
 //! for whether that token is eligible for automatic correction.
 
 use crate::detect::{self, Confidence, Detection, Evidence};
+pub use crate::dict::completion_for;
 use crate::dict::Dictionary;
 use crate::english;
 use crate::layout::{en_to_th, th_to_en, ThaiVariant};

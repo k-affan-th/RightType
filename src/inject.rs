@@ -295,6 +295,10 @@ unsafe fn apply_in_context(
     } else {
         false
     };
+    if !still_focused() {
+        return LiveEdit::Uncertain;
+    }
+    INJECTING.store(true, Ordering::SeqCst);
     let held = if release_modifiers {
         held_modifiers()
     } else {
@@ -317,6 +321,7 @@ unsafe fn apply_in_context(
     );
 
     if inputs.is_empty() {
+        INJECTING.store(false, Ordering::SeqCst);
         return LiveEdit::Applied;
     }
 
@@ -325,9 +330,9 @@ unsafe fn apply_in_context(
     // once every event has passed the low-level hooks, so the pause is a
     // real gap in what the app receives.
     if !still_focused() {
+        INJECTING.store(false, Ordering::SeqCst);
         return LiveEdit::Uncertain;
     }
-    INJECTING.store(true, Ordering::SeqCst);
     let (sent, outcome) = dispatch_batch(
         &inputs,
         split,

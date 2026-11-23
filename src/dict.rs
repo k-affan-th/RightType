@@ -67,23 +67,7 @@ impl Dictionary {
 
     /// Is `word` a known word (case-insensitive)? Learned words count.
     pub fn contains(&self, word: &str) -> bool {
-        let trimmed = word.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        // Zero-allocation fast path for ASCII tokens (stack-allocated lowercase buffer)
-        if trimmed.is_ascii() && trimmed.len() <= 256 {
-            let mut buf = [0u8; 256];
-            let len = trimmed.len();
-            for (i, &b) in trimmed.as_bytes().iter().enumerate() {
-                buf[i] = b.to_ascii_lowercase();
-            }
-            if let Ok(key) = std::str::from_utf8(&buf[..len]) {
-                return self.contains_normalized(key);
-            }
-        }
-        let key = normalize(word);
-        self.contains_normalized(&key)
+        with_normalized(word, |key| !key.is_empty() && self.contains_normalized(key))
     }
 
     /// Lookup for callers that already have a trimmed, lowercase token.
@@ -112,13 +96,13 @@ impl Dictionary {
 
     /// Was this word learned at runtime (rather than bundled)?
     pub fn is_learned(&self, word: &str) -> bool {
-        self.overlay_contains(&normalize(word))
+        with_normalized(word, |key| !key.is_empty() && self.overlay_contains(key))
     }
 
     fn overlay_contains(&self, key: &str) -> bool {
         self.overlay
             .read()
-            .map(|o| o.contains(key))
+            .map(|o| !o.is_empty() && o.contains(key))
             .unwrap_or(false)
     }
 
@@ -130,52 +114,75 @@ impl Dictionary {
     /// rather than helpful. Answered by binary search over the sorted words, so
     /// it costs a handful of comparisons and no extra allocation per query.
     pub fn has_extension(&self, prefix: &str) -> bool {
-        let prefix = normalize(prefix);
-        if prefix.is_empty() {
-            return false;
-        }
-        let sorted = self.sorted();
-        let from = sorted.partition_point(|w| *w < prefix.as_str());
-        sorted[from..]
-            .iter()
-            .take_while(|w| w.starts_with(prefix.as_str()))
-            .any(|w| *w != prefix.as_str())
-            || self.overlay.read().is_ok_and(|o| {
-                o.iter()
-                    .any(|w| w.len() > prefix.len() && w.starts_with(prefix.as_str()))
-            })
+        with_normalized(prefix, |prefix| {
+            if prefix.is_empty() {
+                return false;
+            }
+            let sorted = self.sorted();
+            let from = sorted.partition_point(|w| *w < prefix);
+            sorted[from..]
+                .iter()
+                .take_while(|w| w.starts_with(prefix))
+                .any(|w| *w != prefix)
+                || self.overlay.read().is_ok_and(|o| {
+                    !o.is_empty()
+                        && o.iter()
+                            .any(|w| w.len() > prefix.len() && w.starts_with(prefix))
+                })
+        })
     }
 
-    /// The letters every known word starting with `prefix` goes on with —
-    /// the longest beginning they share — when that is at least `at_least`
-    /// more characters. Never a guess: whichever word is meant, it starts
-    /// with what this gives (`ประชาสัมพั` → `ประชาสัมพันธ์`; `สวัส` gives
-    /// nothing, since สวัสดี and สวัสดิการ part at once).
+    /// The one known word that starts with `prefix` when **exactly one** word
+    /// matches and it has at least `at_least` more characters after `prefix`.
+    /// Two or more matching words (even if they share a longer common prefix)
+    /// return `None`. Never blocks if the learned-words lock is contended.
     pub fn sure_completion(&self, prefix: &str, at_least: usize) -> Option<String> {
-        let prefix = normalize(prefix);
+        with_normalized(prefix, |key| self.sure_completion_normalized(key, at_least))
+    }
+
+    pub(crate) fn sure_completion_normalized(
+        &self,
+        prefix: &str,
+        at_least: usize,
+    ) -> Option<String> {
         if prefix.is_empty() {
             return None;
         }
+        let need = prefix.chars().count() + at_least;
         let sorted = self.sorted();
-        let from = sorted.partition_point(|w| *w < prefix.as_str());
-        let mut common: Option<Vec<char>> = None;
-        for w in sorted[from..]
-            .iter()
-            .take_while(|w| w.starts_with(prefix.as_str()))
-        {
-            let chars: Vec<char> = w.chars().collect();
-            common = Some(match common {
-                None => chars,
-                Some(c) => c
-                    .iter()
-                    .zip(&chars)
-                    .take_while(|(a, b)| a == b)
-                    .map(|(a, _)| *a)
-                    .collect(),
-            });
+        let from = sorted.partition_point(|w| *w < prefix);
+        let mut unique: Option<&str> = None;
+        if let Some(&first) = sorted.get(from).filter(|w| w.starts_with(prefix)) {
+            // Two or more bundled words match `prefix`: never offer a common
+            // prefix when multiple words remain possible.
+            if sorted.get(from + 1).is_some_and(|w| w.starts_with(prefix)) {
+                return None;
+            }
+            if first.chars().count() < need {
+                return None;
+            }
+            unique = Some(first);
         }
-        let common: String = common?.into_iter().collect();
-        (common.chars().count() >= prefix.chars().count() + at_least).then_some(common)
+        let Ok(overlay) = self.overlay.try_read() else {
+            return None;
+        };
+        if !overlay.is_empty() {
+            for w in overlay.iter() {
+                if !w.starts_with(prefix) {
+                    continue;
+                }
+                if let Some(prev) = unique {
+                    if prev != w.as_str() {
+                        return None;
+                    }
+                } else {
+                    unique = Some(w.as_str());
+                }
+            }
+        }
+        unique
+            .filter(|c| c.chars().count() >= need)
+            .map(str::to_string)
     }
 
     /// The words in order, for prefix questions (built on the first).
@@ -200,6 +207,33 @@ impl Dictionary {
 /// Thai script, and folds English case so `Correct` matches `correct`.
 fn normalize(s: &str) -> String {
     s.trim().to_lowercase()
+}
+
+/// Run `f` on the trimmed, lowercased form of `s` without heap allocation for
+/// already-lowercase tokens (including all Thai text) or ASCII tokens up to
+/// 256 bytes.
+fn with_normalized<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return f("");
+    }
+    if !trimmed.bytes().any(|b| b.is_ascii_uppercase())
+        && (trimmed.is_ascii() || !trimmed.chars().any(char::is_uppercase))
+    {
+        return f(trimmed);
+    }
+    if trimmed.is_ascii() && trimmed.len() <= 256 {
+        let mut buf = [0u8; 256];
+        let len = trimmed.len();
+        for (i, &b) in trimmed.as_bytes().iter().enumerate() {
+            buf[i] = b.to_ascii_lowercase();
+        }
+        if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+            return f(key);
+        }
+    }
+    let key = normalize(trimmed);
+    f(&key)
 }
 
 /// Bundled English dictionary (common words).
@@ -269,6 +303,41 @@ pub fn english_words() -> impl Iterator<Item = &'static str> {
 pub fn thai() -> &'static Dictionary {
     static D: OnceLock<Dictionary> = OnceLock::new();
     D.get_or_init(|| Dictionary::from_static(include_str!("../assets/th_words.txt").lines()))
+}
+
+/// Minimum characters remaining for a long-word completion offer (spec 6.4).
+pub const MIN_COMPLETION_LEFT: usize = 5;
+
+/// The rest of a long word (`run` has 3 or more letters, is not itself a
+/// word, contains no uppercase ASCII letters, and **exactly one** word in
+/// `en` or `th` starts with it with at least [`MIN_COMPLETION_LEFT`] more
+/// characters): what Tab types to finish it.
+pub fn completion_for(run: &str, en: &Dictionary, th: &Dictionary) -> Option<String> {
+    let mut chars = run.chars();
+    let first = chars.next()?;
+    if ('\u{0E01}'..='\u{0E4E}').contains(&first) {
+        let mut typed = 1usize;
+        for c in chars {
+            if !('\u{0E01}'..='\u{0E4E}').contains(&c) {
+                return None;
+            }
+            typed += 1;
+        }
+        if typed < 3 || th.words.contains(run) {
+            return None;
+        }
+        let whole = th.sure_completion_normalized(run, MIN_COMPLETION_LEFT)?;
+        Some(whole.chars().skip(typed).collect())
+    } else if first.is_ascii_lowercase() {
+        let typed = run.len();
+        if typed < 3 || !run.bytes().all(|b| b.is_ascii_lowercase()) || en.words.contains(run) {
+            return None;
+        }
+        let whole = en.sure_completion_normalized(run, MIN_COMPLETION_LEFT)?;
+        Some(whole.chars().skip(typed).collect())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -350,5 +419,167 @@ mod tests {
         let th = thai();
         assert!(th.sure_completion("ประชาสัมพั", 2).is_some());
         assert_eq!(th.sure_completion("สวัส", 2), None);
+    }
+
+    #[test]
+    fn a_long_thai_prefix_is_completed() {
+        let en = Dictionary::from_words(["hello"]);
+        let th = Dictionary::from_words(["ประชาสัมพันธ์", "สวัสดี"]);
+        assert_eq!(
+            completion_for("ประชาสั", &en, &th).as_deref(),
+            Some("มพันธ์")
+        );
+        assert_eq!(
+            completion_for("ประชาสัม", &en, &th).as_deref(),
+            Some("พันธ์")
+        );
+        assert_eq!(
+            completion_for("ประชาสั", english(), thai()).as_deref(),
+            Some("มพันธ์")
+        );
+        assert_eq!(
+            completion_for("ประชาสัม", english(), thai()).as_deref(),
+            Some("พันธ์")
+        );
+    }
+
+    #[test]
+    fn a_finished_word_is_not_completed() {
+        let en = Dictionary::from_words(["inter", "internationalization"]);
+        let th = Dictionary::from_words(["ประชา", "ประชาสัมพันธ์"]);
+        assert_eq!(completion_for("ประชา", &en, &th), None);
+        assert_eq!(completion_for("ประชาสัมพันธ์", &en, &th), None);
+        assert_eq!(completion_for("inter", &en, &th), None);
+        assert_eq!(completion_for("internationalization", &en, &th), None);
+        assert_eq!(completion_for("ประชา", english(), thai()), None);
+        assert_eq!(completion_for("สวัสดี", english(), thai()), None);
+    }
+
+    #[test]
+    fn fewer_than_five_left_gives_nothing() {
+        let en = Dictionary::from_words(["international", "hello"]);
+        let th = Dictionary::from_words(["ประชาสัมพันธ์"]);
+        assert_eq!(completion_for("ประชาสัมพ", &en, &th), None);
+        assert_eq!(completion_for("ประชาสัมพั", &en, &th), None);
+        assert_eq!(completion_for("internati", &en, &th), None);
+        assert_eq!(completion_for("hel", &en, &th), None);
+        assert_eq!(
+            completion_for("ประชาสัม", &en, &th).as_deref(),
+            Some("พันธ์")
+        );
+        assert_eq!(
+            completion_for("internat", &en, &th).as_deref(),
+            Some("ional")
+        );
+    }
+
+    #[test]
+    fn english_prefix_with_one_way_on_is_completed() {
+        let en = Dictionary::from_words(["internationalization"]);
+        let th = Dictionary::from_words(["สวัสดี"]);
+        assert_eq!(
+            completion_for("internation", &en, &th).as_deref(),
+            Some("alization")
+        );
+        let learned = Dictionary::from_words(["hello"]);
+        learned.learn("microarchitecture");
+        assert_eq!(
+            completion_for("microarch", &learned, &th).as_deref(),
+            Some("itecture")
+        );
+        assert_eq!(
+            completion_for("wangchan", english(), thai()).as_deref(),
+            Some("berta")
+        );
+    }
+
+    #[test]
+    fn two_ways_on_gives_nothing() {
+        let en = Dictionary::from_words(["international", "interpretation"]);
+        let th =
+            Dictionary::from_words(["ประชาสัมพันธ์", "ประชาสงเคราะห์", "สวัสดี", "สวัสดิการ"]);
+        assert_eq!(completion_for("inter", &en, &th), None);
+        assert_eq!(completion_for("ประชาส", &en, &th), None);
+        assert_eq!(completion_for("สวัส", &en, &th), None);
+        assert_eq!(completion_for("ประชาส", english(), thai()), None);
+        assert_eq!(completion_for("สวัส", english(), thai()), None);
+    }
+
+    #[test]
+    fn two_candidates_sharing_long_prefix_gives_nothing() {
+        let en = Dictionary::from_words(["internationalism", "internationalize"]);
+        let th = Dictionary::from_words(["สวัสดี"]);
+        // Both words share `internationali` (8 chars past `intern`), but two
+        // candidates remain so neither `sure_completion` nor `completion_for`
+        // may offer their common prefix.
+        assert_eq!(en.sure_completion("intern", 5), None);
+        assert_eq!(completion_for("intern", &en, &th), None);
+
+        // Unique candidate with >= 5 left completes; once a second matching
+        // candidate is learned, it stops completing.
+        let single = Dictionary::from_words(["internationalism"]);
+        assert_eq!(
+            single.sure_completion("intern", 5).as_deref(),
+            Some("internationalism")
+        );
+        assert_eq!(
+            completion_for("intern", &single, &th).as_deref(),
+            Some("ationalism")
+        );
+        single.learn("internationalize");
+        assert_eq!(single.sure_completion("intern", 5), None);
+        assert_eq!(completion_for("intern", &single, &th), None);
+
+        // Two learned candidates sharing >= 5 chars also give nothing.
+        let learned = Dictionary::from_words(["hello"]);
+        learned.learn("microarchitecture");
+        assert_eq!(
+            completion_for("micro", &learned, &th).as_deref(),
+            Some("architecture")
+        );
+        learned.learn("microarchitectures");
+        assert_eq!(completion_for("micro", &learned, &th), None);
+    }
+
+    #[test]
+    fn uppercase_english_run_is_not_completed() {
+        let en = Dictionary::from_words(["international"]);
+        let th = Dictionary::from_words(["สวัสดี"]);
+        assert_eq!(
+            completion_for("internat", &en, &th).as_deref(),
+            Some("ional")
+        );
+        assert_eq!(completion_for("INTERNAT", &en, &th), None);
+        assert_eq!(completion_for("Internat", &en, &th), None);
+        assert_eq!(completion_for("interNat", &en, &th), None);
+    }
+
+    #[test]
+    fn contended_overlay_skips_completion_without_blocking() {
+        let en = Dictionary::from_words(["international"]);
+        let th = Dictionary::from_words(["สวัสดี"]);
+        let _write = en.overlay.write().unwrap();
+        assert_eq!(en.sure_completion("internat", 5), None);
+        assert_eq!(completion_for("internat", &en, &th), None);
+    }
+
+    #[test]
+    fn per_key_no_completion_cost_stays_small_over_10k_calls() {
+        use std::time::{Duration, Instant};
+        let en = english();
+        let th = thai();
+        let _ = en.has_extension("warm");
+        let _ = th.has_extension("warm");
+        let started = Instant::now();
+        for _ in 0..10_000 {
+            assert_eq!(completion_for("xxxxxxxxxx", en, th), None);
+            assert_eq!(completion_for("สวัส", en, th), None);
+            assert_eq!(completion_for("xx", en, th), None);
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "10k no-completion lookups took {:?}",
+            started.elapsed()
+        );
     }
 }

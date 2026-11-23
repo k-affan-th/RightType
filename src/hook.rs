@@ -900,6 +900,7 @@ pub fn set_enabled(on: bool) {
     if !on {
         manual::close_review();
         cancel_layout_sync();
+        completion_clear();
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.buf.clear();
@@ -1042,6 +1043,9 @@ struct HookState {
     /// The foreground app's executable name (lower case), for its per-app mode.
     /// Recomputed with `sensitive_app`.
     app_exe: Option<String>,
+    /// Whether the foreground window title is Google Sheets (where Tab moves
+    /// between cells and cells complete inline). Updated on window or focus changes.
+    google_sheets: bool,
     /// The most recent correction, kept for one-shot Undo (Ctrl+Shift+CapsLock).
     /// Cleared after use and whenever focus/layout changes (an undo that retypes
     /// into a different window/context than the one it corrected would be wrong).
@@ -1087,6 +1091,7 @@ impl HookState {
             context_since: Instant::now(),
             sensitive_app: false,
             app_exe: None,
+            google_sheets: false,
             undo: None,
             pending_hkl: None,
             owned: None,
@@ -1436,8 +1441,13 @@ fn warn_once(last: &std::sync::Mutex<Option<Instant>>, tag: &str, message: right
     crate::overlay::show(righttype::i18n::tr(message));
 }
 
-/// Offer the rest of a long Thai word (Tab takes it): opt-in.
-static COMPLETE_THAI: AtomicBool = AtomicBool::new(false);
+/// Offer the rest of a long word (Tab takes it): on for new installs.
+static COMPLETE_THAI: AtomicBool = AtomicBool::new(true);
+
+/// Serializes unit tests that mutate global completion / hold / snippet locks
+/// so parallel `cargo test --features winos` runs never race each other.
+#[cfg(test)]
+pub(crate) static COMPLETION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn completes_thai() -> bool {
     COMPLETE_THAI.load(Ordering::Relaxed)
@@ -1445,10 +1455,15 @@ pub fn completes_thai() -> bool {
 
 pub fn set_completes_thai(on: bool) {
     COMPLETE_THAI.store(on, Ordering::Relaxed);
+    if !on {
+        completion_clear();
+    }
 }
 
-/// How long a completion on offer can be taken.
-const COMPLETION_OPEN: Duration = Duration::from_secs(5);
+/// How long a completion on offer can be taken: matches the offer pill's
+/// visible hold (`crate::overlay::OFFER_MS`) so Tab never takes an invisible
+/// completion.
+const COMPLETION_OPEN: Duration = Duration::from_millis(crate::overlay::OFFER_MS as u64);
 
 struct Completion {
     /// What Tab types: the letters after those typed.
@@ -1468,34 +1483,168 @@ thread_local! {
     static COMPLETION: RefCell<Option<Completion>> = const { RefCell::new(None) };
 }
 
-/// The Thai word being typed (at least three letters) has one sure way on
-/// (`righttype::dict::Dictionary::sure_completion`): show it, for Tab.
-fn offer_completion() {
-    let run = STATE.with(|s| s.borrow().buf.current().to_string());
-    let typed = run.chars().count();
-    let thai = run.chars().all(|c| ('\u{0E01}'..='\u{0E4E}').contains(&c));
-    if typed < 3 || !thai || STATE.with(|s| s.borrow().seed.guarding()) {
-        let mut run = run;
-        run.zeroize();
+/// Drop any pending completion and dismiss its pill so no stale offer remains
+/// on screen.
+fn completion_clear() {
+    if COMPLETION
+        .with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.take()))
+        .is_some()
+    {
+        crate::overlay::dismiss();
+    }
+}
+
+/// True when completion work must not run: the setting is off, a key hold,
+/// replay, offer take or field review is active, or the event is a modifier
+/// or replayed key.
+#[inline]
+fn completion_blocked(is_replay_or_mod: bool) -> bool {
+    is_replay_or_mod
+        || !completes_thai()
+        || hold_on()
+        || INJECTING.load(Ordering::Relaxed)
+        || HELD_REPLAYED.load(Ordering::Relaxed)
+        || WORKER_TOOK_PENDING.load(Ordering::Relaxed)
+        || manual::review_active()
+}
+
+/// True when the focused app or field handles inline completion or cell Tab
+/// navigation itself (browser/Explorer address bars, Excel, Google Sheets).
+#[inline]
+fn completion_inline_blocked(st: &HookState) -> bool {
+    crate::focus::completes_inline()
+        || crate::focus::field_kind() == righttype::ledger::Field::Address
+        || st.google_sheets
+        || st
+            .app_exe
+            .as_deref()
+            .is_some_and(righttype::compat::completes_inline)
+}
+
+/// Update hook-side state after a long-word completion of `added` characters
+/// was injected via Tab (`inject::apply` already appended the characters to
+/// `GHOST_TYPED` via `ghost_applied`).
+fn completion_accepted_state(added: usize) {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.buf.clear();
+        st.owned = None;
+        st.mark = TokenMark::Plain;
+        st.live_hint = None;
+        st.undo = None;
+        st.recent.clear();
+        st.reversal_buffer.clear();
+        st.offers.shift_after(added as isize);
+    });
+}
+
+/// The word being typed (at least three letters, Thai or lowercase English,
+/// not itself a word) has exactly one way on with at least five characters left
+/// ([`righttype::dict::completion_for`]): show it as an offer pill, for Tab.
+fn offer_completion(
+    key: Key,
+    prev: Option<Completion>,
+    active_layout: Option<policy::InputLayout>,
+) {
+    if crate::focus::is_password_field() || unsafe { chord_modifier_held() } {
+        if prev.is_some() {
+            crate::overlay::dismiss();
+        }
         return;
     }
-    if let Some(mut whole) = dict::thai().sure_completion(&run, 2) {
-        let rest: String = whole.chars().skip(typed).collect();
-        let mut hint = format!("→ {whole}  ·  Tab");
-        crate::overlay::show_at(&hint, crate::caret::hint_anchor());
+    offer_completion_step(key, prev, active_layout);
+}
+
+fn offer_completion_step(
+    key: Key,
+    prev: Option<Completion>,
+    active_layout: Option<policy::InputLayout>,
+) {
+    struct DismissPrev(bool);
+    impl Drop for DismissPrev {
+        fn drop(&mut self) {
+            if self.0 {
+                crate::overlay::dismiss();
+            }
+        }
+    }
+    let mut dismiss_prev = DismissPrev(prev.is_some());
+    let Key::Char(ch) = key else {
+        return;
+    };
+    let is_thai_ch = ('\u{0E01}'..='\u{0E4E}').contains(&ch);
+    let is_en_ch = ch.is_ascii_lowercase();
+    if (!is_thai_ch && !is_en_ch) || completion_blocked(false) {
+        return;
+    }
+    let Some(layout) = active_layout.filter(|l| match l {
+        policy::InputLayout::ThaiKedmanee => is_thai_ch,
+        policy::InputLayout::UsQwerty => is_en_ch,
+    }) else {
+        return;
+    };
+    if GHOST.with(|g| g.borrow().is_some())
+        || ENGINE.with(|e| {
+            e.borrow().domain.current_domain()
+                & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)
+                != 0
+        })
+    {
+        return;
+    }
+    let found = STATE.with(|s| {
+        let st = s.borrow();
+        if st.sensitive_app
+            || st.seed.guarding()
+            || st.buf.is_poisoned()
+            || st.owned.is_some()
+            || st.live_hint.is_some()
+            || st.mark != TokenMark::Plain
+            || completion_inline_blocked(&st)
+            || st
+                .app_exe
+                .as_deref()
+                .is_some_and(righttype::code::is_code_editor)
+        {
+            return None;
+        }
+        let raw = st.buf.current();
+        if is_en_ch {
+            if raw.len() < 3
+                || !raw.bytes().all(|b| b.is_ascii_lowercase())
+                || unsafe { caps_on() }
+                || righttype::secret::is_secret_token(raw)
+            {
+                return None;
+            }
+        } else if raw.len() < 9 || !raw.chars().all(|c| ('\u{0E01}'..='\u{0E4E}').contains(&c)) {
+            return None;
+        }
+        match SNIPPETS.try_read() {
+            Ok(list) if !righttype::snippets::starts_a_trigger(&list, raw, layout) => {}
+            _ => return None,
+        }
+        // Re-check every advance against the >= 5 remaining characters and
+        // single-candidate rules; typing past the threshold drops the offer.
+        let next_rest = dict::completion_for(raw, dict::english(), dict::thai())?;
+        Some((
+            zeroize::Zeroizing::new(format!("→ {raw}{next_rest}  ·  Tab")),
+            next_rest,
+        ))
+    });
+    if let Some((mut hint, rest)) = found {
+        dismiss_prev.0 = false;
+        crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
         hint.zeroize();
-        whole.zeroize();
         COMPLETION.with(|c| {
             *c.borrow_mut() = Some(Completion {
                 rest,
                 hwnd: unsafe { GetForegroundWindow() }.0 as isize,
                 focus_generation: crate::focus::generation(),
                 created: Instant::now(),
-            })
+            });
         });
     }
-    let mut run = run;
-    run.zeroize();
 }
 
 /// Ghost suggestions (2.4 C): `->` offers →, `x^2` offers x², for Tab.
@@ -1602,6 +1751,7 @@ fn ghost_settle(swallowed: bool) {
 /// to decide or redraw any more. A run it owned stays on screen as it is
 /// now — reconciling it would backspace over what was just written.
 fn word_overwritten() {
+    completion_clear();
     STATE.with(|s| {
         if let Ok(mut st) = s.try_borrow_mut() {
             st.buf.clear();
@@ -2625,7 +2775,8 @@ fn caret_may_have_moved() {
     ghost_tail_forget();
     LAST_REWRITE.with(|l| l.set(None));
     let offered = GHOST.with(|g| g.try_borrow_mut().ok().and_then(|mut g| g.take()));
-    if offered.is_some() {
+    let completed = COMPLETION.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.take()));
+    if offered.is_some() || completed.is_some() {
         crate::overlay::dismiss();
     }
     let live_len = STATE.with(|s| {
@@ -2807,19 +2958,24 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
             crate::caret::note_key();
         }
         if kb.dwExtraInfo != INJECT_TAG
+            && kb.dwExtraInfo != righttype::offers::HOLD_REPLAY_TAG
             && ((kb.flags.0 & LLKHF_INJECTED.0) == 0 || debug_e2e_accepts_injected())
         {
+            let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let side = match kb.vkCode {
                 0xA0 => 1, // VK_LSHIFT
                 0xA1 => 2, // VK_RSHIFT
+                0x10 => 4, // VK_SHIFT
                 _ => 0,
             };
             if side != 0 {
-                let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                 FLIP_SHIFT.with(|held| {
                     let bits = held.get();
                     held.set(if down { bits | side } else { bits & !side });
                 });
+            } else if down && !hold_on() && !INJECTING.load(Ordering::Relaxed) && !is_down(VK_SHIFT)
+            {
+                FLIP_SHIFT.with(|held| held.set(0));
             }
         }
         if kb.dwExtraInfo != INJECT_TAG
@@ -3804,6 +3960,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             }
         }
         if manual::review_active() {
+            completion_clear();
             let win_down = is_down(VIRTUAL_KEY(0x5B)) || is_down(VIRTUAL_KEY(0x5C));
             match manual::review_key(
                 vk,
@@ -3832,32 +3989,73 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
 
-    // Tab (alone) takes a Thai completion on offer; any other key drops it.
-    let completion = COMPLETION.with(|c| c.borrow_mut().take());
-    if let Some(offer) = completion {
-        let fresh = offer.hwnd == GetForegroundWindow().0 as isize
-            && offer.focus_generation == crate::focus::generation()
-            && offer.created.elapsed() < COMPLETION_OPEN;
-        if vk == VK_TAB.0
-            && fresh
-            && !is_down(VK_SHIFT)
-            && !is_down(VK_CONTROL)
-            && !is_down(VK_MENU)
-            && !crate::focus::is_password_field()
-        {
-            crate::overlay::dismiss();
-            if inject::apply(0, &offer.rest, None) {
-                trace_note("Thai completion taken with Tab");
-                // The word is whole and right: nothing left to decide.
-                STATE.with(|s| {
-                    let mut st = s.borrow_mut();
-                    st.buf.clear();
-                    st.mark = TokenMark::Plain;
-                });
-                return true;
+    let is_terminal_or_code = {
+        let domain = ENGINE.with(|e| e.borrow().domain.current_domain());
+        (domain & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)) != 0
+    };
+    let is_replay_key = righttype::offers::is_own_replay(kb.dwExtraInfo, INJECT_TAG);
+    let win_down = is_down(VK_LWIN) || is_down(VK_RWIN);
+
+    struct PendingPrev(Option<Completion>);
+    impl Drop for PendingPrev {
+        fn drop(&mut self) {
+            if self.0.is_some() {
+                crate::overlay::dismiss();
             }
-        } else if !is_modifier(vk) {
-            crate::overlay::dismiss();
+        }
+    }
+
+    // Tab (alone) takes a long-word completion on offer; any other key drops it.
+    let mut prev_completion = PendingPrev(None);
+    if !is_modifier(vk) {
+        if completion_blocked(is_replay_key) {
+            completion_clear();
+        } else if let Some(offer) = COMPLETION.with(|c| c.borrow_mut().take()) {
+            let fresh = offer.hwnd == GetForegroundWindow().0 as isize
+                && offer.focus_generation == crate::focus::generation()
+                && offer.created.elapsed() < COMPLETION_OPEN;
+            if vk == VK_TAB.0
+                && fresh
+                && !is_terminal_or_code
+                && !shift_down
+                && !ctrl_down
+                && !alt_down
+                && !win_down
+                && !safety::is_password_field()
+                && !crate::focus::is_password_field()
+                && GHOST.with(|g| g.borrow().is_none())
+                && STATE.with(|s| {
+                    let st = s.borrow();
+                    !st.buf.current().is_empty()
+                        && !st.seed.guarding()
+                        && !st.sensitive_app
+                        && st.live_hint.is_none()
+                        && st.offers.newest().is_none_or(|x| !x.tab_takes(SUGGEST_TAB_WINDOW))
+                        && !completion_inline_blocked(&st)
+                        && !st
+                            .app_exe
+                            .as_deref()
+                            .is_some_and(righttype::code::is_code_editor)
+                })
+            {
+                let added = offer.rest.chars().count();
+                crate::overlay::dismiss();
+                inject::clear_expected_before_caret();
+                if inject::apply(0, &offer.rest, None) {
+                    trace_note("long-word completion taken with Tab");
+                    // The word is whole and right: nothing left to decide.
+                    completion_accepted_state(added);
+                    return true;
+                }
+                // `inject::apply` updated `GHOST_TYPED` optimistically before
+                // failing; drop both it and held offers so counts stay aligned.
+                ghost_tail_forget();
+                STATE.with(|s| s.borrow_mut().offers.clear());
+            } else if fresh {
+                prev_completion.0 = Some(offer);
+            } else {
+                crate::overlay::dismiss();
+            }
         }
     }
 
@@ -3895,10 +4093,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // focused field (a Tab that ended the word may have moved focus, so a
     // hint made at a Tab boundary is never taken by Tab), and not a password
     // field.
-    let is_terminal_or_code = {
-        let domain = ENGINE.with(|e| e.borrow().domain.current_domain());
-        (domain & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)) != 0
-    };
     if vk == VK_TAB.0
         && !is_terminal_or_code
         && !is_down(VK_SHIFT)
@@ -3991,6 +4185,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         if !now_on {
             manual::close_review();
             cancel_layout_sync();
+            completion_clear();
         }
         crate::overlay::show(righttype::i18n::tr(if now_on {
             righttype::i18n::T::ToastOn
@@ -4644,16 +4839,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         {
             show_live_hint();
         }
-        // A long Thai word on its way: offer the rest, when every word that
-        // starts like this goes on the same way (opt-in).
-        if matches!(key, Key::Char(_))
-            && completes_thai()
-            && mode_now != Mode::Code
-            && policy::supported_layout_id(layout_id(effective_layout()))
-                == Some(policy::InputLayout::ThaiKedmanee)
-        {
-            offer_completion();
-        }
         // In Word the text is tagged with the keyboard language when it
         // arrives, so words are corrected at their boundary only (after the
         // keyboard has been switched), never rewritten key by key.
@@ -4679,6 +4864,17 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
         if ghost_here(key, mode_now) {
             offer_ghost();
+        }
+        // A long word on its way (Thai or English): offer the rest as a pill
+        // when exactly one word starts like this with 5+ characters left.
+        if matches!(key, Key::Char(_))
+            && mode_now != Mode::Code
+            && !ctrl_down
+            && !alt_down
+            && !win_down
+            && !completion_blocked(is_replay_key)
+        {
+            offer_completion(key, prev_completion.0.take(), input_layout);
         }
         // Navigation and focus events move the caret away from the run, so the
         // text we rendered is no longer ours to edit. Let go without touching it.
@@ -5840,6 +6036,7 @@ unsafe fn apply_after_number_boundary(word: &str, vk: u16) -> bool {
 /// that came before the threshold do not outlive it in this process.
 fn forget_recent_text() {
     manual::close_review();
+    completion_clear();
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.undo = None;
@@ -6225,6 +6422,7 @@ unsafe fn request_hkl(hkl: HKL) -> bool {
 /// ([`accept_held`]), else by the manual worker, which finds the word in the
 /// field; else the offer is dropped, silently.
 unsafe fn accept_suggestion() {
+    completion_clear();
     offer_taken_by_worker_apply();
     if hold_on() {
         // The one before is still being taken.
@@ -6331,12 +6529,16 @@ use righttype::offers::WorkerTook;
 
 /// Takes the manual worker finished, in order, for the hook thread.
 static WORKER_TOOK: Mutex<Vec<WorkerTook>> = Mutex::new(Vec::new());
+/// Fast atomic gate so `offer_taken_by_worker_apply` and `completion_blocked`
+/// do not lock `WORKER_TOOK` on every keystroke when no take finished.
+static WORKER_TOOK_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Any thread: an offer was taken by the manual worker. Applied once, on the
 /// hook thread, before the next key is handled (`offer_taken_by_worker_apply`).
 pub fn offer_taken_by_worker(took: WorkerTook) {
     if let Ok(mut queue) = WORKER_TOOK.lock() {
         queue.push(took);
+        WORKER_TOOK_PENDING.store(true, Ordering::Release);
     }
 }
 
@@ -6349,6 +6551,7 @@ fn offer_taken_by_worker_apply() {
     // step any more. Forgotten, and no Undo for that take.
     let replayed = HELD_REPLAYED.swap(false, Ordering::SeqCst);
     if replayed {
+        completion_clear();
         ghost_tail_forget();
         STATE.with(|s| {
             if let Ok(mut st) = s.try_borrow_mut() {
@@ -6360,9 +6563,18 @@ fn offer_taken_by_worker_apply() {
             }
         });
     }
+    if !WORKER_TOOK_PENDING.load(Ordering::Acquire) {
+        return;
+    }
     // Never waits: a key is being handled.
     let finished: Vec<WorkerTook> = match WORKER_TOOK.try_lock() {
-        Ok(mut queue) if !queue.is_empty() => queue.drain(..).collect(),
+        Ok(mut queue) => {
+            WORKER_TOOK_PENDING.store(false, Ordering::Release);
+            if queue.is_empty() {
+                return;
+            }
+            queue.drain(..).collect()
+        }
         _ => return,
     };
     let now = (
@@ -6410,6 +6622,9 @@ use righttype::offers::{GuardDrop, HoldSlot, HoldState, HoldVerdict};
 /// on; a replay thread types them again, in order, and ends it only when
 /// nothing is left. The hook only ever `try_lock`s it, and never injects.
 static HOLD: Mutex<HoldSlot> = Mutex::new(HoldSlot::new());
+/// Fast atomic mirror of `HoldSlot::is_on()` so the hook thread skips mutex
+/// locking and clock queries when no hold is active.
+static HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Hold id that belongs to an in-flight post-"Fix this field" review give-back
 /// (0 when none). Distinct from offer takes because `HoldSlot::next_id` starts
 /// at 1 and never repeats.
@@ -6444,7 +6659,10 @@ impl TakeGuard {
 /// is in flight, or its keys are still being typed again): that Accept does
 /// nothing.
 pub fn take_hold_begin() -> Option<TakeGuard> {
-    let id = HOLD.lock().ok()?.begin(Instant::now())?;
+    completion_clear();
+    let mut slot = HOLD.lock().ok()?;
+    let id = slot.begin(Instant::now())?;
+    HOLD_ACTIVE.store(true, Ordering::Release);
     Some(TakeGuard(id))
 }
 
@@ -6452,10 +6670,12 @@ pub fn take_hold_begin() -> Option<TakeGuard> {
 /// hold id so `hold_intercept` swallows repeated/held `Shift+Backspace` and
 /// flags non-review keys to close the review before replay.
 pub fn take_hold_begin_review() -> Option<TakeGuard> {
+    completion_clear();
     let mut slot = HOLD.lock().ok()?;
     let id = slot.begin(Instant::now())?;
     REVIEW_HOLD_CLOSE.store(false, Ordering::Release);
     REVIEW_HOLD_ID.store(id, Ordering::Release);
+    HOLD_ACTIVE.store(true, Ordering::Release);
     Some(TakeGuard(id))
 }
 
@@ -6475,6 +6695,7 @@ fn spawn_replay(id: u64) {
         // No thread: the keyboard must not stay held. The keys are lost.
         if let Ok(mut slot) = HOLD.lock() {
             slot.end(id);
+            HOLD_ACTIVE.store(slot.is_on(), Ordering::Release);
         }
         let _ = REVIEW_HOLD_ID.compare_exchange(id, 0, Ordering::Release, Ordering::Relaxed);
     }
@@ -6490,6 +6711,7 @@ impl Drop for ReplayEnd {
         crate::manual::release_replay_modifiers();
         let mut slot = HOLD.lock().unwrap_or_else(|e| e.into_inner());
         slot.end(self.0);
+        HOLD_ACTIVE.store(slot.is_on(), Ordering::Release);
         let _ = REVIEW_HOLD_ID.compare_exchange(self.0, 0, Ordering::Release, Ordering::Relaxed);
     }
 }
@@ -6506,7 +6728,10 @@ fn replay_loop(id: u64) {
             };
             match slot.next_to_type(id) {
                 Some(keys) => keys,
-                None => return,
+                None => {
+                    HOLD_ACTIVE.store(slot.is_on(), Ordering::Release);
+                    return;
+                }
             }
         };
         // Set first: the first key typed again is handled with this in mind.
@@ -6518,7 +6743,11 @@ fn replay_loop(id: u64) {
 impl Drop for TakeGuard {
     fn drop(&mut self) {
         let step = match HOLD.lock() {
-            Ok(mut slot) => slot.guard_dropped(self.0),
+            Ok(mut slot) => {
+                let step = slot.guard_dropped(self.0);
+                HOLD_ACTIVE.store(slot.is_on(), Ordering::Release);
+                step
+            }
             Err(_) => GuardDrop::Nothing,
         };
         if step == GuardDrop::Ended {
@@ -6531,12 +6760,16 @@ impl Drop for TakeGuard {
 }
 
 /// Whether keys are being held.
-fn hold_on() -> bool {
-    HOLD.try_lock().map(|slot| slot.is_on()).unwrap_or(false)
+#[inline]
+pub(crate) fn hold_on() -> bool {
+    HOLD_ACTIVE.load(Ordering::Acquire)
 }
 
 /// What the hold looks like to the code deciding about Undo, without waiting.
 fn hold_state() -> HoldState {
+    if !HOLD_ACTIVE.load(Ordering::Acquire) {
+        return HoldState::Off;
+    }
     HOLD.try_lock()
         .map(|slot| slot.state())
         .unwrap_or(HoldState::Busy)
@@ -6552,11 +6785,15 @@ fn hold_state() -> HoldState {
 /// Never waits, never injects.
 unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
     use righttype::offers::{to_held, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
+    if !HOLD_ACTIVE.load(Ordering::Acquire) {
+        return false;
+    }
     let Ok(mut slot) = HOLD.try_lock() else {
         return false;
     };
     let now = Instant::now();
     let Some(hold) = slot.hold_mut() else {
+        HOLD_ACTIVE.store(false, Ordering::Release);
         return false;
     };
     let id = hold.id();
@@ -6564,6 +6801,7 @@ unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
     if hold.stuck(now) {
         // The typing again does not end: let the keyboard go.
         slot.end(id);
+        HOLD_ACTIVE.store(slot.is_on(), Ordering::Release);
         let _ = REVIEW_HOLD_ID.compare_exchange(id, 0, Ordering::Release, Ordering::Relaxed);
         return false;
     }
@@ -6574,10 +6812,22 @@ unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
     }
     let vk = kb.vkCode as u16;
     let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+    if INJECTING.load(Ordering::Acquire) && matches!(vk, 0x10 | 0xA0 | 0xA1) {
+        // While an offer take's edit is actively injecting (e.g. Shift+Left
+        // selection on the worker thread), FLIP_SHIFT already recorded the
+        // typist's physical Shift state above; swallow the raw Shift edge so
+        // it cannot release the injector's selection mid-batch.
+        drop(slot);
+        if replay {
+            spawn_replay(id);
+        }
+        return true;
+    }
     let win = is_down(VIRTUAL_KEY(0x5B)) || is_down(VIRTUAL_KEY(0x5C));
+    let shift_held = FLIP_SHIFT.with(|h| h.get() != 0);
     let mods = (if is_down(VK_CONTROL) { MOD_CTRL } else { 0 })
         | (if is_down(VK_MENU) { MOD_ALT } else { 0 })
-        | (if is_down(VK_SHIFT) { MOD_SHIFT } else { 0 })
+        | (if shift_held { MOD_SHIFT } else { 0 })
         | (if win { MOD_WIN } else { 0 });
     // While a review give-back is in flight, deliberately swallow any held
     // auto-repeat or second Shift+Backspace instead of queueing it in `HOLD`:
@@ -7508,7 +7758,12 @@ unsafe fn translate(vk: u16, scan: u16) -> Option<char> {
 
 unsafe fn translate_in_layout(vk: u16, scan: u16, hkl: HKL) -> Option<char> {
     let mut state = [0u8; 256];
-    if is_down(VK_SHIFT) {
+    let shift = if HOLD_ACTIVE.load(Ordering::Acquire) || INJECTING.load(Ordering::Acquire) {
+        FLIP_SHIFT.with(|h| h.get() != 0)
+    } else {
+        is_down(VK_SHIFT)
+    };
+    if shift {
         state[VK_SHIFT.0 as usize] = 0x80;
     }
 
@@ -7569,7 +7824,7 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
     });
 
     let mut undo_switch = None;
-    let window_changed = STATE.with(|s| {
+    let (window_changed, focus_moved, context_changed) = STATE.with(|s| {
         let mut st = s.borrow_mut();
         let changed = st.last_hwnd != hwnd_i;
         let lang_changed = st.last_hkl != hkl_i;
@@ -7598,7 +7853,8 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
             st.last_focus_generation = focus_generation;
             focus_changed = false;
         }
-        if changed || lang_changed || focus_changed {
+        let context_changed = changed || lang_changed || focus_changed;
+        if context_changed {
             e2e_trace(format!(
                 "context changed: window={changed} layout={lang_changed} ({:X} -> {hkl_i:X}) focus={focus_changed}",
                 st.last_hkl
@@ -7637,8 +7893,11 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
             st.last_focus_generation = focus_generation;
             st.context_since = Instant::now();
         }
-        changed
+        (changed, focus_changed, context_changed)
     });
+    if context_changed {
+        completion_clear();
+    }
     if let Some(before) = undo_switch {
         // The exact keyboard that was left, not just its language: Kedmanee
         // to Pattachote, or US to Dvorak, is a switch within one language.
@@ -7664,13 +7923,14 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
         }
         let title = {
             let mut buf = [0u16; 512];
-            let len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf) };
+            let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf);
             if len > 0 {
                 String::from_utf16_lossy(&buf[..len as usize])
             } else {
                 String::new()
             }
         };
+        let is_sheets = righttype::compat::is_google_sheets(&title);
         ENGINE.with(|e| {
             e.borrow_mut().domain.update_focus_l1_l2(exe.as_deref().unwrap_or(""), &title);
         });
@@ -7678,7 +7938,20 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
             let mut st = s.borrow_mut();
             st.sensitive_app = blacklisted;
             st.app_exe = exe;
+            st.google_sheets = is_sheets;
         });
+    } else if focus_moved {
+        let title = {
+            let mut buf = [0u16; 512];
+            let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf);
+            if len > 0 {
+                String::from_utf16_lossy(&buf[..len as usize])
+            } else {
+                String::new()
+            }
+        };
+        let is_sheets = righttype::compat::is_google_sheets(&title);
+        STATE.with(|s| s.borrow_mut().google_sheets = is_sheets);
     }
     (queued, HKL(hkl_i as _))
 }
@@ -8043,5 +8316,339 @@ mod tests {
             let boundary_res = st.buf.observe(righttype::buffer::Key::Boundary);
             assert_eq!(boundary_res, None);
         });
+    }
+
+    #[test]
+    fn per_key_completion_check_stays_small_when_no_completion() {
+        use righttype::buffer::Key;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        let _lock = super::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = righttype::dict::english().has_extension("warm");
+        let _ = righttype::dict::thai().has_extension("warm");
+        super::set_completes_thai(true);
+        super::INJECTING.store(false, Ordering::SeqCst);
+        super::HELD_REPLAYED.store(false, Ordering::SeqCst);
+        super::WORKER_TOOK_PENDING.store(false, Ordering::SeqCst);
+        super::completion_clear();
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.sensitive_app = false;
+            st.app_exe = None;
+            st.google_sheets = false;
+            st.owned = None;
+            st.live_hint = None;
+            st.mark = super::TokenMark::Plain;
+            st.buf.clear();
+            for c in "xxxxxxxxxx".chars() {
+                st.buf.observe(Key::Char(c));
+            }
+        });
+
+        let started = Instant::now();
+        for _ in 0..10_000 {
+            super::offer_completion_step(
+                Key::Char('x'),
+                None,
+                Some(righttype::policy::InputLayout::UsQwerty),
+            );
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            super::COMPLETION.with(|c| c.borrow().is_none()),
+            "non-completing run must not offer a completion"
+        );
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "10k per-key completion checks took {:?}",
+            elapsed
+        );
+        STATE.with(|s| s.borrow_mut().buf.clear());
+    }
+
+    #[test]
+    fn completion_does_not_run_while_hold_or_replay_or_injection_is_active() {
+        use righttype::buffer::Key;
+        use std::sync::atomic::Ordering;
+
+        let _lock = super::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = righttype::dict::thai().has_extension("warm");
+        super::set_completes_thai(true);
+        super::INJECTING.store(false, Ordering::SeqCst);
+        super::HELD_REPLAYED.store(false, Ordering::SeqCst);
+        super::WORKER_TOOK_PENDING.store(false, Ordering::SeqCst);
+        super::completion_clear();
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.sensitive_app = false;
+            st.app_exe = None;
+            st.google_sheets = false;
+            st.owned = None;
+            st.live_hint = None;
+            st.mark = super::TokenMark::Plain;
+            st.buf.clear();
+            for c in "ประชาสัม".chars() {
+                st.buf.observe(Key::Char(c));
+            }
+        });
+
+        // Baseline: with no hold active, the prefix offers "พันธ์".
+        super::offer_completion_step(
+            Key::Char('ม'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert_eq!(
+            super::COMPLETION.with(|c| c.borrow().as_ref().map(|o| o.rest.clone())).as_deref(),
+            Some("พันธ์")
+        );
+
+        // Starting a hold clears any open completion and blocks new completion work.
+        let guard = super::take_hold_begin().expect("hold begins");
+        assert!(super::hold_on());
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+        super::offer_completion_step(
+            Key::Char('ม'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert!(
+            super::COMPLETION.with(|c| c.borrow().is_none()),
+            "nothing may run while a key hold is active"
+        );
+        drop(guard);
+        assert!(!super::hold_on());
+
+        // Also blocked while INJECTING, HELD_REPLAYED, or WORKER_TOOK_PENDING is active.
+        super::INJECTING.store(true, Ordering::SeqCst);
+        super::offer_completion_step(
+            Key::Char('ม'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+        super::INJECTING.store(false, Ordering::SeqCst);
+
+        super::HELD_REPLAYED.store(true, Ordering::SeqCst);
+        super::offer_completion_step(
+            Key::Char('ม'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+        super::HELD_REPLAYED.store(false, Ordering::SeqCst);
+
+        super::WORKER_TOOK_PENDING.store(true, Ordering::SeqCst);
+        super::offer_completion_step(
+            Key::Char('ม'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+        super::WORKER_TOOK_PENDING.store(false, Ordering::SeqCst);
+
+        STATE.with(|s| s.borrow_mut().buf.clear());
+    }
+
+    #[test]
+    fn completion_window_matches_offer_pill_visibility() {
+        assert_eq!(
+            super::COMPLETION_OPEN,
+            std::time::Duration::from_millis(crate::overlay::OFFER_MS as u64)
+        );
+    }
+
+    #[test]
+    fn typing_on_below_five_chars_left_drops_completion() {
+        use righttype::buffer::Key;
+        use std::sync::atomic::Ordering;
+
+        let _lock = super::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = righttype::dict::thai().has_extension("warm");
+        super::set_completes_thai(true);
+        super::INJECTING.store(false, Ordering::SeqCst);
+        super::HELD_REPLAYED.store(false, Ordering::SeqCst);
+        super::WORKER_TOOK_PENDING.store(false, Ordering::SeqCst);
+        super::completion_clear();
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.sensitive_app = false;
+            st.app_exe = None;
+            st.google_sheets = false;
+            st.owned = None;
+            st.live_hint = None;
+            st.mark = super::TokenMark::Plain;
+            st.buf.clear();
+            for c in "ประชาสั".chars() {
+                st.buf.observe(Key::Char(c));
+            }
+        });
+
+        // 6 chars left -> offers "มพันธ์".
+        super::offer_completion_step(
+            Key::Char('ั'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        let prev = super::COMPLETION.with(|c| c.borrow_mut().take());
+        assert_eq!(prev.as_ref().map(|o| o.rest.as_str()), Some("มพันธ์"));
+
+        // Typing 'ม' leaves 5 chars -> shrinks to "พันธ์".
+        STATE.with(|s| s.borrow_mut().buf.observe(Key::Char('ม')));
+        super::offer_completion_step(
+            Key::Char('ม'),
+            prev,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        let prev = super::COMPLETION.with(|c| c.borrow_mut().take());
+        assert_eq!(prev.as_ref().map(|o| o.rest.as_str()), Some("พันธ์"));
+
+        // Typing 'พ' leaves 4 chars (< 5) -> must drop the completion.
+        STATE.with(|s| s.borrow_mut().buf.observe(Key::Char('พ')));
+        super::offer_completion_step(
+            Key::Char('พ'),
+            prev,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert!(
+            super::COMPLETION.with(|c| c.borrow().is_none()),
+            "completion must drop once fewer than 5 characters remain"
+        );
+
+        STATE.with(|s| s.borrow_mut().buf.clear());
+    }
+
+    #[test]
+    fn completion_guards_block_inline_apps_uppercase_and_contended_snippets() {
+        use righttype::buffer::Key;
+        use std::sync::atomic::Ordering;
+
+        let _lock = super::COMPLETION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = righttype::dict::thai().has_extension("warm");
+        let _ = righttype::dict::english().has_extension("warm");
+        super::set_completes_thai(true);
+        super::INJECTING.store(false, Ordering::SeqCst);
+        super::HELD_REPLAYED.store(false, Ordering::SeqCst);
+        super::WORKER_TOOK_PENDING.store(false, Ordering::SeqCst);
+        super::completion_clear();
+
+        let reset = |word: &str, exe: Option<&str>, sheets: bool| {
+            super::completion_clear();
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.sensitive_app = false;
+                st.app_exe = exe.map(str::to_string);
+                st.google_sheets = sheets;
+                st.owned = None;
+                st.live_hint = None;
+                st.mark = super::TokenMark::Plain;
+                st.buf.clear();
+                for c in word.chars() {
+                    st.buf.observe(Key::Char(c));
+                }
+            });
+        };
+
+        // Excel and Google Sheets must never open completions.
+        reset("ประชาสัม", Some("excel.exe"), false);
+        super::offer_completion_step(
+            Key::Char('ม'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+
+        reset("ประชาสัม", Some("chrome.exe"), true);
+        super::offer_completion_step(
+            Key::Char('ม'),
+            None,
+            Some(righttype::policy::InputLayout::ThaiKedmanee),
+        );
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+
+        // Uppercase English runs must never open completions.
+        reset("WANGCHAN", None, false);
+        super::offer_completion_step(
+            Key::Char('N'),
+            None,
+            Some(righttype::policy::InputLayout::UsQwerty),
+        );
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+
+        reset("Wangchan", None, false);
+        super::offer_completion_step(
+            Key::Char('n'),
+            None,
+            Some(righttype::policy::InputLayout::UsQwerty),
+        );
+        assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+
+        // Contended SNIPPETS lock skips completion without blocking.
+        reset("ประชาสัม", None, false);
+        {
+            let _guard = super::SNIPPETS.write().unwrap();
+            super::offer_completion_step(
+                Key::Char('ม'),
+                None,
+                Some(righttype::policy::InputLayout::ThaiKedmanee),
+            );
+            assert!(super::COMPLETION.with(|c| c.borrow().is_none()));
+        }
+
+        reset("", None, false);
+    }
+
+    #[test]
+    fn completion_accept_shifts_held_offers_in_sync_with_ghost_tail() {
+        use righttype::buffer::Key;
+        use righttype::offers::Offer;
+
+        super::ghost_tail_forget();
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.buf.clear();
+            st.offers.clear();
+            st.offers.push(Offer::new("l;ylfu", "สวัสดี", 1, 1));
+        });
+        for c in "l;ylfu ประชาสั".chars() {
+            super::ghost_begin_key();
+            if c == ' ' {
+                super::ghost_track(Key::Boundary, super::VK_SPACE.0);
+            } else {
+                super::ghost_track(Key::Char(c), 0);
+            }
+            super::ghost_settle(false);
+        }
+        for c in "ประชาสั".chars() {
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.buf.observe(Key::Char(c));
+                st.offers.typed();
+            });
+        }
+        // Simulate Tab taking completion "มพันธ์" (6 chars).
+        let rest = "มพันธ์";
+        super::ghost_begin_key();
+        super::ghost_applied(0, rest, None);
+        super::completion_accepted_state(rest.chars().count());
+        super::ghost_settle(true);
+
+        let tail = super::GHOST_TYPED.with(|t| t.borrow().as_str().to_string());
+        assert_eq!(tail, "l;ylfu ประชาสัมพันธ์");
+        let after = STATE.with(|s| s.borrow().offers.newest().map(|o| o.after));
+        assert_eq!(after, Some(" ประชาสัมพันธ์".chars().count()));
+        assert!(STATE.with(|s| s.borrow().buf.current().is_empty()));
+
+        super::ghost_tail_forget();
+        STATE.with(|s| s.borrow_mut().offers.clear());
     }
 }
