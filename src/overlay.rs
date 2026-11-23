@@ -85,6 +85,14 @@ static PENDING: Mutex<Option<(String, Anchor, Style, Stamp)>> = Mutex::new(None)
 /// Bumped by every key and every full dismissal: a tag or preview asked for
 /// before is out of date (see [`offer_pill::is_stale`]).
 static SOFT_GEN: AtomicU64 = AtomicU64::new(0);
+/// Monotonic sequence incremented whenever an overlay capsule/toast is shown.
+static SHOW_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Current overlay show sequence number; callers can verify whether a newer
+/// capsule or toast appeared since an earlier point.
+pub fn show_seq() -> u64 {
+    SHOW_SEQ.load(Ordering::Acquire)
+}
 
 /// A key of the typist's went down: tags and previews asked for earlier and
 /// not yet drawn are out of date.
@@ -493,6 +501,7 @@ fn show_styled(text: &str, anchor: Anchor, style: Style, defer: bool) {
         }
     }
     let raw = TOAST_HWND.load(Ordering::Acquire);
+    SHOW_SEQ.fetch_add(1, Ordering::AcqRel);
     // Read out what is shown, but not the preview of a word still being
     // typed (a tag next to it, on every key) or the multi-line review list.
     if style != Style::Preview

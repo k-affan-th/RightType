@@ -1256,6 +1256,13 @@ pub fn name_reading(word: &str, en: &Dictionary, th: &Dictionary) -> NameVerdict
     if !name_has_shape(keys) || segment::is_fully_known(word, th) {
         return NameVerdict::No;
     }
+    if word.bytes().any(|b| b.is_ascii_punctuation())
+        && word
+            .split(|c: char| c.is_ascii_punctuation())
+            .all(|part| part.is_empty() || segment::is_fully_known(part, th))
+    {
+        return NameVerdict::No;
+    }
     // Thai text with a typo has this shape by chance (`ditCud` is `กระฉีก`
     // with one letter wrong): most of a name's Thai is no Thai word at all.
     let in_words: usize = segment::segment(word, th)

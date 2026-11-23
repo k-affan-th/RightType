@@ -44,19 +44,36 @@ pub fn frame(phase: Phase, elapsed_ms: u32) -> Frame {
 /// [`frame`], or with `calm` the version for reduced motion: only the opacity
 /// changes, and quickly.
 pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
+    if calm {
+        return match phase {
+            Phase::Enter => Frame {
+                alpha: 255,
+                drop_px: 0.0,
+                slide_px: 0.0,
+                done: true,
+            },
+            Phase::Hold => Frame {
+                alpha: 255,
+                drop_px: 0.0,
+                slide_px: 0.0,
+                done: false,
+            },
+            Phase::Exit => Frame {
+                alpha: 0,
+                drop_px: 0.0,
+                slide_px: 0.0,
+                done: true,
+            },
+        };
+    }
     match phase {
         Phase::Enter => {
-            let t = progress(elapsed_ms, if calm { CALM_MS } else { ENTER_MS });
+            let t = progress(elapsed_ms, ENTER_MS);
             let e = ease_out_cubic(t);
-            let (rise, slide) = if calm {
-                (0.0, 0.0)
-            } else {
-                (RISE_PX, SLIDE_PX)
-            };
             Frame {
                 alpha: (255.0 * e).round() as u8,
-                drop_px: rise * (1.0 - e),
-                slide_px: slide * (1.0 - e),
+                drop_px: RISE_PX * (1.0 - e),
+                slide_px: SLIDE_PX * (1.0 - e),
                 done: t >= 1.0,
             }
         }
@@ -67,7 +84,7 @@ pub fn frame_for(phase: Phase, elapsed_ms: u32, calm: bool) -> Frame {
             done: false,
         },
         Phase::Exit => {
-            let t = progress(elapsed_ms, if calm { CALM_MS } else { EXIT_MS });
+            let t = progress(elapsed_ms, EXIT_MS);
             Frame {
                 alpha: (255.0 * (1.0 - ease_in_quad(t))).round() as u8,
                 drop_px: 0.0,
@@ -210,11 +227,15 @@ mod tests {
     #[test]
     fn reduced_motion_only_fades_and_is_quick() {
         let start = frame_for(Phase::Enter, 0, true);
-        assert_eq!((start.alpha, start.drop_px, start.slide_px), (0, 0.0, 0.0));
-        let mid = frame_for(Phase::Enter, CALM_MS / 2, true);
-        assert_eq!((mid.drop_px, mid.slide_px), (0.0, 0.0));
-        assert!(frame_for(Phase::Enter, CALM_MS, true).done);
-        assert!(frame_for(Phase::Exit, CALM_MS, true).done);
+        assert_eq!(
+            (start.alpha, start.drop_px, start.slide_px, start.done),
+            (255, 0.0, 0.0, true)
+        );
+        let exit = frame_for(Phase::Exit, 0, true);
+        assert_eq!(
+            (exit.alpha, exit.drop_px, exit.slide_px, exit.done),
+            (0, 0.0, 0.0, true)
+        );
         const _: () = assert!(CALM_MS < ENTER_MS && CALM_MS < EXIT_MS);
     }
 

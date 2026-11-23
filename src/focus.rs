@@ -984,7 +984,8 @@ impl TextBox {
         let Some(now) = self.text() else {
             return false;
         };
-        let units: Vec<u16> = now.encode_utf16().collect();
+        let units: zeroize::Zeroizing<Vec<u16>> =
+            zeroize::Zeroizing::new(now.encode_utf16().collect());
         let holds = units
             .get(from..to)
             .is_some_and(|u| u.iter().copied().eq(expect.encode_utf16()));

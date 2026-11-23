@@ -1045,4 +1045,25 @@ feedback_level = \"loud\"
         assert!(parse(&encoded_on).remember_lines);
         assert!(!parse("remember_lines = false\n").remember_lines);
     }
+
+    #[test]
+    fn offer_style_and_offer_sound_default_and_round_trip() {
+        use righttype::offer_pill::OfferStyle;
+
+        let def = Config::default();
+        assert_eq!(OfferStyle::parse(&def.offer_style), OfferStyle::Glow);
+        assert!(def.offer_sound);
+        assert_eq!(OfferStyle::parse(&parse("").offer_style), OfferStyle::Glow);
+        assert!(parse("").offer_sound);
+
+        let custom = Config {
+            offer_style: OfferStyle::Glass.name().to_string(),
+            offer_sound: false,
+            ..Config::default()
+        };
+        let encoded = toml::to_string_pretty(&custom).unwrap();
+        let decoded = parse(&encoded);
+        assert_eq!(OfferStyle::parse(&decoded.offer_style), OfferStyle::Glass);
+        assert!(!decoded.offer_sound);
+    }
 }

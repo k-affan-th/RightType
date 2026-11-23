@@ -46,6 +46,7 @@ pub const BLACKLIST: &[&str] = &[
     "tabby.exe",
     "hyper.exe",
     "bash.exe",
+    "git-bash.exe",
     // password managers
     "keepass.exe",
     "keepassxc.exe",

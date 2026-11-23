@@ -177,3 +177,64 @@ fn with_righttype_off_the_screen_is_what_was_typed() {
         assert_eq!(e.counters.injected_chars, 0);
     }
 }
+
+#[test]
+fn lookback_and_first_word_stay_at_space_and_out_of_address_fields() {
+    use righttype::ledger::Field;
+
+    let en = dict::english();
+    let th = dict::thai();
+
+    let type_str = |e: &mut Engine, s: &str| {
+        for c in s.chars() {
+            if matches!(c, ' ' | '\n' | '\t') {
+                e.boundary(c);
+            } else {
+                e.key(c);
+            }
+        }
+    };
+
+    // Enter / Tab must not run look-back or emit a FirstWord offer.
+    for end in ['\n', '\t'] {
+        let mut e = Engine::new(en, th, InputLayout::UsQwerty);
+        type_str(&mut e, "df ");
+        for c in "l;ylfu".chars() {
+            e.key(c);
+        }
+        e.boundary(end);
+        assert!(
+            e.screen.starts_with("df "),
+            "lookback fired on boundary {end:?}: {:?}",
+            e.screen
+        );
+        assert!(
+            e.offer().is_none(),
+            "first-word offer fired on boundary {end:?}"
+        );
+    }
+
+    // Field::Address must not run look-back or emit a FirstWord offer even on Space.
+    let mut addr = Engine::new(en, th, InputLayout::UsQwerty);
+    addr.field = Field::Address;
+    type_str(&mut addr, "df l;ylfu ");
+    assert!(
+        addr.screen.starts_with("df "),
+        "lookback fired in Field::Address: {:?}",
+        addr.screen
+    );
+    assert!(
+        addr.offer().is_none(),
+        "first-word offer fired in Field::Address"
+    );
+
+    // NameVerdict::Offer populates sim::Engine::offer() and take/accept works.
+    let mut names = Engine::new(en, th, InputLayout::ThaiKedmanee);
+    type_str(&mut names, "usr_cfg ");
+    assert_eq!(
+        names.offer(),
+        Some(("ีหพ๘แดเ".to_string(), "usr_cfg".to_string()))
+    );
+    names.accept_offer();
+    assert_eq!(names.screen, "usr_cfg ");
+}

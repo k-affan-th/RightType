@@ -474,23 +474,23 @@ impl Phrases {
         self.candidates.clear();
     }
 
-    /// Write remembered lines to `path`, one per line. Never writes in-memory
-    /// candidates.
-    pub fn save(&self, path: impl AsRef<Path>) -> std::io::Result<()> {
-        let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let mut text = String::new();
+    /// Format remembered lines into `phrases.txt` content inside a zeroizing
+    /// buffer so callers can release locks before writing to disk.
+    pub fn format_lines(&self) -> zeroize::Zeroizing<String> {
+        let cap: usize = self.remembered.iter().map(|l| l.len() + 1).sum();
+        let mut text = zeroize::Zeroizing::new(String::with_capacity(cap));
         for line in &self.remembered {
             text.push_str(line);
             text.push('\n');
         }
-        let res = std::fs::write(path, &text);
-        text.zeroize();
-        res
+        text
+    }
+
+    /// Write remembered lines to `path`, one per line. Never writes in-memory
+    /// candidates.
+    pub fn save(&self, path: impl AsRef<Path>) -> std::io::Result<()> {
+        let text = self.format_lines();
+        write_atomic(path, &text)
     }
 
     /// Load remembered lines from `path`. Missing or unreadable files yield an
@@ -515,6 +515,27 @@ impl Phrases {
     }
 }
 
+/// Atomically write `content` to `path` via a sibling temporary file and
+/// rename, avoiding truncated files on crash.
+pub fn write_atomic(path: impl AsRef<Path>, content: &str) -> std::io::Result<()> {
+    let path = path.as_ref();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = path.with_extension("txt.tmp");
+    if let Err(e) = std::fs::write(&tmp, content) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// True when `line` satisfies every length, character, digit-run, and secret
 /// guard for being observed or kept.
 pub fn is_eligible_line(line: &str) -> bool {
@@ -531,7 +552,40 @@ pub fn is_eligible_line(line: &str) -> bool {
     if has_secret_token(line) {
         return false;
     }
+    if has_seed_phrase(line) {
+        return false;
+    }
     true
+}
+
+fn has_seed_phrase(line: &str) -> bool {
+    let mut words = 0usize;
+    let mut run = 0usize;
+    let mut max_run = 0usize;
+    let mut all_bip39 = true;
+    for raw in line.split_whitespace() {
+        let tok = raw.trim_matches(|c: char| !c.is_alphanumeric());
+        if tok.is_empty() || (tok.len() <= 2 && tok.bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        words += 1;
+        let hit = if secret::is_bip39_word(tok) {
+            true
+        } else if !tok.is_ascii() {
+            let en = zeroize::Zeroizing::new(crate::layout::th_to_en(tok));
+            secret::is_bip39_word(&en)
+        } else {
+            false
+        };
+        if hit {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+            all_bip39 = false;
+        }
+    }
+    max_run >= 6 || (words >= secret::SEED_MIN_RUN && all_bip39)
 }
 
 fn is_digit(c: char) -> bool {

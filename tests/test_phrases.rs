@@ -302,3 +302,38 @@ fn phrases_round_trip_through_the_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bip39_seed_phrases_are_never_eligible_or_saved() {
+    use righttype::phrases::is_eligible_line;
+
+    let plain = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    let comma = "abandon, ability, able, about, above, absent";
+    let numbered = "1. abandon 2. ability 3. able 4. about";
+    let prefixed = "my wallet: abandon ability able about above absent";
+    let thai_keys = righttype::layout::en_to_th("abandon ability able about");
+
+    for line in [plain, comma, numbered, prefixed, &thai_keys] {
+        assert!(!is_eligible_line(line), "seed phrase should be rejected: {line:?}");
+        let mut phrases = Phrases::new();
+        for _ in 0..4 {
+            assert!(!phrases.observe(line), "should never promote seed line: {line:?}");
+        }
+        assert!(phrases.list().is_empty());
+    }
+
+    // Loading a pre-populated file strips any BIP39 lines too.
+    let dir = std::env::temp_dir().join(format!(
+        "rt-phrases-bip39-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let path = dir.join("phrases.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let keep = "Thank you very much for your note";
+    std::fs::write(&path, format!("{plain}\n{comma}\n{numbered}\n{keep}\n")).unwrap();
+    assert_eq!(Phrases::load(&path).list(), vec![keep.to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

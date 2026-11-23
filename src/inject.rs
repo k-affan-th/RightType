@@ -50,6 +50,14 @@ pub fn set_chromium_select_edit(on: bool) {
     CHROMIUM_SELECT_EDIT.store(on, Ordering::Relaxed);
 }
 
+/// True only while `dispatch_batch` is actively driving the Chromium
+/// `Shift+Left` select-and-type route.
+static SELECT_INJECTING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_select_injecting() -> bool {
+    SELECT_INJECTING.load(Ordering::Acquire)
+}
+
 /// Replace the just-typed word with `text`.
 ///
 /// `backspaces` characters are deleted first (the mistyped word plus the boundary
@@ -333,6 +341,18 @@ unsafe fn apply_in_context(
         INJECTING.store(false, Ordering::SeqCst);
         return LiveEdit::Uncertain;
     }
+    struct SelectGuard(bool);
+    impl Drop for SelectGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                SELECT_INJECTING.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+    if select {
+        SELECT_INJECTING.store(true, Ordering::SeqCst);
+    }
+    let _select_guard = SelectGuard(select);
     let (sent, outcome) = dispatch_batch(
         &inputs,
         split,
@@ -342,6 +362,7 @@ unsafe fn apply_in_context(
         |slice| unsafe { SendInput(slice, size_of::<INPUT>() as i32) as usize },
         |d| std::thread::sleep(crate::hook::budget_left(d)),
     );
+    drop(_select_guard);
     INJECTING.store(false, Ordering::SeqCst);
     righttype::diag::note(
         "typed as keys",

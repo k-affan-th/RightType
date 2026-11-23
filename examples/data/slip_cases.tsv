@@ -683,3 +683,11 @@ names-guard	ng-207	th	tmp_x	ะทย๘ป
 names-guard	ng-208	th	x_pos	ป๘ยนห
 # min-w: No (lone single-letter part)
 names-guard	ng-209	th	min-w	ทรืขไ
+# Thai prose containing Thai-layout ASCII punctuation (" ? - / () must never trigger NameVerdict::Fix or Offer
+names-guard	ng-210	th	กนทำWนา	กนทำ"นา
+names-guard	ng-211	th	กนทำMนก	กนทำ?นก
+names-guard	ng-212	th	ทำ3ขาดี	ทำ-ขาดี
+names-guard	ng-213	th	ทำ3ในดี	ทำ-ในดี
+names-guard	ng-214	th	ทำ2ในดี	ทำ/ในดี
+names-guard	ng-215	th	ทำWนาดี	ทำ"นาดี
+names-guard	ng-216	th	ทำZนาดี	ทำ(นาดี

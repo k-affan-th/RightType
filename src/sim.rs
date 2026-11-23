@@ -135,6 +135,7 @@ impl<'d> Engine<'d> {
         for _ in 0..backspaces {
             self.screen.pop();
         }
+        self.context_start = self.context_start.min(self.screen.len());
         self.screen.push_str(insert);
         let mut rest = backspaces;
         while rest > 0 && self.pending.insert.pop().is_some() {
@@ -191,6 +192,12 @@ impl<'d> Engine<'d> {
         self.screen
             .replace_range(offer.start..offer.start + offer.original.len(), &offer.corrected);
         let delta = offer.corrected.len() as isize - offer.original.len() as isize;
+        if offer.start < self.context_start {
+            self.context_start = self
+                .context_start
+                .saturating_add_signed(delta)
+                .min(self.screen.len());
+        }
         for o in &mut self.held {
             if o.start > offer.start {
                 o.start = o.start.saturating_add_signed(delta);
@@ -297,6 +304,7 @@ impl<'d> Engine<'d> {
             self.mark = Mark::Plain;
             self.prev_word = None;
             self.after_number = false;
+            self.context_start = self.screen.len();
         }
         self.caps = !self.caps;
     }
@@ -350,6 +358,7 @@ impl<'d> Engine<'d> {
             self.mark = Mark::Plain;
             self.prev_word = None;
             self.after_number = false;
+            self.context_start = self.screen.len();
         }
     }
 
@@ -380,6 +389,7 @@ impl<'d> Engine<'d> {
     pub fn backspace(&mut self) {
         if !self.enabled {
             self.screen.pop();
+            self.context_start = self.context_start.min(self.screen.len());
             return;
         }
         if self.buf.current().is_empty() {
@@ -400,6 +410,7 @@ impl<'d> Engine<'d> {
             self.mark = Mark::Plain;
         }
         self.screen.pop();
+        self.context_start = self.context_start.min(self.screen.len());
     }
 
     /// Space, Enter or Tab (`boundary` is the character it types).
@@ -480,10 +491,10 @@ impl<'d> Engine<'d> {
                     self.edit(delta.backspaces, &delta.insert);
                     shown = fixed;
                 }
-                if let Some(edit) = self.lookback(prev_word.as_deref(), &shown, &shown) {
+                if let Some(edit) = self.lookback(prev_word.as_deref(), &shown, &shown, boundary) {
                     self.apply_lookback(&edit);
                 } else {
-                    self.offer_first_word(prev_word.as_deref(), &shown, &shown);
+                    self.offer_first_word(prev_word.as_deref(), &shown, &shown, boundary);
                 }
                 self.owned = None;
                 self.caps = false;
@@ -529,10 +540,14 @@ impl<'d> Engine<'d> {
                     detection = Some(crate::detect::Detection {
                         corrected: english,
                         confidence: crate::detect::Confidence::High,
-                        evidence: crate::detect::Evidence::ExactDictionary,
+                        evidence: crate::detect::Evidence::Name,
                     });
                 }
-                policy::NameVerdict::Offer(english) => self.offered.push(english),
+                policy::NameVerdict::Offer(english) => {
+                    let start = self.screen.len().saturating_sub(word.len());
+                    self.hold_offer(start, &word, &english);
+                    self.offered.push(english);
+                }
                 policy::NameVerdict::No => {}
             }
         }
@@ -584,12 +599,12 @@ impl<'d> Engine<'d> {
                     .map_or_else(|| d.corrected.chars().any(is_thai), is_thai);
                 // A short Thai word just before it, still as typed, is Thai too.
                 let lookback = if thai && !converted {
-                    self.lookback(prev_word.as_deref(), &word, &d.corrected)
+                    self.lookback(prev_word.as_deref(), &word, &d.corrected, boundary)
                 } else {
                     None
                 };
                 if thai && !converted && lookback.is_none() {
-                    self.offer_first_word(prev_word.as_deref(), &word, &d.corrected);
+                    self.offer_first_word(prev_word.as_deref(), &word, &d.corrected, boundary);
                 }
                 // The screen shows `<previous> <word as typed>`; the edit's
                 // `before` is `<previous> <corrected>`.
@@ -651,10 +666,10 @@ impl<'d> Engine<'d> {
                 }
                 if converted {
                     self.caps = false;
-                    if let Some(edit) = self.lookback(prev_word.as_deref(), &word, &word) {
+                    if let Some(edit) = self.lookback(prev_word.as_deref(), &word, &word, boundary) {
                         self.apply_lookback(&edit);
                     } else {
-                        self.offer_first_word(prev_word.as_deref(), &word, &word);
+                        self.offer_first_word(prev_word.as_deref(), &word, &word, boundary);
                     }
                 } else if boundary == ' '
                     && !self.caps
@@ -722,17 +737,24 @@ impl<'d> Engine<'d> {
         previous: Option<&str>,
         on_screen: &str,
         current: &str,
+        boundary: char,
     ) -> Option<policy::ContextEdit> {
         let previous = previous?;
-        self.lookback_start(previous, on_screen)?;
+        self.lookback_start(previous, on_screen, boundary)?;
         policy::lookback_reading(previous, current, self.en, self.th)
     }
 
     /// Where the previous word starts on the screen, when the look-back may
-    /// read it: nothing but one plain space between it and `on_screen`, the
-    /// same line, no CapsLock or seed guard, typed on the English layout.
-    fn lookback_start(&self, previous: &str, on_screen: &str) -> Option<usize> {
-        if self.caps || self.seed.guarding() || self.word_layout != InputLayout::UsQwerty {
+    /// read it: only at Space, never in an address/inline field, nothing but
+    /// one plain space between it and `on_screen`, the same line, no CapsLock
+    /// or seed guard, typed on the English layout.
+    fn lookback_start(&self, previous: &str, on_screen: &str, boundary: char) -> Option<usize> {
+        if boundary != ' '
+            || self.field == Field::Address
+            || self.caps
+            || self.seed.guarding()
+            || self.word_layout != InputLayout::UsQwerty
+        {
             return None;
         }
         let tail = self
@@ -761,11 +783,17 @@ impl<'d> Engine<'d> {
 
     /// The look-back stopped short for ambiguity (`sd` before Thai): offer the
     /// word before as Thai (`policy::alternative_reading`, `FirstWord`).
-    fn offer_first_word(&mut self, previous: Option<&str>, on_screen: &str, current: &str) {
+    fn offer_first_word(
+        &mut self,
+        previous: Option<&str>,
+        on_screen: &str,
+        current: &str,
+        boundary: char,
+    ) {
         let Some(previous) = previous.filter(|_| self.holds_offers) else {
             return;
         };
-        let Some(start) = self.lookback_start(previous, on_screen) else {
+        let Some(start) = self.lookback_start(previous, on_screen, boundary) else {
             return;
         };
         let offer = policy::alternative_reading(
@@ -797,7 +825,11 @@ impl<'d> Engine<'d> {
             return;
         }
         let start = self.screen.len() - word.len();
-        let head = &self.screen[..start];
+        let head_from = self
+            .screen
+            .get(self.context_start.min(start)..start)
+            .map_or(start, |_| self.context_start.min(start));
+        let head = &self.screen[head_from..start];
         // The word before it: one plain space away, on the same line.
         let previous = head
             .strip_suffix(' ')

@@ -82,15 +82,24 @@ pub fn completes_inline(exe: &str) -> bool {
 
 /// Is a browser window with this title Google Docs (or Sheets, Slides)?
 pub fn is_google_docs(title: &str) -> bool {
-    [" - Google Docs", " - Google Sheets", " - Google Slides"]
-        .iter()
-        .any(|t| title.contains(t))
+    [
+        " - Google Docs",
+        " - Google Sheets",
+        " - Google Slides",
+        " - Google เอกสาร",
+        " - Google ชีต",
+        " - Google สไลด์",
+    ]
+    .iter()
+    .any(|t| title.contains(t))
 }
 
 /// Is a browser window with this title Google Sheets (where Tab moves between
 /// cells and cells auto-complete inline)?
 pub fn is_google_sheets(title: &str) -> bool {
-    title.contains(" - Google Sheets")
+    [" - Google Sheets", " - Google ชีต"]
+        .iter()
+        .any(|t| title.contains(t))
 }
 
 /// One character as an app's AutoFormat leaves it: curly quotes and long
@@ -188,8 +197,12 @@ mod tests {
         assert!(tags_language("WINWORD.EXE"));
         assert!(!tags_language("notepad.exe"));
         assert!(is_google_docs("Report - Google Docs - Google Chrome"));
+        assert!(is_google_docs("รายงาน - Google เอกสาร - Google Chrome"));
+        assert!(is_google_docs("สไลด์ - Google สไลด์ - Google Chrome"));
         assert!(!is_google_docs("Google - Google Chrome"));
         assert!(is_google_sheets("Budget - Google Sheets - Google Chrome"));
+        assert!(is_google_sheets("งบประมาณ - Google ชีต - Google Chrome"));
         assert!(!is_google_sheets("Report - Google Docs - Google Chrome"));
+        assert!(!is_google_sheets("รายงาน - Google เอกสาร - Google Chrome"));
     }
 }

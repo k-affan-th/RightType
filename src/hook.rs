@@ -992,13 +992,17 @@ unsafe fn cycle_mode() {
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 st.offers.clear();
+                st.live_hint = None;
                 st.bracket_tracker.reset();
                 st.reversal_buffer.clear();
             });
+            completion_clear();
         }
         _ => {
             let next = mode().next();
             set_mode(next);
+            completion_clear();
+            STATE.with(|s| s.borrow_mut().live_hint = None);
             crate::overlay::show(next.label());
         }
     }
@@ -1505,8 +1509,19 @@ fn phrases_save_now() {
     let Some(path) = phrases_path() else {
         return;
     };
-    if let Ok(p) = PHRASES.read() {
-        let _ = p.save(&path);
+    let snapshot = match PHRASES.read() {
+        Ok(p) => (!p.is_empty()).then(|| p.format_lines()),
+        Err(_) => return,
+    };
+    match snapshot {
+        Some(text) => {
+            let _ = righttype::phrases::write_atomic(&path, &text);
+        }
+        None => {
+            if path.exists() && std::fs::remove_file(&path).is_err() {
+                let _ = righttype::phrases::write_atomic(&path, "");
+            }
+        }
     }
 }
 
@@ -1555,15 +1570,7 @@ pub fn phrases_remove(i: usize) {
     if empty {
         completion_clear_kind(CompletionKind::RememberedLine);
     }
-    if let Some(path) = phrases_path() {
-        if empty {
-            if path.exists() && std::fs::remove_file(&path).is_err() {
-                let _ = std::fs::write(&path, "");
-            }
-        } else {
-            phrases_save_now();
-        }
-    }
+    phrases_persist_async();
 }
 
 /// Forget every remembered line and candidate (Settings) and clear `phrases.txt`.
@@ -1575,11 +1582,7 @@ pub fn phrases_clear() {
     LINE_TRACKER_RESET.store(true, Ordering::Release);
     completion_clear_kind(CompletionKind::RememberedLine);
     line_tracker_reset();
-    if let Some(path) = phrases_path() {
-        if path.exists() && std::fs::remove_file(&path).is_err() {
-            let _ = std::fs::write(&path, "");
-        }
-    }
+    phrases_persist_async();
 }
 
 /// How long a completion on offer can be taken: matches the offer pill's
@@ -1952,31 +1955,42 @@ fn completion_accepted_state(added: usize) {
 fn offer_completion(
     key: Key,
     prev: Option<Completion>,
+    prev_seq: u64,
     active_layout: Option<policy::InputLayout>,
 ) {
     if crate::focus::is_password_field() || unsafe { chord_modifier_held() } {
-        if prev.is_some() {
+        if prev.is_some() && crate::overlay::show_seq() == prev_seq {
             crate::overlay::dismiss();
         }
         return;
     }
-    offer_completion_step(key, prev, active_layout);
+    offer_completion_step_seq(key, prev, prev_seq, active_layout);
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn offer_completion_step(
     key: Key,
     prev: Option<Completion>,
     active_layout: Option<policy::InputLayout>,
 ) {
-    struct DismissPrev(bool);
+    offer_completion_step_seq(key, prev, crate::overlay::show_seq(), active_layout);
+}
+
+fn offer_completion_step_seq(
+    key: Key,
+    prev: Option<Completion>,
+    prev_seq: u64,
+    active_layout: Option<policy::InputLayout>,
+) {
+    struct DismissPrev(bool, u64);
     impl Drop for DismissPrev {
         fn drop(&mut self) {
-            if self.0 {
+            if self.0 && crate::overlay::show_seq() == self.1 {
                 crate::overlay::dismiss();
             }
         }
     }
-    let mut dismiss_prev = DismissPrev(prev.is_some());
+    let mut dismiss_prev = DismissPrev(prev.is_some(), prev_seq);
     let Key::Char(ch) = key else {
         return;
     };
@@ -3388,7 +3402,11 @@ unsafe extern "system" fn ll_proc_untimed(code: i32, wparam: WPARAM, lparam: LPA
                     let bits = held.get();
                     held.set(if down { bits | side } else { bits & !side });
                 });
-            } else if down && !hold_on() && !INJECTING.load(Ordering::Relaxed) && !is_down(VK_SHIFT)
+            } else if down
+                && kb.vkCode != VK_BACK.0 as u32
+                && !hold_on()
+                && !INJECTING.load(Ordering::Relaxed)
+                && !is_down(VK_SHIFT)
             {
                 FLIP_SHIFT.with(|held| held.set(0));
             }
@@ -4418,17 +4436,52 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
 
-    let is_terminal_or_code = {
+    let mut is_terminal_or_code = {
         let domain = ENGINE.with(|e| e.borrow().domain.current_domain());
         (domain & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING)) != 0
     };
     let is_replay_key = righttype::offers::is_own_replay(kb.dwExtraInfo, INJECT_TAG);
     let win_down = is_down(VK_LWIN) || is_down(VK_RWIN);
+    let enabled = ENABLED.load(Ordering::Relaxed);
 
-    struct PendingPrev(Option<Completion>);
+    // When Tab alone is pressed while a Tab-takeable pill may be active, settle
+    // the UIA focus worker before reading password/inline-completion/generation
+    // state so a rapid intra-window focus jump cannot inject into a new field.
+    let tab_focus_ok = if enabled
+        && vk == VK_TAB.0
+        && !shift_down
+        && !ctrl_down
+        && !alt_down
+        && !win_down
+        && (COMPLETION.with(|c| {
+            c.borrow()
+                .as_ref()
+                .is_some_and(|o| o.created.elapsed() < COMPLETION_OPEN)
+        }) || GHOST.with(|g| {
+            g.borrow().as_ref().is_some_and(|o| {
+                o.created.elapsed() < Duration::from_millis(crate::overlay::OFFER_MS.into())
+            })
+        }) || STATE.with(|s| {
+            let st = s.borrow();
+            st.offers
+                .newest()
+                .is_some_and(|x| x.tab_takes(SUGGEST_TAB_WINDOW) && x.boundary_vk != VK_TAB.0)
+                || st
+                    .live_hint
+                    .is_some_and(|h| h.created.elapsed() < SUGGEST_TAB_WINDOW)
+        })) {
+        crate::focus::settle(Duration::from_millis(60));
+        crate::focus::has_current_answer()
+            && !safety::is_password_field()
+            && !crate::focus::is_password_field()
+    } else {
+        false
+    };
+
+    struct PendingPrev(Option<Completion>, u64);
     impl Drop for PendingPrev {
         fn drop(&mut self) {
-            if self.0.is_some() {
+            if self.0.is_some() && crate::overlay::show_seq() == self.1 {
                 crate::overlay::dismiss();
             }
         }
@@ -4436,9 +4489,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
 
     // Tab (alone) takes a long-word or remembered-line completion on offer;
     // any other key drops it.
-    let mut prev_completion = PendingPrev(None);
+    let mut prev_completion = PendingPrev(None, 0);
     if !is_modifier(vk) {
-        if any_completion_blocked(is_replay_key) {
+        if !enabled || any_completion_blocked(is_replay_key) {
             completion_clear();
         } else if let Some(offer) = COMPLETION.with(|c| c.borrow_mut().take()) {
             let fresh = offer.hwnd == GetForegroundWindow().0 as isize
@@ -4449,15 +4502,15 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 CompletionKind::RememberedLine => remembers_lines(),
             };
             if vk == VK_TAB.0
+                && tab_focus_ok
                 && fresh
                 && kind_enabled
                 && !is_terminal_or_code
+                && mode_here().is_some_and(|m| m != Mode::Code)
                 && !shift_down
                 && !ctrl_down
                 && !alt_down
                 && !win_down
-                && !safety::is_password_field()
-                && !crate::focus::is_password_field()
                 && GHOST.with(|g| g.borrow().is_none())
                 && STATE.with(|s| {
                     let st = s.borrow();
@@ -4501,7 +4554,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 }
                 STATE.with(|s| s.borrow_mut().offers.clear());
             } else if fresh {
-                prev_completion.0 = Some(offer);
+                prev_completion = PendingPrev(Some(offer), crate::overlay::show_seq());
             } else {
                 crate::overlay::dismiss();
             }
@@ -4514,13 +4567,14 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         let fresh = offer.hwnd == GetForegroundWindow().0 as isize
             && offer.focus_generation == crate::focus::generation()
             && offer.created.elapsed() < Duration::from_millis(crate::overlay::OFFER_MS.into());
-        if vk == VK_TAB.0
+        if enabled
+            && vk == VK_TAB.0
+            && tab_focus_ok
             && fresh
+            && !win_down
             && !is_down(VK_SHIFT)
             && !is_down(VK_CONTROL)
             && !is_down(VK_MENU)
-            && !safety::is_password_field()
-            && !crate::focus::is_password_field()
         {
             crate::overlay::dismiss();
             if inject::apply(offer.replace, &offer.text, None) {
@@ -4542,8 +4596,11 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // focused field (a Tab that ended the word may have moved focus, so a
     // hint made at a Tab boundary is never taken by Tab), and not a password
     // field.
-    if vk == VK_TAB.0
+    if enabled
+        && vk == VK_TAB.0
+        && tab_focus_ok
         && !is_terminal_or_code
+        && !win_down
         && !is_down(VK_SHIFT)
         && !is_down(VK_CONTROL)
         && !is_down(VK_MENU)
@@ -4558,15 +4615,16 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     && x.generation == crate::focus::generation()
             })
         })
-        && !safety::is_password_field()
-        && !crate::focus::is_password_field()
     {
         accept_suggestion();
         return true;
     }
     // Tab while a hint is showing for the word still being typed: flip it now.
-    if vk == VK_TAB.0
+    if enabled
+        && vk == VK_TAB.0
+        && tab_focus_ok
         && !is_terminal_or_code
+        && !win_down
         && !is_down(VK_SHIFT)
         && !is_down(VK_CONTROL)
         && !is_down(VK_MENU)
@@ -4579,8 +4637,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                         && h.focus_generation == crate::focus::generation()
                 })
         })
-        && !safety::is_password_field()
-        && !crate::focus::is_password_field()
     {
         STATE.with(|s| s.borrow_mut().live_hint = None);
         crate::overlay::dismiss();
@@ -4616,11 +4672,15 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         // CapsLock alone changes what the next keys type.
         // (The held offers stay: the Accept hotkey is one of these. Any
         // other hotkey can rewrite the text, so it ends them.)
+        if vk == VK_CAPITAL.0 || action != Some(Action::Accept) {
+            completion_clear();
+        }
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.recent.clear();
             if action != Some(Action::Accept) {
                 st.offers.clear();
+                st.live_hint = None;
             }
         });
     }
@@ -4636,6 +4696,14 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             cancel_layout_sync();
             completion_clear();
             line_tracker_reset();
+            GHOST.with(|g| {
+                g.borrow_mut().take();
+            });
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.live_hint = None;
+                st.offers.clear();
+            });
         }
         crate::overlay::show(righttype::i18n::tr(if now_on {
             righttype::i18n::T::ToastOn
@@ -4720,6 +4788,11 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     }
     let (queued, layout) = sync_context();
+    is_terminal_or_code = ENGINE.with(|e| {
+        (e.borrow().domain.current_domain()
+            & (righttype::domain::DOMAIN_TERMINAL | righttype::domain::DOMAIN_PROGRAMMING))
+            != 0
+    });
     if FOCUS_PASSTHROUGH.with(|pending| pending.replace(false)) {
         STATE.with(|state| state.borrow_mut().buf.discard_token());
     }
@@ -5254,6 +5327,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 st.recent.clear();
             }
         }
+        let mut entropy_quarantined = false;
         if let Key::Char(_) = key {
             let current = st.buf.current();
             if !current.is_empty() && righttype::safety::is_high_entropy_secret(current) {
@@ -5266,11 +5340,16 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 if remembers_lines() {
                     line_tracker_poison();
                 }
-                crate::overlay::dismiss();
+                entropy_quarantined = true;
             }
         }
-        completed
+        (completed, entropy_quarantined)
     });
+    let (completed, entropy_quarantined) = completed;
+    if entropy_quarantined {
+        ghost_forget();
+        crate::overlay::dismiss();
+    }
     let Some(mut word) = completed else {
         let input_layout = policy::supported_layout_id(layout_id(layout));
         if matches!(key, Key::Char(_))
@@ -5345,7 +5424,12 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             if remembers_lines() && offer_phrase(is_terminal_or_code, input_layout) {
                 prev_completion.0 = None;
             } else if !completion_blocked(is_replay_key) {
-                offer_completion(key, prev_completion.0.take(), input_layout);
+                offer_completion(
+                    key,
+                    prev_completion.0.take(),
+                    prev_completion.1,
+                    input_layout,
+                );
             }
         }
         // Navigation and focus events move the caret away from the run, so the
@@ -6041,8 +6125,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     inject::toggle_capslock();
                 }
                 // Shift+Backspace right after an automatic correction flips it
-                // back — the undo gesture people reach for first.
-                remember_completed(&corrected, vk, true);
+                // back — the undo gesture people reach for first. A name fix
+                // never teaches either dictionary (`UndoKind::Name`), so keep it
+                // marked non-converted in `recent` as well.
+                remember_completed(&corrected, vk, !name_fix);
             }
             corrected.zeroize();
             if done && deferred {
@@ -6351,6 +6437,8 @@ enum Looked {
 /// characters on screen after the word once the key that ended the current
 /// word is typed. Auto and Suggest; never in a password field.
 unsafe fn hold_alternative(original: String, reading: String, vk: u16, after: usize, tab: bool) {
+    let original = zeroize::Zeroizing::new(original);
+    let reading = zeroize::Zeroizing::new(reading);
     if safety::is_password_field() || crate::focus::is_password_field() {
         return;
     }
@@ -6372,13 +6460,15 @@ unsafe fn hold_alternative(original: String, reading: String, vk: u16, after: us
         st.offers.push(offer);
     });
     if tab {
-        let mut hint = format!("{original} → {reading}  ·  Tab");
+        let mut hint = format!("{} → {}  ·  Tab", original.as_str(), reading.as_str());
         crate::overlay::offer_at(&hint, crate::caret::hint_anchor());
         hint.zeroize();
     } else {
         // Tab does not take it: the pill names the Accept hotkey instead.
         let mut hint = format!(
-            "{original} → {reading}  ·  {}",
+            "{} → {}  ·  {}",
+            original.as_str(),
+            reading.as_str(),
             hotkeys().chord(Action::Accept).format()
         );
         crate::overlay::offer_hotkey_at(&hint, crate::caret::hint_anchor());
@@ -6638,6 +6728,7 @@ unsafe fn apply_after_number_boundary(word: &str, vk: u16) -> bool {
 fn forget_recent_text() {
     manual::close_review();
     completion_clear();
+    ghost_forget();
     if remembers_lines() {
         line_tracker_poison();
     }
@@ -6645,6 +6736,7 @@ fn forget_recent_text() {
         let mut st = s.borrow_mut();
         st.undo = None;
         st.recent.clear();
+        st.reversal_buffer.clear();
         st.offers.clear();
         st.live_hint = None;
     });
@@ -7060,7 +7152,12 @@ fn offer_taken(offer: &righttype::offers::Offer) {
 
 unsafe fn accept_just_made(suggestion: righttype::offers::Offer) {
     let backspaces = suggestion.original.chars().count() + 1;
-    inject::clear_expected_before_caret();
+    let expected = zeroize::Zeroizing::new(format!(
+        "{}{}",
+        suggestion.original,
+        boundary_literal(suggestion.boundary_vk)
+    ));
+    inject::expect_before_caret(&expected);
     if !inject::apply(
         backspaces,
         &suggestion.corrected,
@@ -7332,7 +7429,7 @@ impl Drop for ReplayEnd {
 fn replay_loop(id: u64) {
     let _end = ReplayEnd(id);
     loop {
-        let keys = {
+        let mut keys = {
             let Ok(mut slot) = HOLD.lock() else {
                 return;
             };
@@ -7347,6 +7444,11 @@ fn replay_loop(id: u64) {
         // Set first: the first key typed again is handled with this in mind.
         HELD_REPLAYED.store(true, Ordering::SeqCst);
         unsafe { crate::manual::type_held(&keys) };
+        for k in &mut keys {
+            if let righttype::offers::HeldKey::Char(c) = k {
+                *c = '\0';
+            }
+        }
     }
 }
 
@@ -7422,7 +7524,7 @@ unsafe fn hold_intercept(kb: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
     }
     let vk = kb.vkCode as u16;
     let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-    if INJECTING.load(Ordering::Acquire) && matches!(vk, 0x10 | 0xA0 | 0xA1) {
+    if crate::inject::is_select_injecting() && matches!(vk, 0x10 | 0xA0 | 0xA1) {
         // While an offer take's edit is actively injecting (e.g. Shift+Left
         // selection on the worker thread), FLIP_SHIFT already recorded the
         // typist's physical Shift state above; swallow the raw Shift edge so
@@ -8567,7 +8669,16 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
             }
         };
         let is_sheets = righttype::compat::is_google_sheets(&title);
-        STATE.with(|s| s.borrow_mut().google_sheets = is_sheets);
+        let exe = STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.google_sheets = is_sheets;
+            st.app_exe.clone()
+        });
+        ENGINE.with(|e| {
+            e.borrow_mut()
+                .domain
+                .update_focus_l1_l2(exe.as_deref().unwrap_or(""), &title);
+        });
     }
     (queued, HKL(hkl_i as _))
 }

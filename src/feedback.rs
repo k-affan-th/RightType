@@ -166,9 +166,11 @@ pub fn dispatch_with(
 /// Hook-side entry point (process-global flags and queue).
 #[inline]
 pub fn dispatch(kind: FeedbackKind, old: &str, new: &str, in_password_field: bool) {
+    let audio = AUDIO_ON.load(Ordering::Relaxed)
+        && (kind != FeedbackKind::Offer || offer_sound());
     let r = dispatch_with(
         TX.get(),
-        AUDIO_ON.load(Ordering::Relaxed),
+        audio,
         INK_ON.load(Ordering::Relaxed),
         kind,
         old,
@@ -186,7 +188,8 @@ pub fn handle(
     caret: impl FnOnce() -> Option<(i32, i32, f32)>,
     morph: impl FnOnce(&str, &str, MorphMetrics),
 ) {
-    handle_with(ev, audio_click(), liquid_ink(), crate::audio::play, caret, morph)
+    let audio = audio_click() && (ev.kind != FeedbackKind::Offer || offer_sound());
+    handle_with(ev, audio, liquid_ink(), crate::audio::play, caret, morph)
 }
 
 /// Injectable core of [`handle`].

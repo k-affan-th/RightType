@@ -23,6 +23,7 @@
 
 use std::sync::atomic::{AtomicBool as StillFlag, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroize;
 
 /// Extended Win32 window styles of the click-through overlay.
 pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
@@ -616,6 +617,13 @@ struct MorphState {
     veil: Option<Veil>,
 }
 
+impl Drop for MorphState {
+    fn drop(&mut self) {
+        self.old_text.zeroize();
+        self.new_text.zeroize();
+    }
+}
+
 /// Internal controller representation.
 struct ControllerInner {
     state: Mutex<MorphState>,
@@ -694,9 +702,9 @@ impl LiquidInkController {
         let clamped = self.clamp_metrics(metrics);
         let still = self.inner.still.load(Ordering::Relaxed);
         if let Ok(mut state) = self.inner.state.lock() {
-            state.old_text.clear();
+            state.old_text.zeroize();
             state.old_text.push_str(old_text);
-            state.new_text.clear();
+            state.new_text.zeroize();
             state.new_text.push_str(new_text);
             state.metrics = Some(clamped);
             state.veil = None;
@@ -734,6 +742,8 @@ impl LiquidInkController {
                 state.status = MorphStatus::Cancelled;
                 state.start_time = None;
             }
+            state.old_text.zeroize();
+            state.new_text.zeroize();
             state.linger_until = None;
             state.veil = None;
         }
@@ -1029,6 +1039,8 @@ impl LiquidInkController {
                     let left = until.saturating_duration_since(std::time::Instant::now());
                     if left.is_zero() {
                         state.linger_until = None;
+                        state.old_text.zeroize();
+                        state.new_text.zeroize();
                     }
                     left
                 }
@@ -1230,6 +1242,7 @@ mod platform {
         ) -> i32;
         fn PeekMessageW(msg: *mut MSG, h_wnd: HWND, min: u32, max: u32, remove: u32) -> i32;
         fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+        fn SetWindowDisplayAffinity(h_wnd: HWND, dw_affinity: u32) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -1346,6 +1359,7 @@ mod platform {
     const ULW_ALPHA: u32 = 2;
     const AC_SRC_ALPHA: u8 = 1;
     const PM_REMOVE: u32 = 1;
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
     const SM_CXSCREEN: i32 = 0;
     const SM_CYSCREEN: i32 = 1;
@@ -1492,6 +1506,11 @@ mod platform {
                 h_instance,
                 std::ptr::null_mut(),
             );
+            let allow_capture =
+                cfg!(debug_assertions) && std::env::var_os("RIGHTTYPE_CAPTURE_OVERLAY").is_some();
+            if !hwnd.is_null() && !allow_capture {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
 
             hwnd as isize
         }
@@ -1710,8 +1729,8 @@ mod platform {
         if old_text.is_empty() && new_text.is_empty() {
             return None;
         }
-        let old: Vec<u16> = old_text.encode_utf16().collect();
-        let new: Vec<u16> = new_text.encode_utf16().collect();
+        let mut old: Vec<u16> = old_text.encode_utf16().collect();
+        let mut new: Vec<u16> = new_text.encode_utf16().collect();
         let px = (line_height * 0.8).clamp(13.0, 36.0).round() as i32;
         unsafe {
             let font = CreateFontW(
@@ -1731,10 +1750,14 @@ mod platform {
                 FACE.as_ptr(),
             );
             if font.is_null() {
+                old.zeroize();
+                new.zeroize();
                 return None;
             }
             let composed = compose_with(font, &old, &new, px, frame);
             DeleteObject(font);
+            old.zeroize();
+            new.zeroize();
             composed
         }
     }
@@ -1766,14 +1789,14 @@ mod platform {
         let top = pad_y + 2;
 
         let mut canvas = Canvas::new(width, height)?;
-        let old_cov = coverage(
+        let mut old_cov = coverage(
             &mut canvas,
             font,
             old,
             pad_x,
             top + frame.old_y_offset.round() as i32,
         );
-        let new_cov = coverage(
+        let mut new_cov = coverage(
             &mut canvas,
             font,
             new,
@@ -1804,6 +1827,8 @@ mod platform {
                 pixels.push(byte(a * 255.0) << 24 | byte(r) << 16 | byte(g) << 8 | byte(b));
             }
         }
+        old_cov.zeroize();
+        new_cov.zeroize();
         Some(MorphBitmap {
             width,
             height,
@@ -1891,7 +1916,7 @@ mod platform {
     /// How wide `text` is in the chip's font at `px` pixels: a stand-in for
     /// the app's own font, which RightType cannot know.
     pub fn measure_text(text: &str, px: f32) -> Option<i32> {
-        let text: Vec<u16> = text.encode_utf16().collect();
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             let font = CreateFontW(
                 -(px.round() as i32).max(1),
@@ -1910,6 +1935,7 @@ mod platform {
                 FACE.as_ptr(),
             );
             if font.is_null() {
+                text.zeroize();
                 return None;
             }
             let measured = Canvas::new(1, 1).map(|probe| {
@@ -1920,6 +1946,7 @@ mod platform {
                 size.cx
             });
             DeleteObject(font);
+            text.zeroize();
             measured
         }
     }

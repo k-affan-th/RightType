@@ -37,8 +37,8 @@ fn wave3_offers_settings_have_english_and_thai_labels() {
         (T::OptOfferSound, "Offer sound", "เสียงข้อเสนอ"),
         (
             T::SubOfferSound,
-            "A soft tick when an offer is held (uses the micro-click switch).",
-            "เสียงติ๊กเบา ๆ เมื่อมีข้อเสนอรอรับ (ใช้ร่วมกับเสียง Micro-Click)",
+            "A soft tick when an offer is held.",
+            "เสียงติ๊กเบา ๆ เมื่อมีข้อเสนอรอรับ",
         ),
         (T::RowComplete, "Finish long words", "เติมคำยาว"),
         (

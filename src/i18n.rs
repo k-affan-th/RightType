@@ -295,7 +295,7 @@ texts! {
     OfferStyleGlass => "Glass", "กระจกใส";
     OfferStyleSample => "→ สวัสดี", "→ สวัสดี";
     OptOfferSound => "Offer sound", "เสียงข้อเสนอ";
-    SubOfferSound => "A soft tick when an offer is held (uses the micro-click switch).", "เสียงติ๊กเบา ๆ เมื่อมีข้อเสนอรอรับ (ใช้ร่วมกับเสียง Micro-Click)";
+    SubOfferSound => "A soft tick when an offer is held.", "เสียงติ๊กเบา ๆ เมื่อมีข้อเสนอรอรับ";
     OptAudioClick => "Tactile psychoacoustic micro-click", "เสียงตอบสนองสัมผัส Micro-Click ความหน่วงต่ำ";
     NavHotkeys => "Hotkeys", "ปุ่มลัด";
     NavKeyboard => "Keyboard", "แป้นพิมพ์";

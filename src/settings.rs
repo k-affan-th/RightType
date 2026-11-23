@@ -632,18 +632,18 @@ fn open_on(page: u8) {
     );
     // What is drawn at the text cursor: a button that steps through the
     // levels (the old "Hints at the text cursor" switch, as Minimal / Normal).
-    let (fx, fy, _, _) = row(3);
+    let (_, fy, _, _) = row(3);
     s.label(
         tr(T::RowCaret),
         TextStyle::Body,
-        (fx + 52, fy + 8, 220, 22),
+        (X0 + 64, fy + 8, CW - 64 - 216 - 12, 22),
         p.surface,
         g,
     );
     let feedback_sub = s.label(
         tr(feedback_sub_label(crate::caret::level())),
-        TextStyle::Dim,
-        (fx + 52, fy + 30, CW - 52 - 216 - 24, 20),
+        TextStyle::Small,
+        (X0 + 64, fy + 30, CW - 64 - 216 - 12, 28),
         p.surface,
         g,
     );
@@ -745,18 +745,18 @@ fn open_on(page: u8) {
         g,
     );
     // The effect's style: a button that steps through them.
-    let (sx, sy, _, _) = sensory_row(1);
+    let (_, sy, _, _) = sensory_row(1);
     s.label(
         tr(T::OptInkStyle),
         TextStyle::Body,
-        (sx + 52, sy + 8, 220, 22),
+        (X0 + 64, sy + 8, CW - 64 - 216 - 12, 22),
         p.surface,
         g,
     );
     s.label(
         tr(T::SubInkStyle),
-        TextStyle::Dim,
-        (sx + 52, sy + 30, 240, 20),
+        TextStyle::Small,
+        (X0 + 64, sy + 30, CW - 64 - 216 - 12, 24),
         p.surface,
         g,
     );
@@ -2217,6 +2217,10 @@ fn sync(win: &SettingsWindow) {
     s.set_checked(ids.spelling, hook::fixes_spelling());
     s.set_checked(ids.auto_bracket, hook::auto_bracket());
     s.set_checked(ids.liquid_ink, righttype::feedback::liquid_ink());
+    s.set_text(
+        ids.ink_style,
+        tr(ink_style_label(righttype::liquid_ink::style())),
+    );
     // The feedback level may have changed with a synced-settings reload.
     let level = crate::caret::level();
     s.set_text(ids.feedback_level, tr(feedback_level_label(level)));
@@ -2336,6 +2340,9 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         }
         s.show_page(NAV[i].1);
         sync_switch(win);
+        if NAV[i].1 == PAGE_GENERAL {
+            sync(win);
+        }
         if NAV[i].1 == PAGE_TOOLS {
             fill_health(win);
         }
@@ -2789,6 +2796,10 @@ fn fill_learned(win: &SettingsWindow, word: Option<&str>) {
         .collect();
     let select = word.and_then(|x| words.iter().position(|w| w == x));
     win.surface.set_rows(win.ids.learned_table, &cells, select);
+    win.surface.set_text(
+        win.ids.learned,
+        &trf(T::LearnedCount, &[("n", &words.len().to_string())]),
+    );
 }
 
 fn learned_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
@@ -2833,8 +2844,13 @@ fn remove_learned(win: &SettingsWindow) {
 /// Fill the Remembered lines table on the Learned words page.
 fn fill_phrases(win: &SettingsWindow) {
     let lines = hook::phrases_list();
+    let count = lines.len();
     let cells: Vec<Vec<String>> = lines.into_iter().map(|line| vec![line]).collect();
     win.surface.set_rows(win.ids.phrases_table, &cells, None);
+    win.surface.set_text(
+        win.ids.remembered_lines_count,
+        &trf(T::RememberedLinesCount, &[("n", &count.to_string())]),
+    );
 }
 
 fn phrases_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
@@ -3619,6 +3635,13 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             card(g, rect(X0, SENSORY_Y - dy, CW, 3 * ROW_H + 8));
             divider(hdc, X0 + 16, SENSORY_Y + ROW_H + 2 - dy, CW - 32);
             divider(hdc, X0 + 16, SENSORY_Y + 2 * ROW_H + 2 - dy, CW - 32);
+            ui::icon_tile(
+                g,
+                hdc,
+                rect(X0 + 20, SENSORY_Y + ROW_H + 18 - dy, 32, 32),
+                icons::CURSOR_HINTS,
+                true,
+            );
             card(g, rect(X0, OFFERS_Y - dy, CW, 4 * ROW_H + 64));
             for i in 1..=4 {
                 divider(hdc, X0 + 16, OFFERS_Y + i * ROW_H + 2 - dy, CW - 32);
@@ -3633,6 +3656,13 @@ fn paint(g: &Gfx, hdc: HDC, _client: windows::Win32::Foundation::RECT, page: u8)
             for i in 1..=7 {
                 divider(hdc, X0 + 16, CARD_B_Y + i * ROW_H + 2 - dy, CW - 32);
             }
+            ui::icon_tile(
+                g,
+                hdc,
+                rect(X0 + 20, CARD_B_Y + 3 * ROW_H + 18 - dy, 32, 32),
+                icons::CURSOR_HINTS,
+                true,
+            );
             ui::icon_tile(
                 g,
                 hdc,
@@ -3881,6 +3911,7 @@ fn preview_ink_style(button: HWND, style: righttype::liquid_ink::InkStyle) {
             // The button repaints its new label first.
             std::thread::sleep(std::time::Duration::from_millis(60));
             if let Some(ink) = righttype::liquid_ink::LiquidInkController::new() {
+                ink.set_still(!crate::overlay::client_animation_on());
                 ink.trigger_effect_in(style, rect);
                 while ink.drive() {}
             }

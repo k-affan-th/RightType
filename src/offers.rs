@@ -355,6 +355,17 @@ pub struct KeyHold {
     finished: bool,
 }
 
+impl Drop for KeyHold {
+    fn drop(&mut self) {
+        for k in &mut self.held {
+            if let HeldKey::Char(c) = k {
+                *c = '\0';
+            }
+        }
+        self.held.clear();
+    }
+}
+
 impl KeyHold {
     pub fn new(id: u64, now: Instant) -> Self {
         Self {

@@ -82,8 +82,8 @@ pub enum Command {
     TakeOffer {
         hwnd: isize,
         focus_generation: u64,
-        original: String,
-        corrected: String,
+        original: zeroize::Zeroizing<String>,
+        corrected: zeroize::Zeroizing<String>,
         /// Characters typed after the word, to put the caret back after them.
         after: usize,
         /// The word was typed with CapsLock on by accident.
@@ -477,8 +477,8 @@ pub fn request_take_offer(
     let _ = tx.try_send(Command::TakeOffer {
         hwnd,
         focus_generation,
-        original,
-        corrected,
+        original: zeroize::Zeroizing::new(original),
+        corrected: zeroize::Zeroizing::new(corrected),
         after,
         caps,
         typed_after,
@@ -974,10 +974,25 @@ unsafe fn give_back_review(
                     && same_context(hwnd, focus_generation)
                     && selection_is(&fixed)
             });
-            selected
-                && !guard.abandoned()
-                && same_context(hwnd, focus_generation)
-                && crate::inject::apply(0, &original, None)
+            if selected && guard.abandoned() {
+                if same_context(hwnd, focus_generation) {
+                    send_extended_right(1);
+                }
+                false
+            } else {
+                let applied = selected
+                    && !guard.abandoned()
+                    && same_context(hwnd, focus_generation)
+                    && crate::inject::apply(0, &original, None);
+                if selected
+                    && !applied
+                    && same_context(hwnd, focus_generation)
+                    && focus::selected_text().is_some_and(|s| s.as_str() == fixed.as_str())
+                {
+                    send_extended_right(1);
+                }
+                applied
+            }
         }
         (None, _) => {
             crate::hook::trace_note("review: field changed or word no longer intact, left alone");
@@ -1034,6 +1049,29 @@ unsafe fn give_back_review(
     drop(guard);
 }
 
+/// Release any held modifiers and send `steps` extended `VK_RIGHT` key
+/// presses so arrow keys cannot act as `Shift+Right` / `Ctrl+Right` or
+/// Numpad-6.
+unsafe fn send_extended_right(steps: usize) {
+    if steps == 0 {
+        return;
+    }
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(steps * 2 + 8);
+    crate::inject::release_held(&mut inputs);
+    let mut down = key(VK_RIGHT.0, false);
+    down.Anonymous.ki.dwFlags |=
+        windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
+    let mut up = key(VK_RIGHT.0, true);
+    up.Anonymous.ki.dwFlags |= windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
+    for _ in 0..steps {
+        inputs.push(down);
+        inputs.push(up);
+    }
+    INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
+    SendInput(&inputs, size_of::<INPUT>() as i32);
+    INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// How many times Right moves the caret past `text`: one per character, but a
 /// Thai vowel or tone mark joins the letter before it.
 fn cursor_steps(text: &str) -> usize {
@@ -1050,15 +1088,13 @@ fn cursor_steps(text: &str) -> usize {
 unsafe fn take_offer(
     hwnd: isize,
     focus_generation: u64,
-    original: String,
-    corrected: String,
+    original: zeroize::Zeroizing<String>,
+    corrected: zeroize::Zeroizing<String>,
     after: usize,
     caps: bool,
     typed_after: Option<zeroize::Zeroizing<String>>,
     guard: crate::hook::TakeGuard,
 ) {
-    let original = zeroize::Zeroizing::new(original);
-    let corrected = zeroize::Zeroizing::new(corrected);
     // Some(true): rewritten with what followed it; Some(false): typed over
     // the word found in the field; None: not taken.
     let done = (|| {
@@ -1106,37 +1142,45 @@ unsafe fn take_offer(
             crate::hook::trace_note("offer: the word is not where it was typed");
             return None;
         };
-        let selected = (0..3).any(|attempt| {
-            if attempt > 0 {
-                thread::sleep(Duration::from_millis(150));
-            }
-            !guard.abandoned() && focus::select_in_field(&original, nth) && selection_is(&original)
-        });
-        if !selected || !same_context(hwnd, focus_generation) || guard.abandoned() {
-            return None;
-        }
-        if guard.abandoned() || !crate::inject::apply(0, &corrected, None) {
-            return None;
-        }
-        // The caret is after the new word now; the text typed after it is
-        // still there, so the caret goes back to its end.
         let tail = zeroize::Zeroizing::new(
             text.match_indices(original.as_str())
                 .nth(nth)
                 .map(|(i, m)| text[i + m.len()..].chars().take(after).collect::<String>())
                 .unwrap_or_default(),
         );
-        let steps = cursor_steps(&tail);
-        let mut inputs: Vec<INPUT> = Vec::with_capacity(steps * 2);
-        for _ in 0..steps {
-            inputs.push(key(VK_RIGHT.0, false));
-            inputs.push(key(VK_RIGHT.0, true));
+        let selected = (0..3).any(|attempt| {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(150));
+            }
+            !guard.abandoned()
+                && same_context(hwnd, focus_generation)
+                && focus::select_in_field(&original, nth)
+                && same_context(hwnd, focus_generation)
+                && selection_is(&original)
+        });
+        if !selected {
+            return None;
         }
-        if !inputs.is_empty() {
-            INJECTING.store(true, std::sync::atomic::Ordering::SeqCst);
-            SendInput(&inputs, size_of::<INPUT>() as i32);
-            INJECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+        if !same_context(hwnd, focus_generation) || guard.abandoned() {
+            if same_context(hwnd, focus_generation) {
+                send_extended_right(1 + cursor_steps(&tail));
+            }
+            return None;
         }
+        if !crate::inject::apply(0, &corrected, None) {
+            if same_context(hwnd, focus_generation)
+                && focus::selected_text().is_some_and(|s| s.as_str() == original.as_str())
+            {
+                send_extended_right(1 + cursor_steps(&tail));
+            }
+            return None;
+        }
+        // The caret is after the new word now; the text typed after it is
+        // still there, so the caret goes back to its end.
+        if !same_context(hwnd, focus_generation) {
+            return Some(false);
+        }
+        send_extended_right(cursor_steps(&tail));
         crate::hook::trace_note("offer: typed over the word found in the field");
         Some(false)
     })();
