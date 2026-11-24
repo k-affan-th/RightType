@@ -2,11 +2,11 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [2.7.0] — 2026-11-24
+## [2.7.0] - 2026-11-24
 
 ### Added
 
-- **Liquid-Ink word effects & soft tactile sound**: Animated visual confirmation directly on each corrected word (`Underline`, `Highlight`, `Fade`, `Wipe`, `Shine`, and Lab `Chip`, with configurable effect and click/offer sound).
+- **Liquid-Ink word effects & soft tactile sound**: Animated visual confirmation directly on each corrected word, grouped into Stable (`Underline`, `Highlight`, `Shine`) and Lab (`Grain` dithering, `Fade`, `Wipe`, `Chip`), with configurable effect and click/offer sound.
 - **Cursor capsule system & feedback levels**: Unified `Minimal` / `Normal` / `Detailed` feedback levels with concentric `Glow` and `Glass` capsules, actionable offers (`Tab`), concise password-field indicators (`ไทย`, `EN · CAPS`, `ไทย · CAPS`), and DPI-aware cursor clearance.
 - **Alternative-reading offers & held-offer replay**: Ambiguous-key and lookback/number-follow suggestions can be accepted without breaking continuous typing; held keys are queued cleanly in field order.
 - **Names anywhere & Finish long words**: Recognizes proper names typed on the wrong layout across Thai and English, and completes partially typed long words (enabled by default for new installs).

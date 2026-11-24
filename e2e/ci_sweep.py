@@ -388,7 +388,7 @@ def keyboard_health(t):
     try:
         set_capslock(True)
         palette_search("settings", settle=2.0)()
-        win = Desktop(backend="uia").window(title_re="RightType — .*")
+        win = Desktop(backend="uia").window(title_re="RightType · .*")
         win.child_window(title_re="Tools|เครื่องมือ", control_type="RadioButton").invoke()
         time.sleep(0.8)
         win.child_window(title_re="Check again|ตรวจอีกครั้ง", control_type="Button").invoke()

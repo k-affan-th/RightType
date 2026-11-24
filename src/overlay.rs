@@ -452,6 +452,7 @@ pub fn offer_hotkey_at(text: &str, anchor: Anchor) {
 /// Flash a short tag (`TH` / `EN`) by `caret` (the small capsule). Always
 /// shown after the caller returns — the keyboard hook calls this, and must
 /// not wait for the window to move and repaint.
+#[cfg(debug_assertions)]
 pub fn badge_at(text: &str, caret: RECT) {
     show_styled(text, Anchor::Near(caret), Style::Badge, true);
 }

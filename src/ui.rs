@@ -4399,7 +4399,7 @@ impl Surface {
             (_, false) => "collapsed",
         };
         match count {
-            Some(c) if !c.is_empty() => format!("{title} — {c} ({state})"),
+            Some(c) if !c.is_empty() => format!("{title} · {c} ({state})"),
             _ => format!("{title} ({state})"),
         }
     }

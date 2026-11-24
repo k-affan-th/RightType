@@ -111,8 +111,8 @@ texts! {
     ModeSuggest => "Suggest", "แนะนำ";
     ModeManual => "Manual", "กดแก้เอง";
     StateOff => "Off", "ปิดอยู่";
-    StateHookLost => "Not working — retrying", "หยุดทำงาน — กำลังลองใหม่";
-    StatePaused => "Paused — back in {n} min", "หยุดชั่วคราว — กลับมาในอีก {n} นาที";
+    StateHookLost => "Not working · retrying", "หยุดทำงาน · กำลังลองใหม่";
+    StatePaused => "Paused · back in {n} min", "หยุดชั่วคราว · กลับมาในอีก {n} นาที";
     ModeOff => "Off", "ปิด";
 
     // Toasts.
@@ -132,7 +132,7 @@ texts! {
     ToastNothingToFlip => "Nothing to flip here (the cursor moved, or no more words)", "ไม่มีคำให้แก้ตรงนี้ (เคอร์เซอร์ย้ายแล้ว หรือไม่มีคำก่อนหน้า)";
     ToastPaused => "Paused for {n} minutes", "หยุดชั่วคราว {n} นาที";
     ToastAppMode => "{mode} in {app}", "{mode} ใน {app}";
-    ToastHookLost => "RightType lost the keyboard — retrying…", "RightType ตรวจจับคีย์บอร์ดไม่ได้ — กำลังลองใหม่…";
+    ToastHookLost => "RightType lost the keyboard · retrying…", "RightType ตรวจจับคีย์บอร์ดไม่ได้ · กำลังลองใหม่…";
     ToastHookBack => "RightType is working again", "RightType กลับมาทำงานแล้ว";
     ToastSaved => "Saved", "บันทึกแล้ว";
     PaletteUpper => "UPPER CASE", "ตัวพิมพ์ใหญ่ทั้งหมด";
@@ -164,7 +164,7 @@ texts! {
     TipShiftBackspace => "Undo", "ย้อนคำ";
     NoticePasswordOffHere => "Off here", "ไม่แก้ที่นี่";
     PaletteFixField => "Fix this field", "ซ่อมทั้งช่องนี้";
-    ErrFieldTooLong => "This field is too long to fix here — use Fix text", "ช่องนี้ยาวเกินไป ใช้หน้าต่างซ่อมข้อความแทน";
+    ErrFieldTooLong => "This field is too long to fix here · use Fix text", "ช่องนี้ยาวเกินไป ใช้หน้าต่างซ่อมข้อความแทน";
     ToastNothingToFix => "Nothing to fix in this field", "ไม่มีคำที่ต้องแก้ในช่องนี้";
     ToastFixedWords => "Fixed {n} words · Ctrl+Z undoes it", "แก้ {n} คำ · Ctrl+Z ย้อนได้";
     PaletteKeepAsTyped => "Never convert “{word}”", "ไม่ต้องแปลง “{word}” อีก";
@@ -173,9 +173,9 @@ texts! {
     ToastWordLearned => "Added “{word}”", "เพิ่ม “{word}” แล้ว";
     ToastWordInvalid => "Can't add this word", "เพิ่มคำนี้ไม่ได้";
     ToastCopied => "Copied", "คัดลอกแล้ว";
-    ToastCapsOff => "CapsLock was on — word fixed, CapsLock off · Shift+Backspace if you meant capitals", "CapsLock ค้าง — แก้คำและปิด CapsLock แล้ว · ตั้งใจพิมพ์ตัวใหญ่? กด Shift+Backspace";
+    ToastCapsOff => "CapsLock was on · word fixed and CapsLock off. Shift+Backspace if you meant capitals", "CapsLock ค้าง · แก้คำและปิด CapsLock แล้ว หากตั้งใจพิมพ์ตัวใหญ่กด Shift+Backspace";
     ToastCapsKept => "Capitals kept, CapsLock on again", "คืนตัวพิมพ์ใหญ่และเปิด CapsLock ให้แล้ว";
-    ToastModeCode => "Code mode: only what is clearly a slip — never names, Thai only in comments and strings", "โหมดโค้ด: แก้เฉพาะที่พิมพ์ผิดแป้นชัด ๆ ไม่แตะชื่อตัวแปร และแปลงเป็นไทยเฉพาะใน comment/string";
+    ToastModeCode => "Code mode: only what is clearly a slip · never names, Thai only in comments and strings", "โหมดโค้ด: แก้เฉพาะที่พิมพ์ผิดแป้นชัด ๆ ไม่แตะชื่อตัวแปร และแปลงเป็นไทยเฉพาะใน comment/string";
     RowSyncSettings => "Sync settings and snippets too", "ซิงก์การตั้งค่าและคำย่อด้วย";
     SubSyncSettingsShort => "Share modes, apps, hotkeys and snippets too.", "ซิงก์โหมด แอป ปุ่มลัด และคำย่อด้วย";
     SubSyncSettings => "Modes, apps, hotkeys and snippets, in the same folder, for every PC that uses it. Off by default.", "โหมด รายการแอป ปุ่มลัด และคำย่อ เก็บในโฟลเดอร์เดียวกัน ใช้ร่วมกันทุกเครื่องที่ใช้โฟลเดอร์นี้ (ปิดไว้เป็นค่าเริ่มต้น)";
@@ -215,15 +215,15 @@ texts! {
     BtnRemoveApp => "Remove", "ลบออก";
     BtnShowFile => "Show the program file", "เปิดตำแหน่งไฟล์";
     AppsPickFirst => "Select an app in the list first.", "เลือกแอปในรายการก่อน";
-    AppsBuiltIn => "Built in — RightType keeps this one as it is.", "ตั้งไว้ในตัว เปลี่ยนไม่ได้";
+    AppsBuiltIn => "Built in · RightType keeps this one as it is.", "ตั้งไว้ในตัว เปลี่ยนไม่ได้";
     AppsRemoved => "{app} uses the general mode again.", "{app} กลับไปใช้โหมดหลักแล้ว";
     AppsKeepWhat => "Only a mode chosen “this time only” can be kept.", "ใช้ได้กับแอปที่ตั้งไว้ “เฉพาะครั้งนี้” เท่านั้น";
     AppsNoneRunning => "No other app with a window is open.", "ไม่มีแอปอื่นที่เปิดหน้าต่างอยู่";
-    AppsAdded => "Added {app} — now pick its mode below.", "เพิ่ม {app} แล้ว เลือกโหมดด้านล่างได้เลย";
+    AppsAdded => "Added {app} · now pick its mode below.", "เพิ่ม {app} แล้ว เลือกโหมดด้านล่างได้เลย";
     RowRestart => "Start again after a crash", "เปิดใหม่เองเมื่อโปรแกรมล่ม";
     SubRestartShort => "Not after you quit it or end it.", "ไม่เปิดเองหลังคุณสั่งปิด";
     SubRestart => "Not after you quit it or end it in Task Manager. From the next start.", "ไม่เปิดเองหลังจากคุณสั่งปิด หรือปิดจาก Task Manager มีผลตั้งแต่เปิดครั้งถัดไป";
-    ToastOfferMode => "Fixes keep being taken back in {app} — {keys} to switch it to {mode}", "ใน {app} มีการย้อนคำที่แก้บ่อย กด {keys} เพื่อเปลี่ยนเป็นโหมด{mode}";
+    ToastOfferMode => "Fixes keep being taken back in {app} · {keys} to switch it to {mode}", "ใน {app} มีการย้อนคำที่แก้บ่อย กด {keys} เพื่อเปลี่ยนเป็นโหมด{mode}";
     PaletteOfferForNow => "{mode} in {app}, only this time", "ใช้โหมด{mode}ใน {app} เฉพาะครั้งนี้";
     PaletteOfferKeep => "{mode} in {app} from now on (add to the Apps list)", "ใช้โหมด{mode}ใน {app} ตลอด (เพิ่มในรายการแอป)";
     ToastModeForNow => "{mode} in {app} until RightType restarts", "ใช้โหมด{mode}ใน {app} จนกว่าจะปิด RightType";
@@ -246,7 +246,7 @@ texts! {
     HintInUse => "in use", "ใช้อยู่";
     PaletteHistoryHint => "Recent words · Space ticks more than one · Enter flips them", "คำล่าสุด · Space เลือกหลายคำ · Enter แปลงคำที่เลือก";
     ToastSpellingFixed => "Spelling: {wrong} → {right} · Backspace or Shift+Backspace puts it back", "แก้คำสะกด: {wrong} → {right} · กด Backspace หรือ Shift+Backspace เพื่อคืนคำเดิม";
-    ToastSpellingKept => "Put back as typed — “{word}” will not be changed again", "คืนคำที่พิมพ์ไว้แล้ว จะไม่แก้ “{word}” อีก";
+    ToastSpellingKept => "Put back as typed · “{word}” will not be changed again", "คืนคำที่พิมพ์ไว้แล้ว จะไม่แก้ “{word}” อีก";
     PaletteSpelling => "Fix spelling and adjacent-key typos", "แก้คำสะกดและการกดปุ่มข้างเคียง";
     RowSpelling => "Fix spelling and adjacent-key typos", "แก้คำสะกดและการกดปุ่มข้างเคียง";
     SubSpellingShort => "Fixes common Thai misspellings and clear typing slips in Auto.", "แก้คำไทยที่มักสะกดผิดและคำที่กดปุ่มข้างเคียงผิดในโหมดอัตโนมัติ";
@@ -254,20 +254,20 @@ texts! {
     SubSpelling => "In Auto, fixes common Thai misspellings and clear adjacent-key slips in Thai or English. Press Backspace right after a fix to restore what you typed.", "ในโหมดอัตโนมัติ จะแก้คำไทยที่มักสะกดผิดและคำไทยหรืออังกฤษที่กดปุ่มข้างเคียงผิด กด Backspace ทันทีเพื่อคืนคำที่พิมพ์";
     PaletteFieldOff => "Off in this field", "ปิดเฉพาะช่องนี้";
     PaletteFieldOn => "On again in this field", "เปิดในช่องนี้อีกครั้ง";
-    ToastFieldOff => "Off in this field until RightType restarts — the rest of the app still works", "ปิดในช่องนี้แล้ว (จนกว่าจะปิด RightType) ช่องอื่นในแอปยังทำงานตามปกติ";
+    ToastFieldOff => "Off in this field until RightType restarts · the rest of the app still works", "ปิดในช่องนี้แล้ว (จนกว่าจะปิด RightType) ช่องอื่นในแอปยังทำงานตามปกติ";
     ToastFieldOn => "On again in this field", "เปิดในช่องนี้แล้ว";
-    ToastAlreadyRunning => "RightType is already running — it's in the tray (bottom right)", "RightType เปิดอยู่แล้ว อยู่ที่ tray มุมขวาล่าง";
+    ToastAlreadyRunning => "RightType is already running · it's in the tray (bottom right)", "RightType เปิดอยู่แล้ว อยู่ที่ tray มุมขวาล่าง";
     ToastReplaced => "Now running RightType {v} (closed {old})", "เปลี่ยนเป็น RightType {v} แล้ว (ปิดตัว {old})";
     ToastReplacedUnknown => "Now running RightType {v} (closed the copy that was running)", "เปลี่ยนเป็น RightType {v} แล้ว (ปิดตัวที่เปิดอยู่ก่อน)";
     ToastRestarted => "RightType stopped unexpectedly and was started again", "RightType หยุดทำงานกะทันหัน จึงเปิดใหม่ให้แล้ว";
-    ToastVerifyDiffers => "This app showed the fix differently — check the last word (Ctrl+Z undoes it). RightType will type slower here.", "แอปนี้แสดงคำที่แก้ไม่ตรง ลองดูคำล่าสุด (Ctrl+Z ย้อนได้) ต่อไป RightType จะพิมพ์ช้าลงในแอปนี้";
+    ToastVerifyDiffers => "This app showed the fix differently · check the last word (Ctrl+Z undoes it). RightType will type slower here.", "แอปนี้แสดงคำที่แก้ไม่ตรง ลองดูคำล่าสุด (Ctrl+Z ย้อนได้) ต่อไป RightType จะพิมพ์ช้าลงในแอปนี้";
     ToastLearnedCleared => "Learned words cleared", "ล้างคำที่เรียนรู้แล้ว";
     ToastSuggestAccept => "Alt+CapsLock", "Alt+CapsLock";
     ErrUndoInject => "RightType: could not undo", "RightType: ย้อนกลับไม่สำเร็จ";
     ErrSuggestInject => "RightType: could not apply the suggestion", "RightType: ใช้คำแนะนำไม่สำเร็จ";
     ErrCorrectionInject => "Couldn't fix this word · it is still as you typed it", "แก้คำนี้ไม่สำเร็จ · คำยังอยู่ตามที่คุณพิมพ์";
-    ErrClipboardBusy => "RightType: the clipboard is busy — try again", "RightType: คลิปบอร์ดกำลังถูกใช้ ลองอีกครั้ง";
-    ErrSelectionNotShared => "RightType: this app does not share the selected text — use Fix text… in the tray", "RightType: แอปนี้ไม่ส่งข้อความที่เลือกให้ ใช้ ซ่อมข้อความ… ที่ถาดไอคอนแทน";
+    ErrClipboardBusy => "RightType: the clipboard is busy · try again", "RightType: คลิปบอร์ดกำลังถูกใช้ ลองอีกครั้ง";
+    ErrSelectionNotShared => "RightType: this app does not share the selected text · use Fix text… in the tray", "RightType: แอปนี้ไม่ส่งข้อความที่เลือกให้ ใช้ ซ่อมข้อความ… ที่ถาดไอคอนแทน";
     ErrClipboardNotPlain => "RightType: converting a selection needs a plain-text clipboard", "RightType: การแปลงข้อความที่เลือกต้องใช้คลิปบอร์ดที่เป็นข้อความธรรมดา";
     ErrModifiers => "RightType: could not release held keys", "RightType: ปล่อยปุ่มที่กดค้างไม่สำเร็จ";
     ErrCopy => "RightType: could not copy the selection", "RightType: คัดลอกข้อความที่เลือกไม่สำเร็จ";
@@ -278,7 +278,7 @@ texts! {
     ErrSelectionUndo => "RightType: could not undo the selection", "RightType: ย้อนกลับข้อความที่เลือกไม่สำเร็จ";
 
     // Settings window.
-    SettingsTitle => "RightType — Settings", "RightType — ตั้งค่า";
+    SettingsTitle => "RightType · Settings", "RightType · ตั้งค่า";
     NavGeneral => "General", "ทั่วไป";
     HeadSensoryFeedback => "Sensory feedback", "การตอบสนองด้วยภาพและเสียง";
     OptLiquidInk => "Show corrections with an effect (Liquid-Ink)", "แสดงเอฟเฟกต์เมื่อแก้คำ (Liquid-Ink)";
@@ -467,7 +467,7 @@ texts! {
     RowRest => "Remind me to rest my hands", "เตือนให้พักมือ";
     SubRestShort => "After 50 minutes of typing with no 5-minute break.", "เมื่อพิมพ์ 50 นาทีโดยไม่พัก 5 นาที";
     SubRest => "After 50 minutes of typing with no 5-minute break. Counts only.", "เมื่อพิมพ์ต่อเนื่อง 50 นาทีโดยไม่พัก 5 นาที นับแค่จำนวน";
-    RestDue => "{minutes} minutes of typing ({keys} keys) — rest your hands for a few minutes", "พิมพ์มา {minutes} นาทีแล้ว ({keys} ปุ่ม) พักมือสักครู่นะ";
+    RestDue => "{minutes} minutes of typing ({keys} keys) · rest your hands for a few minutes", "พิมพ์มา {minutes} นาทีแล้ว ({keys} ปุ่ม) พักมือสักครู่นะ";
     PracticeOnScreen => "Keep this keyboard on screen", "เปิดแป้นนี้ค้างไว้บนจอ";
     PracticeOnScreenTip => "While you work, the keyboard map stays on top; keys you know from practice fade.", "ระหว่างทำงาน แผนผังแป้นอยู่บนสุด ปุ่มที่คล่องจากการฝึกจะจางลง";
     PracticeHelp => "Type the highlighted text. Tab: new text · Esc: start over. Works without the keyboard installed.", "พิมพ์ตามข้อความที่ไฮไลต์ Tab: ข้อความใหม่ · Esc: เริ่มใหม่ ฝึกได้แม้ยังไม่ได้ติดตั้งแป้นนั้น";
@@ -523,7 +523,7 @@ texts! {
     NavAbout => "Privacy", "ความเป็นส่วนตัว";
     NavSponsor => "Support", "สนับสนุน";
     HeadMode => "Correction mode", "วิธีแก้คำ";
-    DescAuto => "Fixes words as you type — Thai as soon as your keys spell a Thai word, English when you press Space.", "แก้ให้ทันทีขณะพิมพ์ — เป็นภาษาไทยทันทีที่ปุ่มที่กดสะกดเป็นคำไทย และเป็นภาษาอังกฤษเมื่อกดเว้นวรรค";
+    DescAuto => "Fixes words as you type: Thai as soon as your keys spell a Thai word, English when you press Space.", "แก้ให้ทันทีขณะพิมพ์: เป็นภาษาไทยทันทีที่ปุ่มที่กดสะกดเป็นคำไทย และเป็นภาษาอังกฤษเมื่อกดเว้นวรรค";
     DescSuggest => "Shows the fix in a small hint next to the cursor. Press Tab (or Alt+CapsLock) to use it.", "แสดงคำที่ถูกเป็นคำแนะนำเล็ก ๆ ข้างเคอร์เซอร์ กด Tab (หรือ Alt+CapsLock) เพื่อใช้คำนั้น";
     DescManual => "Never changes text by itself. Press Shift+Backspace to fix the last word.", "ไม่แก้ข้อความเอง กด Shift+Backspace เพื่อแก้คำล่าสุด";
     HeadBehaviour => "Behaviour", "การทำงาน";
@@ -565,8 +565,8 @@ texts! {
     HkPalette => "Open the command palette", "เปิดเมนูคำสั่ง";
     BtnChange => "Change", "เปลี่ยน";
     BtnResetKeys => "Reset all", "คืนค่าเดิม";
-    HkPress => "Press the new keys for: {v} — Esc cancels.", "กดปุ่มใหม่สำหรับ: {v} — Esc เพื่อยกเลิก";
-    HkUnusable => "That would get in the way of typing — use Ctrl or Alt with it.", "ปุ่มนี้จะรบกวนการพิมพ์ — ใช้ร่วมกับ Ctrl หรือ Alt";
+    HkPress => "Press the new keys for: {v} · Esc cancels.", "กดปุ่มใหม่สำหรับ: {v} · กด Esc เพื่อยกเลิก";
+    HkUnusable => "That would get in the way of typing · use Ctrl or Alt with it.", "ปุ่มนี้จะรบกวนการพิมพ์ · ใช้ร่วมกับ Ctrl หรือ Alt";
     HkTaken => "Already used for: {v}", "ใช้กับ: {v} อยู่แล้ว";
     HkSavedCommon => "Saved. Most apps use these keys for {v}: RightType now takes them first.", "บันทึกแล้ว แอปส่วนใหญ่ใช้ปุ่มนี้สำหรับ{v} ตอนนี้ RightType จะได้ปุ่มนี้ก่อน";
     HkSavedElsewhere => "Saved. Another program uses these keys too: RightType takes them first.", "บันทึกแล้ว มีโปรแกรมอื่นใช้ปุ่มนี้อยู่ด้วย RightType จะได้ปุ่มนี้ก่อน";
@@ -606,7 +606,7 @@ texts! {
     WhyFixedCaps => "Fixed: typed with CapsLock left on by accident", "แก้แล้ว: พิมพ์ตอน CapsLock ค้าง";
     WhyFixedCode => "Fixed by Code mode: Thai keys typed for code", "แก้แล้วโดยโหมดโค้ด: พิมพ์โค้ดด้วยแป้นไทย";
     WhySuggested => "Offered, not fixed: Suggest mode (Tab takes it)", "เสนอแต่ไม่แก้: โหมดแนะนำ (กด Tab เพื่อรับ)";
-    WhyKeptManual => "Not fixed: Manual mode — Shift+Backspace fixes it", "ไม่แก้: โหมดกดแก้เอง — กด Shift+Backspace เพื่อแก้";
+    WhyKeptManual => "Not fixed: Manual mode · Shift+Backspace fixes it", "ไม่แก้: โหมดกดแก้เอง · กด Shift+Backspace เพื่อแก้";
     WhyKeptEnglish => "Left as typed: it is an English word (in the dictionary or learned)", "ไม่แก้: เป็นคำอังกฤษ (อยู่ในพจนานุกรมหรือที่เรียนรู้ไว้)";
     WhyKeptThai => "Left as typed: it is Thai", "ไม่แก้: เป็นภาษาไทยอยู่แล้ว";
     WhyKeptUnknown => "Left as typed: neither keyboard gives a known word", "ไม่แก้: อ่านได้ทั้งสองแป้นแต่ไม่พบคำที่รู้จัก";
@@ -725,7 +725,7 @@ texts! {
 
     // Welcome / help window.
     WelcomeTitle => "Welcome to RightType", "ยินดีต้อนรับสู่ RightType";
-    HelpTitle => "RightType — Hotkeys", "RightType — ปุ่มลัด";
+    HelpTitle => "RightType · Hotkeys", "RightType · ปุ่มลัด";
     WelcomeHeadline => "Type without watching the language", "พิมพ์ไปเลย ไม่ต้องคอยดูภาษา";
     WelcomeSub => "Thai Kedmanee ↔ US English, in every app. Password fields, terminals and wallets are always left alone.", "ไทยเกษมณี ↔ อังกฤษ US ใช้ได้ทุกแอป เว้นช่องรหัสผ่าน เทอร์มินัล และกระเป๋าคริปโต";
     WelcomeExample => "l;ylfu  →  สวัสดี", "l;ylfu  →  สวัสดี";
@@ -742,7 +742,7 @@ texts! {
     WelcomeMode => "Current mode: {mode}. Switch anytime with Ctrl+CapsLock.", "โหมดตอนนี้: {mode} สลับได้ทุกเมื่อด้วย Ctrl+CapsLock";
     BtnGetStarted => "Get started", "เริ่มใช้งาน";
     BtnWelcomeTour => "Show me around (1 min)", "พาดูรอบๆ (1 นาที)";
-    WelcomeInTray => "RightType is running — start typing. Right-click its icon for the tour and Settings.", "RightType ทำงานอยู่ พิมพ์ได้เลย คลิกขวาที่ไอคอนเพื่อดูทัวร์และตั้งค่า";
+    WelcomeInTray => "RightType is running · start typing. Right-click its icon for the tour and Settings.", "RightType ทำงานอยู่ พิมพ์ได้เลย คลิกขวาที่ไอคอนเพื่อดูทัวร์และตั้งค่า";
     TourTitle => "RightType tour", "ทัวร์ RightType";
     TourStepOf => "{n} of {total}", "{n} จาก {total}";
     BtnTourNext => "Next", "ถัดไป";
@@ -771,7 +771,7 @@ texts! {
     TourD2Body => "Check for updates opens the download page in your browser. RightType itself never goes online.", "ปุ่มตรวจสอบอัปเดตเปิดหน้าดาวน์โหลดในเบราว์เซอร์ ตัวแอปไม่เชื่อมต่ออินเทอร์เน็ตเอง";
 
     // Fix text window.
-    FixTitle => "RightType — Fix text", "RightType — ซ่อมข้อความ";
+    FixTitle => "RightType · Fix text", "RightType · ซ่อมข้อความ";
     FixHead => "Fix text", "ซ่อมข้อความ";
     FixIntro => "Paste text typed in the wrong layout. Each word is fixed the same way RightType fixes it while you type. Nothing is saved.", "วางข้อความที่พิมพ์ผิดภาษา แล้วแต่ละคำจะถูกแก้แบบเดียวกับตอนพิมพ์ ไม่มีการบันทึกข้อความเลย";
     FixInput => "Your text", "ข้อความของคุณ";
@@ -781,11 +781,11 @@ texts! {
     BtnCopy => "Copy", "คัดลอก";
     FixChanged => "Words fixed ({n}):", "คำที่แก้ ({n}):";
     FixNothing => "Nothing needed fixing.", "ไม่มีคำที่ต้องแก้";
-    FixCopied => "Copied — paste it where you need it.", "คัดลอกแล้ว วางได้เลย";
+    FixCopied => "Copied · paste it where you need it.", "คัดลอกแล้ว วางได้เลย";
     ErrClipboardEmpty => "The clipboard has no text.", "คลิปบอร์ดไม่มีข้อความ";
 
     // Statistics window.
-    StatsTitle => "RightType — Statistics", "RightType — สถิติ";
+    StatsTitle => "RightType · Statistics", "RightType · สถิติ";
     StatsHead => "Since RightType started", "ตั้งแต่เปิดโปรแกรม";
     StatsAuto => "Fixed automatically", "แก้อัตโนมัติ";
     StatsManual => "Fixed with a hotkey", "แก้ด้วยปุ่มลัด";

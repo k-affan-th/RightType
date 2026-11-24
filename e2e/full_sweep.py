@@ -440,7 +440,7 @@ def ui_sweep():
     # Settings: every change applies and is saved at once (no Apply button).
     write_config(mode="manual", learn=False, onboarded=True)
     RT = start_rt({"RIGHTTYPE_SHOW": "settings"})
-    w = find_window("RightType — Settings")
+    w = find_window("RightType · Settings")
     check("ui", "settings window opens", str(w is not None), "True")
     if w:
         radios = {r.window_text().split(" ")[0]: r for r in w.descendants(control_type="RadioButton")}
@@ -466,10 +466,10 @@ def ui_sweep():
         w.close()
         time.sleep(1.0)
         check("ui", "closing keeps the saved mode", config_value("mode"), "suggest")
-        check("ui", "window closes", str(find_window("RightType — Settings", 1) is None), "True")
+        check("ui", "window closes", str(find_window("RightType · Settings", 1) is None), "True")
 
     RT = start_rt({"RIGHTTYPE_SHOW": "stats"})
-    w = find_window("RightType — Statistics")
+    w = find_window("RightType · Statistics")
     check("ui", "stats window opens", str(w is not None), "True")
     if w:
         w.close()
