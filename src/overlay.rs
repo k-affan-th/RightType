@@ -1734,6 +1734,9 @@ unsafe fn draw_rich(hdc: HDC, rich: &Rich, ink: u32, high_contrast: bool) {
     }
     let flags = DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX;
     let draw = |text: &str, size: i32, weight: i32, colour: u32, mut rc: RECT| {
+        if text.is_empty() {
+            return;
+        }
         let font = crate::ui::make_font_at(size, weight, dpi);
         let old = SelectObject(hdc, HGDIOBJ(font.0));
         SetTextColor(hdc, COLORREF(colour));

@@ -835,6 +835,7 @@ fn open_on(page: u8, tab: Option<usize>) {
 
     let surface = Surface::attach(&window, 0x5254_0010, Box::new(paint));
     surface.enable_resize(MIN_W, MIN_H);
+    surface.enable_composited();
     let s = &surface;
     let p = pal();
     let pane_bg = p.surface;
@@ -1924,6 +1925,7 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     // 2. Right pane stack layout.
     let page = s.page();
     let pane_x = rail_w + 1;
+    s.set_scroll_pane_x(pane_x);
     let pane_w = (w96 - pane_x).max(240);
     let cfg = LayoutConfig::for_pane(pane_x, pane_w, ts);
 
@@ -4291,7 +4293,7 @@ fn add_app(win: &SettingsWindow) {
         let _ = GetWindowRect(win.surface.hwnd_of(win.ids.apps_add), &mut rc);
         rc
     };
-    let Some(i) = popup(win, &labels, rc.left, rc.bottom) else {
+    let Some(i) = popup(win, &labels, rc, ui::px(180)) else {
         return;
     };
     let exe = &running[i].0;
@@ -4328,7 +4330,13 @@ fn app_menu(win: &Rc<SettingsWindow>, x: i32, y: i32) {
     if path.is_some() {
         labels.push(tr(T::BtnShowFile).to_string());
     }
-    let Some(choice) = popup(win, &labels, x, y) else {
+    let anchor = RECT {
+        left: x,
+        top: y,
+        right: x,
+        bottom: y,
+    };
+    let Some(choice) = popup(win, &labels, anchor, ui::px(180)) else {
         return;
     };
     if let Some(&mode) = APP_MODE_CHOICES.get(choice) {
@@ -4369,7 +4377,7 @@ fn insert_date_field(win: &SettingsWindow) {
     unsafe {
         let _ = GetWindowRect(win.surface.hwnd_of(win.ids.snip_date), &mut rc);
     }
-    let Some(i) = popup(win, &labels, rc.left, rc.bottom) else {
+    let Some(i) = popup(win, &labels, rc, ui::px(220)) else {
         return;
     };
     let field: Vec<u16> = format!("{}\0", FIELDS[i].0).encode_utf16().collect();
@@ -4386,33 +4394,15 @@ fn insert_date_field(win: &SettingsWindow) {
     }
 }
 
-fn popup(win: &SettingsWindow, labels: &[String], x: i32, y: i32) -> Option<usize> {
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, TrackPopupMenu, MF_STRING, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON,
-    };
-    unsafe {
-        let menu = CreatePopupMenu().ok()?;
-        for (i, label) in labels.iter().enumerate() {
-            let text: Vec<u16> = format!("{label}\0").encode_utf16().collect();
-            let _ = AppendMenuW(menu, MF_STRING, i + 1, PCWSTR(text.as_ptr()));
-        }
-        let picked = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            x,
-            y,
-            0,
-            win.surface.hwnd,
-            None,
-        );
-        let _ = DestroyMenu(menu);
-        usize::try_from(picked.0)
-            .ok()
-            .filter(|&p| p > 0)
-            .map(|p| p - 1)
-    }
+fn popup(win: &SettingsWindow, labels: &[String], anchor: RECT, min_w_dev: i32) -> Option<usize> {
+    let specs: Vec<ui::MenuItemSpec> = labels
+        .iter()
+        .map(|l| match l.split_once('\t') {
+            Some((label, note)) => ui::MenuItemSpec::new(label).note(note),
+            None => ui::MenuItemSpec::new(l.as_str()),
+        })
+        .collect();
+    ui::show_popup_menu(win.surface.hwnd, anchor, min_w_dev, &specs, None)
 }
 
 fn show_in_folder(path: &str) {

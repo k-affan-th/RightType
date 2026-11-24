@@ -30,13 +30,14 @@ use righttype::ui_layout::{Band, BandKind, LayoutResult, RuleLine};
 
 use native_windows_gui as nwg;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, SRCCOPY,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, EndPaint,
+    MonitorFromRect, WindowFromDC, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, InvalidateRect, SelectObject,
@@ -62,17 +63,23 @@ use windows::Win32::UI::Controls::SetWindowTheme;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetActiveWindow, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BeginDeferWindowPos, CreatePopupMenu, CreateWindowExW, DeferWindowPos,
-    DestroyMenu, EndDeferWindowPos, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, KillTimer, SendMessageW, SetTimer, SetWindowPos,
-    SetWindowTextW, ShowWindow, SystemParametersInfoW, TrackPopupMenuEx, GWL_EXSTYLE, GWL_STYLE,
-    HMENU, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO,
-    SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
+    DispatchMessageW, EndDeferWindowPos, GetClientRect, GetCursorPos, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, KillTimer,
+    LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetLayeredWindowAttributes,
+    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GWL_STYLE, HMENU, IDC_ARROW, LWA_ALPHA,
+    MINMAXINFO, MSG, SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 use zeroize::Zeroize;
 
@@ -982,14 +989,14 @@ pub fn size_and_center(hwnd: HWND, w: i32, h: i32) {
 /// typing practice text and keyboard missing until something changed).
 pub fn redraw_all(hwnd: HWND) {
     use windows::Win32::Graphics::Gdi::{
-        RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+        RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE,
     };
     unsafe {
         let _ = RedrawWindow(
             hwnd,
             None,
             None,
-            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME,
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME,
         );
     }
 }
@@ -1423,6 +1430,9 @@ pub fn glyph(hdc: HDC, s: &str, rc: RECT, color: Rgb) {
 /// Width in device pixels of `s` on one line in the interface typeface, on a
 /// display of `dpi`.
 pub fn text_width_at(s: &str, size: i32, weight: i32, dpi: u32) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     let font = make_font_at(size, weight, dpi);
     let mut rc = RECT::default();
@@ -1446,6 +1456,9 @@ pub fn text_width_at(s: &str, size: i32, weight: i32, dpi: u32) -> i32 {
 /// Height `s` needs when wrapped to `width` device pixels.
 /// The width of `s` on one line in `font`.
 pub fn measure_width(hdc: HDC, s: &str, font: HFONT) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     let mut m = RECT::default();
     unsafe {
@@ -1462,6 +1475,9 @@ pub fn measure_width(hdc: HDC, s: &str, font: HFONT) -> i32 {
 }
 
 pub fn measure(hdc: HDC, s: &str, width: i32, font: HFONT) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     let mut rc = RECT {
         left: 0,
@@ -1551,7 +1567,6 @@ impl MenuItemSpec {
         }
     }
 
-    #[allow(dead_code)]
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = note.into();
         self
@@ -1814,7 +1829,9 @@ thread_local! {
 }
 
 const HOLD_SUBCLASS_ID: usize = 0x5254_4801;
+const NO_ERASE_SUBCLASS_ID: usize = 0x5254_4802;
 const ANIM_TIMER_ID: usize = 0x5254_4101;
+const SCROLL_TIMER_ID: usize = 0x5254_4102;
 const HOLD_MIN_MS: u128 = 220;
 
 /// One themed window's controls and fonts.
@@ -1837,8 +1854,18 @@ pub struct Surface {
     min_size_96: std::cell::Cell<(i32, i32)>,
     in_relayout: std::cell::Cell<bool>,
     anims: RefCell<HashMap<u16, AnimTrack>>,
+    /// Left X of the scrollable right pane (96-DPI units), so wheel scrolling
+    /// only invalidates the right pane and leaves any navigation rail untouched.
+    scroll_pane_x: std::cell::Cell<i32>,
     /// How far the shown page is scrolled down, in 96-DPI units.
     scroll: std::cell::Cell<i32>,
+    scroll_pos: std::cell::Cell<f32>,
+    scroll_target: std::cell::Cell<f32>,
+    scroll_last_tick: std::cell::Cell<Option<std::time::Instant>>,
+    /// Active scrollbar-thumb drag `(start_mouse_y_dev, start_scroll_96)`.
+    scroll_drag: std::cell::Cell<Option<(i32, i32)>>,
+    /// Tracks a menu button dismissed by clicking on itself so it toggles closed cleanly.
+    last_menu_dismiss: std::cell::Cell<(u16, Option<std::time::Instant>)>,
     /// The height of pages taller than the window, in 96-DPI units: those
     /// scroll with the mouse wheel.
     page_heights: RefCell<HashMap<u8, i32>>,
@@ -1938,14 +1965,24 @@ pub fn page_scroll() -> i32 {
 }
 
 /// One wheel notch scrolls this far (96-DPI units): three lines of text.
-const WHEEL_STEP: i32 = 60;
+const WHEEL_STEP: i32 = 72;
+const WS_EX_COMPOSITED: u32 = 0x0200_0000;
 const WM_SIZE: u32 = 0x0005;
+const WM_PAINT: u32 = 0x000F;
 const WM_GETMINMAXINFO: u32 = 0x0024;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_THEMECHANGED: u32 = 0x031A;
 const WM_TIMER: u32 = 0x0113;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_NCDESTROY: u32 = 0x0082;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_PRINTCLIENT: u32 = 0x0318;
+const WM_ACTIVATE: u32 = 0x0006;
+const WM_CLOSE: u32 = 0x0010;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_COMMAND: u32 = 0x0111;
@@ -2065,7 +2102,13 @@ impl Surface {
             min_size_96: std::cell::Cell::new((0, 0)),
             in_relayout: std::cell::Cell::new(false),
             anims: RefCell::new(HashMap::new()),
+            scroll_pane_x: std::cell::Cell::new(0),
             scroll: std::cell::Cell::new(0),
+            scroll_pos: std::cell::Cell::new(0.0),
+            scroll_target: std::cell::Cell::new(0.0),
+            scroll_last_tick: std::cell::Cell::new(None),
+            scroll_drag: std::cell::Cell::new(None),
+            last_menu_dismiss: std::cell::Cell::new((0, None)),
             page_heights: RefCell::new(HashMap::new()),
             faded: RefCell::new(HashMap::new()),
             popover: RefCell::new((None, None)),
@@ -2099,8 +2142,11 @@ impl Surface {
         self.on_hold.borrow_mut().take();
         self.on_menu_pick.borrow_mut().take();
         self.anims.borrow_mut().clear();
+        self.stop_scroll_anim();
+        self.scroll_drag.set(None);
         unsafe {
             let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
+            let _ = KillTimer(self.hwnd, SCROLL_TIMER_ID);
         }
         if let Some(h) = self.handler.borrow_mut().take() {
             let _ = nwg::unbind_raw_event_handler(&h);
@@ -2138,6 +2184,24 @@ impl Surface {
         *self.on_menu_pick.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// Enable OS-level double-buffered compositing (`WS_EX_COMPOSITED`) for smooth
+    /// flicker-free child moves and scrolling.
+    pub fn enable_composited(&self) {
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+                self.hwnd,
+                GWL_EXSTYLE,
+                (ex | WS_EX_COMPOSITED) as isize,
+            );
+        }
+    }
+
+    /// Set the X coordinate (in 96-DPI units) where the scrollable pane starts.
+    pub fn set_scroll_pane_x(&self, x96: i32) {
+        self.scroll_pane_x.set(x96.max(0));
+    }
+
     /// Allow resizing/maximizing this window down to `(min_w_96, min_h_96)` client units.
     pub fn enable_resize(&self, min_w_96: i32, min_h_96: i32) {
         self.min_size_96.set((min_w_96.max(240), min_h_96.max(200)));
@@ -2155,7 +2219,7 @@ impl Surface {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
     }
@@ -2310,6 +2374,84 @@ impl Surface {
             .map(|c| (c.kind.clone(), c.bg))
     }
 
+    unsafe fn paint_surface_dc(&self, screen: HDC, clip_rc: Option<RECT>) {
+        // Drawn off screen, then copied at once: a window repainted often
+        // (practice, smooth scrolling) never shows half a frame.
+        let mut rc = RECT::default();
+        let _ = GetClientRect(self.hwnd, &mut rc);
+        let (cw, ch) = (rc.right - rc.left, rc.bottom - rc.top);
+        if cw <= 0 || ch <= 0 {
+            return;
+        }
+        let own = WindowFromDC(screen) == self.hwnd;
+        let (mem, bmp) = if own {
+            (
+                CreateCompatibleDC(screen),
+                CreateCompatibleBitmap(screen, cw.max(1), ch.max(1)),
+            )
+        } else {
+            (
+                HDC::default(),
+                windows::Win32::Graphics::Gdi::HBITMAP::default(),
+            )
+        };
+        let (hdc, old) = if mem.is_invalid() || bmp.is_invalid() {
+            if !bmp.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+            if !mem.is_invalid() {
+                let _ = DeleteDC(mem);
+            }
+            (screen, None)
+        } else {
+            (mem, Some(SelectObject(mem, HGDIOBJ(bmp.0))))
+        };
+        fill(hdc, rc, pal().bg);
+        if let Some(g) = Gfx::new(hdc) {
+            let _paint_guard = PaintGuard::enter(self.hwnd, self.scroll.get());
+            (self.painter)(&g, hdc, rc, self.page.get());
+            self.paint_scroll_thumb(&g, rc);
+        }
+        if let Some(old) = old {
+            let blit = match clip_rc {
+                Some(cr) => RECT {
+                    left: cr.left.clamp(0, cw),
+                    top: cr.top.clamp(0, ch),
+                    right: cr.right.clamp(0, cw),
+                    bottom: cr.bottom.clamp(0, ch),
+                },
+                None => RECT {
+                    left: 0,
+                    top: 0,
+                    right: cw,
+                    bottom: ch,
+                },
+            };
+            let bw = blit.right - blit.left;
+            let bh = blit.bottom - blit.top;
+            if bw > 0 && bh > 0 {
+                let _ = BitBlt(
+                    screen,
+                    blit.left,
+                    blit.top,
+                    bw,
+                    bh,
+                    mem,
+                    blit.left,
+                    blit.top,
+                    SRCCOPY,
+                );
+            }
+            SelectObject(mem, old);
+        }
+        if !bmp.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+        }
+        if !mem.is_invalid() {
+            let _ = DeleteDC(mem);
+        }
+    }
+
     unsafe fn on_message(&self, msg: u32, w: usize, l: isize) -> Option<LRESULT> {
         // `px` and `make_font` read the shared DPI; make it this window's
         // while it handles a message (another window may be on another
@@ -2340,6 +2482,8 @@ impl Surface {
                 if w != 1 && self.on_relayout.borrow().is_some() {
                     let clamped = self.scroll.get().clamp(0, self.max_scroll());
                     self.scroll.set(clamped);
+                    self.scroll_pos.set(clamped as f32);
+                    self.scroll_target.set(clamped as f32);
                     self.trigger_relayout();
                 }
                 None
@@ -2350,6 +2494,10 @@ impl Surface {
             }
             WM_TIMER if w == ANIM_TIMER_ID => {
                 self.tick_anims();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w == SCROLL_TIMER_ID => {
+                self.tick_scroll();
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => {
@@ -2432,61 +2580,99 @@ impl Surface {
                 Some(LRESULT(0))
             }
             WM_ERASEBKGND => {
-                // Drawn off screen, then copied at once: a window repainted
-                // often (practice, 30 times a second) never shows half a
-                // frame.
                 let screen = HDC(w as *mut c_void);
-                let mut rc = RECT::default();
-                let _ = GetClientRect(self.hwnd, &mut rc);
-                let (cw, ch) = (rc.right - rc.left, rc.bottom - rc.top);
-                // Only for the window's own background: a control asks its
-                // parent to draw what is behind it too (one call per
-                // control), and a whole off-screen frame for each of those
-                // made the palette (dozens of rows) slow enough to repaint
-                // that Windows let typed keys past the keyboard hook (CI:
-                // the palette searched for `tet the keyboard`).
-                let own = windows::Win32::Graphics::Gdi::WindowFromDC(screen) == self.hwnd;
-                let (mem, bmp) = if own {
-                    (
-                        CreateCompatibleDC(screen),
-                        CreateCompatibleBitmap(screen, cw.max(1), ch.max(1)),
-                    )
-                } else {
-                    (
-                        HDC::default(),
-                        windows::Win32::Graphics::Gdi::HBITMAP::default(),
-                    )
-                };
-                let (hdc, old) = if mem.is_invalid() || bmp.is_invalid() {
-                    (screen, None)
-                } else {
-                    (mem, Some(SelectObject(mem, HGDIOBJ(bmp.0))))
-                };
-                fill(hdc, rc, pal().bg);
-                if let Some(g) = Gfx::new(hdc) {
-                    let _paint_guard = PaintGuard::enter(self.hwnd, self.scroll.get());
-                    (self.painter)(&g, hdc, rc, self.page.get());
-                    self.paint_scroll_thumb(&g, rc);
-                }
-                if let Some(old) = old {
-                    let _ = BitBlt(screen, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-                    SelectObject(mem, old);
-                }
-                if !bmp.is_invalid() {
-                    let _ = DeleteObject(HGDIOBJ(bmp.0));
-                }
-                if !mem.is_invalid() {
-                    let _ = DeleteDC(mem);
+                let dc_hwnd = WindowFromDC(screen);
+                if dc_hwnd != self.hwnd && !dc_hwnd.0.is_null() {
+                    // Child asking parent to paint behind it (`DrawThemeParentBackground`).
+                    self.paint_surface_dc(screen, None);
                 }
                 Some(LRESULT(1))
             }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(self.hwnd, &mut ps);
+                if !hdc.is_invalid() {
+                    self.paint_surface_dc(hdc, Some(ps.rcPaint));
+                }
+                let _ = EndPaint(self.hwnd, &ps);
+                Some(LRESULT(0))
+            }
+            WM_PRINTCLIENT => {
+                self.paint_surface_dc(HDC(w as *mut c_void), None);
+                Some(LRESULT(0))
+            }
             WM_MOUSEWHEEL if self.max_scroll() > 0 => {
-                let notches = ((w >> 16) & 0xFFFF) as u16 as i16 as i32 / 120;
-                self.scroll_to(self.scroll.get() - notches * WHEEL_STEP);
+                let delta = ((w >> 16) & 0xFFFF) as u16 as i16 as i32;
+                self.on_wheel(delta);
                 Some(LRESULT(0))
             }
             WM_LBUTTONDOWN => {
                 self.close_popover();
+                let mx = (l & 0xFFFF) as i16 as i32;
+                let my = ((l >> 16) & 0xFFFF) as i16 as i32;
+                let mut client = RECT::default();
+                let _ = GetClientRect(self.hwnd, &mut client);
+                if mx >= client.right - px(16) && mx <= client.right {
+                    if let Some((thumb, max, travel)) = self.scroll_thumb_rect(client) {
+                        if my >= thumb.top && my <= thumb.bottom {
+                            self.scroll_drag.set(Some((my, self.scroll.get())));
+                        } else {
+                            let target_top =
+                                (my - client.top - px(4) - (thumb.bottom - thumb.top) / 2)
+                                    .clamp(0, travel);
+                            let new_scroll = target_top * max / travel.max(1);
+                            self.scroll_to(new_scroll);
+                            self.scroll_drag.set(Some((my, self.scroll.get())));
+                        }
+                        SetCapture(self.hwnd);
+                        let strip = RECT {
+                            left: (client.right - px(16)).max(0),
+                            ..client
+                        };
+                        let _ = InvalidateRect(self.hwnd, Some(&strip), false);
+                        return Some(LRESULT(0));
+                    }
+                }
+                None
+            }
+            WM_MOUSEMOVE => {
+                if let Some((start_my, start_scroll)) = self.scroll_drag.get() {
+                    let my = ((l >> 16) & 0xFFFF) as i16 as i32;
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(self.hwnd, &mut client);
+                    if let Some((_, max, travel)) = self.scroll_thumb_rect(client) {
+                        let dy = my - start_my;
+                        let next_scroll = start_scroll + dy * max / travel.max(1);
+                        self.scroll_to(next_scroll);
+                    }
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_LBUTTONUP => {
+                if self.scroll_drag.take().is_some() {
+                    let _ = ReleaseCapture();
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(self.hwnd, &mut client);
+                    let strip = RECT {
+                        left: (client.right - px(16)).max(0),
+                        ..client
+                    };
+                    let _ = InvalidateRect(self.hwnd, Some(&strip), false);
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_CAPTURECHANGED => {
+                if self.scroll_drag.take().is_some() {
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(self.hwnd, &mut client);
+                    let strip = RECT {
+                        left: (client.right - px(16)).max(0),
+                        ..client
+                    };
+                    let _ = InvalidateRect(self.hwnd, Some(&strip), false);
+                }
                 None
             }
             WM_DRAWITEM => {
@@ -2669,6 +2855,12 @@ impl Surface {
     }
 
     unsafe fn open_menu_button(&self, id: u16) {
+        if let (prev_id, Some(when)) = self.last_menu_dismiss.get() {
+            if prev_id == id && when.elapsed() < std::time::Duration::from_millis(350) {
+                self.last_menu_dismiss.set((0, None));
+                return;
+            }
+        }
         let (btn_hwnd, items, selected) = {
             let controls = self.controls.borrow();
             let Some(c) = controls.iter().find(|c| c.id == id) else {
@@ -2682,50 +2874,16 @@ impl Surface {
         if items.is_empty() {
             return;
         }
-        let Ok(hmenu) = CreatePopupMenu() else {
-            return;
-        };
-        let esc = |s: &str| s.replace('&', "&&");
-        for (idx, item) in items.iter().enumerate() {
-            if item.separator_before {
-                let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
-            }
-            if let Some(hdr) = &item.group_header {
-                let wide: Vec<u16> = format!("{}\0", esc(hdr)).encode_utf16().collect();
-                let _ = AppendMenuW(
-                    hmenu,
-                    MF_STRING | MF_GRAYED,
-                    0,
-                    PCWSTR(wide.as_ptr()),
-                );
-            }
-            let text = if item.note.is_empty() {
-                esc(&item.label)
-            } else {
-                format!("{}\t{}", esc(&item.label), esc(&item.note))
-            };
-            let wide: Vec<u16> = format!("{text}\0").encode_utf16().collect();
-            let flags = MF_STRING
-                | if idx == selected {
-                    MF_CHECKED
-                } else {
-                    MENU_ITEM_FLAGS(0)
-                };
-            let _ = AppendMenuW(hmenu, flags, idx + 1, PCWSTR(wide.as_ptr()));
-        }
         let mut rc_win = RECT::default();
         let _ = GetWindowRect(btn_hwnd, &mut rc_win);
-        let picked = TrackPopupMenuEx(
-            hmenu,
-            (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN).0,
-            rc_win.left,
-            rc_win.bottom + px(2),
+        if let Some(new_idx) = show_popup_menu(
             self.hwnd,
-            None,
-        );
-        let _ = DestroyMenu(hmenu);
-        if picked.0 > 0 {
-            let new_idx = (picked.0 as usize).saturating_sub(1);
+            rc_win,
+            rc_win.right - rc_win.left,
+            &items,
+            Some(selected),
+        ) {
+            self.last_menu_dismiss.set((0, None));
             if let Some(chosen) = items.get(new_idx) {
                 for c in self.controls.borrow_mut().iter_mut() {
                     if c.id == id {
@@ -2740,6 +2898,17 @@ impl Surface {
                 if let Some(cb) = cb {
                     cb(id, new_idx);
                 }
+            }
+        } else {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok()
+                && pt.x >= rc_win.left
+                && pt.x < rc_win.right
+                && pt.y >= rc_win.top
+                && pt.y < rc_win.bottom
+            {
+                self.last_menu_dismiss
+                    .set((id, Some(std::time::Instant::now())));
             }
         }
     }
@@ -2831,6 +3000,8 @@ impl Surface {
         if active {
             let clamped = self.scroll.get().clamp(0, self.max_scroll());
             self.scroll.set(clamped);
+            self.scroll_pos.set(clamped as f32);
+            self.scroll_target.set(clamped as f32);
         }
         let dy = if active && page != 0 {
             self.scroll.get()
@@ -2847,9 +3018,9 @@ impl Surface {
                     c.rc96 = p.rc;
                     c.hidden = false;
                     let flags = if active {
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_SHOWWINDOW
                     } else {
-                        SWP_NOZORDER | SWP_NOACTIVATE
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS
                     };
                     ops.push((
                         c.hwnd,
@@ -3107,31 +3278,126 @@ impl Surface {
         (height - shown).max(0)
     }
 
-    /// Scroll the shown page to `y` (clamped), moving its controls with it.
-    fn scroll_to(&self, y: i32) {
+    fn stop_scroll_anim(&self) {
+        self.scroll_last_tick.set(None);
+        unsafe {
+            let _ = KillTimer(self.hwnd, SCROLL_TIMER_ID);
+        }
+    }
+
+    /// Move all visible controls of the current scrollable page to `y` in one
+    /// flicker-free `DeferWindowPos` batch, redrawing only the right pane.
+    fn apply_scroll_position(&self, y: i32) {
         let y = y.clamp(0, self.max_scroll());
         if y == self.scroll.get() {
             return;
         }
         self.close_popover();
         self.scroll.set(y);
-        const WM_SETREDRAW: u32 = 0x000B;
+        let page = self.page.get();
+        let dpi = self.dpi.get().max(1);
+        let ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = {
+            let controls = self.controls.borrow();
+            controls
+                .iter()
+                .filter(|c| !c.hidden && c.page != 0 && c.page == page)
+                .map(|c| {
+                    (
+                        c.hwnd,
+                        px_at(c.rc96.0, dpi),
+                        px_at(c.rc96.1 - y, dpi),
+                        0,
+                        0,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+                    )
+                })
+                .collect()
+        };
+        Self::defer_ops(&ops);
+        let mut client = RECT::default();
         unsafe {
-            SendMessageW(self.hwnd, WM_SETREDRAW, WPARAM(0), LPARAM(0));
-            for c in self.controls.borrow().iter() {
-                if c.page != 0 && c.page == self.page.get() {
-                    self.place(c);
-                }
-            }
-            SendMessageW(self.hwnd, WM_SETREDRAW, WPARAM(1), LPARAM(0));
+            let _ = GetClientRect(self.hwnd, &mut client);
+            let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, client.right);
+            let pane_rc = RECT {
+                left: pane_left,
+                top: client.top,
+                right: client.right,
+                bottom: client.bottom,
+            };
             let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
                 self.hwnd,
+                Some(&pane_rc),
                 None,
-                None,
-                windows::Win32::Graphics::Gdi::RDW_ERASE
-                    | windows::Win32::Graphics::Gdi::RDW_INVALIDATE
-                    | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
+                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                    | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN
+                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
             );
+        }
+    }
+
+    /// Scroll the shown page to `y` immediately (used for focus-into-view and scrollbar drag).
+    fn scroll_to(&self, y: i32) {
+        self.stop_scroll_anim();
+        let clamped = y.clamp(0, self.max_scroll());
+        self.scroll_pos.set(clamped as f32);
+        self.scroll_target.set(clamped as f32);
+        self.apply_scroll_position(clamped);
+    }
+
+    /// Handle a `WM_MOUSEWHEEL` delta with precision-touchpad pass-through and
+    /// smooth exponential ease-out for mouse wheel notches.
+    fn on_wheel(&self, delta: i32) {
+        let max = self.max_scroll();
+        if max <= 0 {
+            return;
+        }
+        let step = -(delta as f32 / 120.0) * (WHEEL_STEP as f32);
+        let base = if self.scroll_last_tick.get().is_some() {
+            self.scroll_target.get()
+        } else {
+            self.scroll.get() as f32
+        };
+        let next = (base + step).clamp(0.0, max as f32);
+        self.scroll_target.set(next);
+        if !animations_on() || delta.abs() < 40 {
+            self.stop_scroll_anim();
+            self.scroll_pos.set(next);
+            self.apply_scroll_position(next.round() as i32);
+            return;
+        }
+        if self.scroll_last_tick.get().is_none() {
+            self.scroll_pos.set(self.scroll.get() as f32);
+            unsafe {
+                let _ = SetTimer(self.hwnd, SCROLL_TIMER_ID, 16, None);
+            }
+        }
+        self.tick_scroll();
+    }
+
+    fn tick_scroll(&self) {
+        let max = self.max_scroll() as f32;
+        if max <= 0.0 {
+            self.stop_scroll_anim();
+            return;
+        }
+        let target = self.scroll_target.get().clamp(0.0, max);
+        self.scroll_target.set(target);
+        let cur = self.scroll_pos.get().clamp(0.0, max);
+        let now = std::time::Instant::now();
+        let dt = self
+            .scroll_last_tick
+            .replace(Some(now))
+            .map_or(0.016_f32, |prev| prev.elapsed().as_secs_f32())
+            .clamp(0.008, 0.050);
+        let alpha = 1.0 - (-dt / 0.055_f32).exp();
+        let next = cur + (target - cur) * alpha;
+        if (target - next).abs() < 0.6 {
+            self.scroll_pos.set(target);
+            self.stop_scroll_anim();
+            self.apply_scroll_position(target.round() as i32);
+        } else {
+            self.scroll_pos.set(next);
+            self.apply_scroll_position(next.round() as i32);
         }
     }
 
@@ -3161,26 +3427,44 @@ impl Surface {
         }
     }
 
-    /// A slim bar at the right edge while the shown page is scrolled or can
-    /// be: where in the page the window is, and that there is more.
-    fn paint_scroll_thumb(&self, g: &Gfx, rc: RECT) {
+    fn scroll_thumb_rect(&self, rc: RECT) -> Option<(RECT, i32, i32)> {
         let max = self.max_scroll();
         if max <= 0 {
-            return;
+            return None;
         }
-        let shown = rc.bottom - rc.top;
+        let shown = (rc.bottom - rc.top).max(1);
         let total = shown + px(max);
-        let thumb = (shown * shown / total).max(px(32));
-        let top = (shown - thumb) * px(self.scroll.get()) / px(max).max(1);
-        let w = px(3);
+        let thumb_h = (shown * shown / total).max(px(32)).min(shown);
+        let travel = (shown - thumb_h - px(8)).max(1);
+        let top = rc.top + px(4) + travel * self.scroll.get() / max.max(1);
+        let w = if self.scroll_drag.get().is_some() {
+            px(6)
+        } else {
+            px(4)
+        };
         let x = rc.right - w - px(3);
         let bar = RECT {
             left: x,
-            top: rc.top + top + px(4),
+            top,
             right: x + w,
-            bottom: rc.top + top + thumb - px(4),
+            bottom: top + thumb_h,
         };
-        g.fill_round(bar, w as f32 / 2.0, pal().toggle_off);
+        Some((bar, max, travel))
+    }
+
+    /// A slim bar at the right edge while the shown page is scrolled or can
+    /// be: where in the page the window is, and that there is more.
+    fn paint_scroll_thumb(&self, g: &Gfx, rc: RECT) {
+        let Some((bar, _, _)) = self.scroll_thumb_rect(rc) else {
+            return;
+        };
+        let w = bar.right - bar.left;
+        let col = if self.scroll_drag.get().is_some() {
+            pal().border
+        } else {
+            pal().toggle_off
+        };
+        g.fill_round(bar, w as f32 / 2.0, col);
     }
 
     fn font_for(&self, kind: &Kind) -> HFONT {
@@ -3353,128 +3637,169 @@ impl Surface {
         *self.popover.borrow_mut() = (pid, None);
     }
 
+    unsafe fn with_buffered_dc(hdc: HDC, rc: RECT, f: impl FnOnce(HDC, RECT)) {
+        let w = rc.right - rc.left;
+        let h = rc.bottom - rc.top;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        // Under WS_EX_COMPOSITED Windows already gives us an offscreen memory DC.
+        if WindowFromDC(hdc).0.is_null() {
+            f(hdc, rc);
+            return;
+        }
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        if mem.is_invalid() || bmp.is_invalid() {
+            if !bmp.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+            if !mem.is_invalid() {
+                let _ = DeleteDC(mem);
+            }
+            f(hdc, rc);
+            return;
+        }
+        let old = SelectObject(mem, HGDIOBJ(bmp.0));
+        let local_rc = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        f(mem, local_rc);
+        let _ = BitBlt(hdc, rc.left, rc.top, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        let _ = DeleteDC(mem);
+    }
+
     unsafe fn paint_popover(&self, hdc: HDC, rc: RECT, body: &str) {
-        let p = pal();
-        fill(hdc, rc, p.bg);
-        let Some(g) = Gfx::new(hdc) else { return };
-        g.fill_round(rc, pxf(8.0), p.border);
-        g.fill_round(inset(rc, px(1)), pxf(7.0), p.surface_hover);
-        let f = self.fonts.borrow();
-        let pad = px(14);
-        text(
-            hdc,
-            body,
-            RECT {
-                left: rc.left + pad,
-                top: rc.top + pad,
-                right: rc.right - pad,
-                bottom: rc.bottom - pad,
-            },
-            f.small,
-            p.text,
-            DT_WORDBREAK | DT_LEFT,
-        );
+        Self::with_buffered_dc(hdc, rc, |hdc, rc| {
+            let p = pal();
+            fill(hdc, rc, p.bg);
+            let Some(g) = Gfx::new(hdc) else { return };
+            g.fill_round(rc, pxf(8.0), p.border);
+            g.fill_round(inset(rc, px(1)), pxf(7.0), p.surface_hover);
+            let f = self.fonts.borrow();
+            let pad = px(14);
+            text(
+                hdc,
+                body,
+                RECT {
+                    left: rc.left + pad,
+                    top: rc.top + pad,
+                    right: rc.right - pad,
+                    bottom: rc.bottom - pad,
+                },
+                f.small,
+                p.text,
+                DT_WORDBREAK | DT_LEFT,
+            );
+        });
     }
 
     unsafe fn paint_text(&self, hdc: HDC, hwnd: HWND, rc: RECT, style: TextStyle, bg: Rgb) {
-        fill(hdc, rc, bg);
         let s = window_text(hwnd);
-        let f = self.fonts.borrow();
-        let p = pal();
-        let wrap = DT_WORDBREAK | DT_LEFT;
-        match style {
-            TextStyle::Display => text(hdc, &s, rc, f.display, p.text, wrap),
-            TextStyle::Title => text(hdc, &s, rc, f.title, p.text, wrap),
-            TextStyle::Subtitle => text(hdc, &s, rc, f.subtitle, p.text, wrap),
-            TextStyle::Body => text(hdc, &s, rc, f.body, p.text, wrap),
-            TextStyle::BodyStrong => text(hdc, &s, rc, f.body_strong, p.text, wrap),
-            TextStyle::CaptionStrong => text(hdc, &s, rc, f.caption_strong, p.text_dim, wrap),
-            TextStyle::Dim => text(hdc, &s, rc, f.body, p.text_dim, wrap),
-            TextStyle::Small => text(hdc, &s, rc, f.small, p.text_dim, wrap),
-            TextStyle::Micro => text(hdc, &s, rc, f.micro, p.text_dim, wrap),
-            TextStyle::State => text(hdc, &s, rc, f.body, p.accent, wrap),
-            TextStyle::StateOff => text(hdc, &s, rc, f.body, p.text_dim, wrap),
-            TextStyle::WarningTitle => text(hdc, &s, rc, f.body_strong, p.attention, wrap),
-            TextStyle::WarningBody => text(hdc, &s, rc, f.small, p.text, wrap),
-            TextStyle::MoreBody => text(hdc, &s, rc, f.small, p.text_dim, wrap),
-            TextStyle::NavGroup => text(
-                hdc,
-                &s,
-                rc,
-                f.micro,
-                p.text_dim,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            ),
-            TextStyle::SmallMiddle => {
-                let h = measure(hdc, &s, rc.right - rc.left, f.small);
-                let top = rc.top + ((rc.bottom - rc.top) - h).max(0) / 2;
-                text(hdc, &s, RECT { top, ..rc }, f.small, p.text, wrap)
-            }
-            TextStyle::SingleLine => text(
-                hdc,
-                &s,
-                rc,
-                f.body,
-                p.text,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-            ),
-            TextStyle::Keys => {
-                self.paint_keys(hdc, &s, rc);
-                0
-            }
-            TextStyle::Section(icon) => {
-                let mut t = rc;
-                if let Some(font) = f.icons_small {
-                    let ic = RECT {
-                        right: rc.left + px(18),
-                        ..rc
-                    };
-                    text(
-                        hdc,
-                        &icon.to_string(),
-                        ic,
-                        font,
-                        p.text_dim,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                    );
-                    t.left += px(26);
-                }
-                text(
+        Self::with_buffered_dc(hdc, rc, |hdc, rc| {
+            fill(hdc, rc, bg);
+            let f = self.fonts.borrow();
+            let p = pal();
+            let wrap = DT_WORDBREAK | DT_LEFT;
+            match style {
+                TextStyle::Display => text(hdc, &s, rc, f.display, p.text, wrap),
+                TextStyle::Title => text(hdc, &s, rc, f.title, p.text, wrap),
+                TextStyle::Subtitle => text(hdc, &s, rc, f.subtitle, p.text, wrap),
+                TextStyle::Body => text(hdc, &s, rc, f.body, p.text, wrap),
+                TextStyle::BodyStrong => text(hdc, &s, rc, f.body_strong, p.text, wrap),
+                TextStyle::CaptionStrong => text(hdc, &s, rc, f.caption_strong, p.text_dim, wrap),
+                TextStyle::Dim => text(hdc, &s, rc, f.body, p.text_dim, wrap),
+                TextStyle::Small => text(hdc, &s, rc, f.small, p.text_dim, wrap),
+                TextStyle::Micro => text(hdc, &s, rc, f.micro, p.text_dim, wrap),
+                TextStyle::State => text(hdc, &s, rc, f.body, p.accent, wrap),
+                TextStyle::StateOff => text(hdc, &s, rc, f.body, p.text_dim, wrap),
+                TextStyle::WarningTitle => text(hdc, &s, rc, f.body_strong, p.attention, wrap),
+                TextStyle::WarningBody => text(hdc, &s, rc, f.small, p.text, wrap),
+                TextStyle::MoreBody => text(hdc, &s, rc, f.small, p.text_dim, wrap),
+                TextStyle::NavGroup => text(
                     hdc,
                     &s,
-                    t,
-                    f.body_strong,
-                    p.text,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                )
-            }
-            TextStyle::Heading(icon) => {
-                let mut t = rc;
-                if let Some(font) = f.icons_small {
-                    let ic = RECT {
-                        right: rc.left + px(16),
-                        ..rc
-                    };
-                    text(
-                        hdc,
-                        &icon.to_string(),
-                        ic,
-                        font,
-                        p.text_dim,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                    );
-                    t.left += px(22);
-                }
-                text(
-                    hdc,
-                    &s,
-                    t,
-                    f.small,
+                    rc,
+                    f.micro,
                     p.text_dim,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                )
-            }
-        };
+                ),
+                TextStyle::SmallMiddle => {
+                    let h = measure(hdc, &s, rc.right - rc.left, f.small);
+                    let top = rc.top + ((rc.bottom - rc.top) - h).max(0) / 2;
+                    text(hdc, &s, RECT { top, ..rc }, f.small, p.text, wrap)
+                }
+                TextStyle::SingleLine => text(
+                    hdc,
+                    &s,
+                    rc,
+                    f.body,
+                    p.text,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                ),
+                TextStyle::Keys => {
+                    self.paint_keys(hdc, &s, rc);
+                    0
+                }
+                TextStyle::Section(icon) => {
+                    let mut t = rc;
+                    if let Some(font) = f.icons_small {
+                        let ic = RECT {
+                            right: rc.left + px(18),
+                            ..rc
+                        };
+                        text(
+                            hdc,
+                            &icon.to_string(),
+                            ic,
+                            font,
+                            p.text_dim,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        t.left += px(26);
+                    }
+                    text(
+                        hdc,
+                        &s,
+                        t,
+                        f.body_strong,
+                        p.text,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    )
+                }
+                TextStyle::Heading(icon) => {
+                    let mut t = rc;
+                    if let Some(font) = f.icons_small {
+                        let ic = RECT {
+                            right: rc.left + px(16),
+                            ..rc
+                        };
+                        text(
+                            hdc,
+                            &icon.to_string(),
+                            ic,
+                            font,
+                            p.text_dim,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        t.left += px(22);
+                    }
+                    text(
+                        hdc,
+                        &s,
+                        t,
+                        f.small,
+                        p.text_dim,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    )
+                }
+            };
+        });
     }
 
     /// `Ctrl + Shift + CapsLock` as right-aligned key caps. With a name
@@ -3497,19 +3822,7 @@ impl Surface {
         let cap_inner_r = pxf((theme::radii::CONTROL - 1).max(2) as f32);
         let widths: Vec<i32> = keys
             .iter()
-            .map(|k| {
-                let mut wide: Vec<u16> = k.encode_utf16().collect();
-                let mut m = RECT::default();
-                let old = SelectObject(hdc, HGDIOBJ(key_font.0));
-                DrawTextW(
-                    hdc,
-                    &mut wide,
-                    &mut m,
-                    DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
-                );
-                SelectObject(hdc, old);
-                ((m.right - m.left) + pad * 2).max(cap_min)
-            })
+            .map(|k| (measure_width(hdc, k, key_font) + pad * 2).max(cap_min))
             .collect();
         let total: i32 =
             widths.iter().sum::<i32>() + (keys.len() as i32 - 1).max(0) * (gap * 2 + plus_w);
@@ -3574,8 +3887,19 @@ impl Surface {
     }
 
     unsafe fn paint_button(&self, nm: &NmCustomDraw, kind: &Kind, bg: Rgb) {
-        let hdc = nm.hdc;
-        let rc = nm.rc;
+        Self::with_buffered_dc(nm.hdc, nm.rc, |hdc, rc| {
+            self.paint_button_inner(hdc, nm, kind, bg, rc);
+        });
+    }
+
+    unsafe fn paint_button_inner(
+        &self,
+        hdc: HDC,
+        nm: &NmCustomDraw,
+        kind: &Kind,
+        bg: Rgb,
+        rc: RECT,
+    ) {
         let state = nm.item_state;
         let hot = state & CDIS_HOT != 0;
         let pressed = state & CDIS_SELECTED != 0;
@@ -4269,6 +4593,9 @@ impl Surface {
         let bg_role = infer_bg_role(bg, &kind, page);
         unsafe {
             SendMessageW(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+            if matches!(class, "STATIC" | "BUTTON") && !hwnd.0.is_null() {
+                let _ = SetWindowSubclass(hwnd, Some(child_no_erase_proc), NO_ERASE_SUBCLASS_ID, 0);
+            }
         }
         self.controls.borrow_mut().push(Control {
             hwnd,
@@ -5100,26 +5427,45 @@ impl Surface {
     /// collapsed controls on `page`.
     pub fn prepare_page(&self, page: u8) {
         self.close_popover();
+        self.stop_scroll_anim();
         self.page.set(page);
-        if self.scroll.replace(0) != 0 {
-            for c in self.controls.borrow().iter() {
-                unsafe { self.place(c) };
-            }
-        }
+        let scrolled = self.scroll.replace(0) != 0;
+        self.scroll_pos.set(0.0);
+        self.scroll_target.set(0.0);
+        let mut ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = Vec::new();
+        let dpi = self.dpi.get().max(1);
         for c in self.controls.borrow().iter() {
             if c.page != 0 && c.page != page {
-                unsafe {
-                    let _ = ShowWindow(c.hwnd, SW_HIDE);
-                }
+                ops.push((
+                    c.hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOREDRAW,
+                ));
+            } else if scrolled {
+                ops.push((
+                    c.hwnd,
+                    px_at(c.rc96.0, dpi),
+                    px_at(c.rc96.1, dpi),
+                    px_at(c.rc96.2, dpi),
+                    px_at(c.rc96.3, dpi),
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+                ));
             }
         }
+        Self::defer_ops(&ops);
     }
 
     /// Show the controls of `page` (and the always-visible ones).
     pub fn show_page(&self, page: u8) {
         self.close_popover();
+        self.stop_scroll_anim();
         self.page.set(page);
         // Each page opens at its top.
+        self.scroll_pos.set(0.0);
+        self.scroll_target.set(0.0);
         if self.scroll.replace(0) != 0 {
             for c in self.controls.borrow().iter() {
                 unsafe { self.place(c) };
@@ -5161,8 +5507,7 @@ impl Surface {
                 self.hwnd,
                 None,
                 None,
-                windows::Win32::Graphics::Gdi::RDW_ERASE
-                    | windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
                     | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
             );
         }
@@ -5236,6 +5581,24 @@ impl WithHeight for RECT {
             ..self
         }
     }
+}
+
+unsafe extern "system" fn child_no_erase_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(child_no_erase_proc), id);
+        return DefSubclassProc(hwnd, msg, w, l);
+    }
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    DefSubclassProc(hwnd, msg, w, l)
 }
 
 unsafe extern "system" fn hold_proc(
@@ -5746,6 +6109,866 @@ pub fn field(g: &Gfx, rc: RECT) {
     g.fill_round(inset(rc, px(1)), (r - 1.0).max(2.0), p.inset);
 }
 
+// ------------------------------------------------------------ themed popup menu
+
+const POPUP_MENU_CLASS: &str = "RightTypeMenuPopup";
+const POPUP_FADE_TIMER_ID: usize = 0x5254_4D01;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PopupRowKind {
+    Separator,
+    Header(String),
+    Item(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PopupRow {
+    kind: PopupRowKind,
+    top: i32,
+    height: i32,
+}
+
+fn popup_layout_rows(items: &[MenuItemSpec], dpi: u32, ts: u32) -> (Vec<PopupRow>, i32, i32) {
+    let sep_h = px_at(9, dpi).max(5);
+    let hdr_h = text_px_at(22, dpi, ts).max(px_at(22, dpi));
+    let item_h = text_px_at(32, dpi, ts).max(px_at(32, dpi));
+    let mut rows = Vec::with_capacity(items.len() * 2);
+    let mut y = 0;
+    for (idx, item) in items.iter().enumerate() {
+        if item.separator_before && !rows.is_empty() {
+            rows.push(PopupRow {
+                kind: PopupRowKind::Separator,
+                top: y,
+                height: sep_h,
+            });
+            y += sep_h;
+        }
+        if let Some(hdr) = &item.group_header {
+            rows.push(PopupRow {
+                kind: PopupRowKind::Header(hdr.clone()),
+                top: y,
+                height: hdr_h,
+            });
+            y += hdr_h;
+        }
+        rows.push(PopupRow {
+            kind: PopupRowKind::Item(idx),
+            top: y,
+            height: item_h,
+        });
+        y += item_h;
+    }
+    (rows, y, item_h)
+}
+
+#[derive(Clone, Copy)]
+struct PopupMetrics {
+    item_h: i32,
+    pad_y: i32,
+    gap: i32,
+    wa_margin: i32,
+}
+
+fn popup_place_rect(
+    anchor: RECT,
+    ideal_w: i32,
+    content_h: i32,
+    m: PopupMetrics,
+    wa: RECT,
+) -> (RECT, i32) {
+    let min_h = m.item_h + 2 * m.pad_y;
+    let max_w = (wa.right - wa.left - 2 * m.wa_margin).max(min_h.max(120));
+    let win_w = ideal_w.max(120).min(max_w);
+    let max_h = (wa.bottom - wa.top - 2 * m.wa_margin).max(min_h);
+    let ideal_h = content_h + 2 * m.pad_y;
+    let below_top = anchor.bottom + m.gap;
+    let avail_below = (wa.bottom - m.wa_margin) - below_top;
+    let avail_above = (anchor.top - m.gap) - (wa.top + m.wa_margin);
+    let (mut y, win_h) = if ideal_h <= avail_below || avail_below >= avail_above {
+        let h = ideal_h.min(avail_below.max(min_h)).min(max_h);
+        (below_top, h)
+    } else {
+        let h = ideal_h.min(avail_above.max(min_h)).min(max_h);
+        (anchor.top - m.gap - h, h)
+    };
+    let min_x = wa.left + m.wa_margin;
+    let max_x = (wa.right - m.wa_margin - win_w).max(min_x);
+    let x = anchor.left.clamp(min_x, max_x);
+    let min_y = wa.top + m.wa_margin;
+    let max_y = (wa.bottom - m.wa_margin - win_h).max(min_y);
+    y = y.clamp(min_y, max_y);
+    let max_scroll = (content_h - (win_h - 2 * m.pad_y)).max(0);
+    (
+        RECT {
+            left: x,
+            top: y,
+            right: x + win_w,
+            bottom: y + win_h,
+        },
+        max_scroll,
+    )
+}
+
+struct PopupMenuState {
+    hwnd: HWND,
+    dpi: u32,
+    items: Vec<MenuItemSpec>,
+    rows: Vec<PopupRow>,
+    selected: Option<usize>,
+    active: Option<usize>,
+    scroll: i32,
+    max_scroll: i32,
+    pad_y: i32,
+    has_swatch: bool,
+    fonts: Fonts,
+    fade_start: Option<std::time::Instant>,
+    tracking_leave: bool,
+    result: Option<usize>,
+    done: bool,
+}
+
+impl PopupMenuState {
+    fn row_at_y(&self, my: i32) -> Option<usize> {
+        let cy = my - self.pad_y + self.scroll;
+        for row in &self.rows {
+            if cy >= row.top && cy < row.top + row.height {
+                if let PopupRowKind::Item(idx) = row.kind {
+                    return Some(idx);
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    fn ensure_item_visible(&mut self, item_idx: usize) {
+        if self.max_scroll <= 0 {
+            return;
+        }
+        let Some(row) = self
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, PopupRowKind::Item(i) if i == item_idx))
+        else {
+            return;
+        };
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let view_h = ((client.bottom - client.top) - 2 * self.pad_y).max(1);
+        if row.top < self.scroll {
+            self.scroll = row.top.clamp(0, self.max_scroll);
+        } else if row.top + row.height > self.scroll + view_h {
+            self.scroll = (row.top + row.height - view_h).clamp(0, self.max_scroll);
+        }
+    }
+
+    fn step_item(&self, dir: i32) -> Option<usize> {
+        let item_indices: Vec<usize> = self
+            .rows
+            .iter()
+            .filter_map(|r| match r.kind {
+                PopupRowKind::Item(i) => Some(i),
+                _ => None,
+            })
+            .collect();
+        if item_indices.is_empty() {
+            return None;
+        }
+        let cur = self.active.or(self.selected);
+        match cur.and_then(|c| item_indices.iter().position(|&i| i == c)) {
+            Some(pos) => {
+                let len = item_indices.len() as isize;
+                let next = (pos as isize + dir as isize).rem_euclid(len) as usize;
+                Some(item_indices[next])
+            }
+            None => {
+                if dir >= 0 {
+                    item_indices.first().copied()
+                } else {
+                    item_indices.last().copied()
+                }
+            }
+        }
+    }
+
+    unsafe fn paint(&self, hdc: HDC) {
+        let mut rc = RECT::default();
+        let _ = GetClientRect(self.hwnd, &mut rc);
+        let (cw, ch) = (rc.right - rc.left, rc.bottom - rc.top);
+        if cw <= 0 || ch <= 0 {
+            return;
+        }
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, cw, ch);
+        let (dc, old) = if mem.is_invalid() || bmp.is_invalid() {
+            if !bmp.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+            if !mem.is_invalid() {
+                let _ = DeleteDC(mem);
+            }
+            (hdc, None)
+        } else {
+            (mem, Some(SelectObject(mem, HGDIOBJ(bmp.0))))
+        };
+
+        let p = pal();
+        let hc = is_high_contrast();
+        let dark = is_dark();
+        let dpi = self.dpi;
+        let px_d = |v: i32| px_at(v, dpi);
+        let pxf_d = |v: f32| v * dpi.max(96) as f32 / 96.0;
+
+        fill(dc, rc, p.surface);
+        if let Some(g) = Gfx::new(dc) {
+            let inset_x = px_d(4);
+            let pad_inner = px_d(10);
+            let inner_r = pxf_d(theme::radii::CONTROL_INNER as f32);
+            let scroll_reserve = if self.max_scroll > 0 { px_d(8) } else { 0 };
+            for row in &self.rows {
+                let top = self.pad_y + row.top - self.scroll;
+                let bottom = top + row.height;
+                if bottom <= 0 || top >= ch {
+                    continue;
+                }
+                match &row.kind {
+                    PopupRowKind::Separator => {
+                        let y = top + row.height / 2;
+                        let h = px_d(1).max(1);
+                        let sep_rc = RECT {
+                            left: px_d(10),
+                            top: y,
+                            right: (cw - px_d(10) - scroll_reserve).max(px_d(20)),
+                            bottom: y + h,
+                        };
+                        fill(dc, sep_rc, p.hairline);
+                    }
+                    PopupRowKind::Header(hdr) => {
+                        let hrc = RECT {
+                            left: px_d(14),
+                            top,
+                            right: (cw - px_d(14) - scroll_reserve).max(px_d(30)),
+                            bottom,
+                        };
+                        text(
+                            dc,
+                            hdr,
+                            hrc,
+                            self.fonts.micro,
+                            p.text_dim,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
+                    PopupRowKind::Item(idx) => {
+                        let Some(item) = self.items.get(*idx) else {
+                            continue;
+                        };
+                        let is_selected = self.selected == Some(*idx);
+                        let is_active = self.active == Some(*idx);
+                        let row_rc = RECT {
+                            left: inset_x,
+                            top: top + px_d(1),
+                            right: (cw - inset_x - scroll_reserve).max(inset_x + 20),
+                            bottom: bottom - px_d(1),
+                        };
+                        if hc && is_active {
+                            g.fill_round(row_rc, inner_r, p.accent);
+                        } else if is_active {
+                            g.fill_round(row_rc, inner_r, p.surface_hover);
+                        } else if is_selected && !hc {
+                            g.fill_round(row_rc, inner_r, p.wash);
+                        }
+
+                        if is_selected && !(hc && is_active) {
+                            let pill_h = (row_rc.bottom - row_rc.top - px_d(10)).clamp(px_d(10), px_d(16));
+                            let pill_top = row_rc.top + ((row_rc.bottom - row_rc.top) - pill_h) / 2;
+                            let pill = RECT {
+                                left: row_rc.left + px_d(2),
+                                top: pill_top,
+                                right: row_rc.left + px_d(2) + px_d(3).max(2),
+                                bottom: pill_top + pill_h,
+                            };
+                            g.fill_round(pill, pxf_d(1.5), p.accent);
+                        }
+
+                        let mut x = row_rc.left + pad_inner;
+                        if let Some(sw) = item.swatch {
+                            let r = pxf_d(6.0);
+                            let cx = x as f32 + r;
+                            let cy = (row_rc.top + row_rc.bottom) as f32 / 2.0;
+                            g.fill_circle(cx, cy, r, sw);
+                            g.stroke_circle(cx, cy, r, pxf_d(1.0).max(1.0), p.border);
+                            x += px_d(12) + px_d(8);
+                        } else if self.has_swatch {
+                            x += px_d(12) + px_d(8);
+                        }
+
+                        let fg = if hc && is_active { p.on_accent } else { p.text };
+                        let dim_fg = if hc && is_active {
+                            p.on_accent
+                        } else {
+                            p.text_dim
+                        };
+
+                        let mut right_edge = row_rc.right - pad_inner;
+                        if !item.note.is_empty() {
+                            let nw = measure_width(dc, &item.note, self.fonts.small).min((cw / 2).max(40));
+                            let nrc = RECT {
+                                left: (right_edge - nw).max(x),
+                                top: row_rc.top,
+                                right: right_edge,
+                                bottom: row_rc.bottom,
+                            };
+                            text(
+                                dc,
+                                &item.note,
+                                nrc,
+                                self.fonts.small,
+                                dim_fg,
+                                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                            );
+                            right_edge = (nrc.left - px_d(12)).max(x);
+                        } else if is_selected {
+                            let ck_w = px_d(18);
+                            let ck_rc = RECT {
+                                left: (right_edge - ck_w).max(x),
+                                top: row_rc.top,
+                                right: right_edge,
+                                bottom: row_rc.bottom,
+                            };
+                            let ck_col = if hc && is_active { p.on_accent } else { p.accent };
+                            if let Some(ifont) = self.fonts.icons_small {
+                                text(
+                                    dc,
+                                    &crate::icons::CHECK.to_string(),
+                                    ck_rc,
+                                    ifont,
+                                    ck_col,
+                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                                );
+                            } else {
+                                text(
+                                    dc,
+                                    "✓",
+                                    ck_rc,
+                                    self.fonts.body_strong,
+                                    ck_col,
+                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                                );
+                            }
+                            right_edge = (ck_rc.left - px_d(6)).max(x);
+                        }
+
+                        let lbl_font = if is_selected {
+                            self.fonts.body_strong
+                        } else {
+                            self.fonts.body
+                        };
+                        let lrc = RECT {
+                            left: x,
+                            top: row_rc.top,
+                            right: right_edge.max(x),
+                            bottom: row_rc.bottom,
+                        };
+                        text(
+                            dc,
+                            &item.label,
+                            lrc,
+                            lbl_font,
+                            fg,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
+                }
+            }
+
+            if self.max_scroll > 0 {
+                let view_h = (ch - 2 * self.pad_y).max(1);
+                let total_h = view_h + self.max_scroll;
+                let thumb_h = (view_h * view_h / total_h.max(1)).max(px_d(20)).min(view_h);
+                let travel = (view_h - thumb_h).max(1);
+                let top = self.pad_y + travel * self.scroll / self.max_scroll.max(1);
+                let w = px_d(3);
+                let bar = RECT {
+                    left: cw - w - px_d(3),
+                    top,
+                    right: cw - px_d(3),
+                    bottom: top + thumb_h,
+                };
+                g.fill_round(bar, w as f32 / 2.0, p.toggle_off);
+            }
+
+            let border_col = if hc {
+                p.text
+            } else if dark {
+                p.border
+            } else {
+                p.hairline
+            };
+            let bw = if hc { px_d(2).max(2) } else { 1 };
+            let e = bw / 2;
+            let edge_rc = RECT {
+                left: e,
+                top: e,
+                right: (cw - 1 - e).max(e + 1),
+                bottom: (ch - 1 - e).max(e + 1),
+            };
+            g.stroke_round(edge_rc, pxf_d(theme::radii::SURFACE as f32), bw as f32, border_col);
+        }
+
+        if let Some(old) = old {
+            let _ = BitBlt(hdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+        }
+        if !bmp.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+        }
+        if !mem.is_invalid() {
+            let _ = DeleteDC(mem);
+        }
+    }
+}
+
+thread_local! {
+    static POPUP_STATE: RefCell<Option<PopupMenuState>> = const { RefCell::new(None) };
+}
+
+fn ensure_popup_class() -> PCWSTR {
+    static CLASS_INIT: OnceLock<()> = OnceLock::new();
+    let name = windows::core::w!("RightTypeMenuPopup");
+    let _ = POPUP_MENU_CLASS;
+    CLASS_INIT.get_or_init(|| unsafe {
+        let wc = WNDCLASSW {
+            style: CS_DROPSHADOW | CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(popup_menu_proc),
+            hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+    });
+    name
+}
+
+unsafe extern "system" fn popup_menu_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> LRESULT {
+    const VK_RETURN: usize = 0x0D;
+    const VK_ESCAPE: usize = 0x1B;
+    const VK_SPACE: usize = 0x20;
+    const VK_END: usize = 0x23;
+    const VK_HOME: usize = 0x24;
+    const VK_UP: usize = 0x26;
+    const VK_DOWN: usize = 0x28;
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_invalid() {
+                POPUP_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow().as_ref() {
+                        st.paint(hdc);
+                    }
+                });
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_TIMER if w.0 == POPUP_FADE_TIMER_ID => {
+            let finish = POPUP_STATE.with(|cell| {
+                let mut b = cell.borrow_mut();
+                let st = b.as_mut()?;
+                let started = st.fade_start?;
+                let elapsed = started.elapsed().as_millis() as f32;
+                let t = (elapsed / motion::DUR_INSTANT_MS as f32).clamp(0.0, 1.0);
+                let alpha = (t * 255.0).round() as u8;
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                if t >= 1.0 {
+                    st.fade_start = None;
+                    Some(())
+                } else {
+                    None
+                }
+            });
+            if finish.is_some() {
+                let _ = KillTimer(hwnd, POPUP_FADE_TIMER_ID);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let my = ((l.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (need_track, changed) = POPUP_STATE.with(|cell| {
+                let mut b = cell.borrow_mut();
+                let Some(st) = b.as_mut() else {
+                    return (false, false);
+                };
+                let track = !st.tracking_leave;
+                st.tracking_leave = true;
+                let next = st.row_at_y(my);
+                let changed = st.active != next;
+                st.active = next;
+                (track, changed)
+            });
+            if need_track {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            if changed {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            let changed = POPUP_STATE.with(|cell| {
+                let mut b = cell.borrow_mut();
+                let Some(st) = b.as_mut() else {
+                    return false;
+                };
+                st.tracking_leave = false;
+                let changed = st.active.is_some();
+                st.active = None;
+                changed
+            });
+            if changed {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let my = ((l.0 >> 16) & 0xFFFF) as i16 as i32;
+            POPUP_STATE.with(|cell| {
+                let mut b = cell.borrow_mut();
+                if let Some(st) = b.as_mut() {
+                    if let Some(idx) = st.row_at_y(my) {
+                        st.result = Some(idx);
+                        st.done = true;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((w.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let changed = POPUP_STATE.with(|cell| {
+                let mut b = cell.borrow_mut();
+                let Some(st) = b.as_mut() else {
+                    return false;
+                };
+                if st.max_scroll <= 0 {
+                    return false;
+                }
+                let step = -(delta as f32 / 120.0 * px_at(48, st.dpi) as f32).round() as i32;
+                let next = (st.scroll + step).clamp(0, st.max_scroll);
+                let changed = next != st.scroll;
+                st.scroll = next;
+                changed
+            });
+            if changed {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let repainted = POPUP_STATE.with(|cell| {
+                let mut b = cell.borrow_mut();
+                let Some(st) = b.as_mut() else {
+                    return false;
+                };
+                match w.0 {
+                    VK_ESCAPE => {
+                        st.result = None;
+                        st.done = true;
+                        false
+                    }
+                    VK_RETURN | VK_SPACE => {
+                        if let Some(idx) = st.active.or(st.selected) {
+                            st.result = Some(idx);
+                            st.done = true;
+                        }
+                        false
+                    }
+                    VK_UP | VK_DOWN | VK_HOME | VK_END => {
+                        let next = match w.0 {
+                            VK_UP => st.step_item(-1),
+                            VK_DOWN => st.step_item(1),
+                            VK_HOME => st.rows.iter().find_map(|r| match r.kind {
+                                PopupRowKind::Item(i) => Some(i),
+                                _ => None,
+                            }),
+                            _ => st.rows.iter().rev().find_map(|r| match r.kind {
+                                PopupRowKind::Item(i) => Some(i),
+                                _ => None,
+                            }),
+                        };
+                        if let Some(idx) = next {
+                            let changed = st.active != Some(idx);
+                            st.active = Some(idx);
+                            st.ensure_item_visible(idx);
+                            return changed;
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            });
+            if repainted {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (w.0 & 0xFFFF) == 0 {
+                POPUP_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        st.done = true;
+                    }
+                });
+            }
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        WM_CLOSE => {
+            POPUP_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.done = true;
+                }
+            });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+/// Show a themed popup menu anchored to `anchor` (in screen pixels), returning
+/// the picked item index or `None` if dismissed.
+pub fn show_popup_menu(
+    owner: HWND,
+    anchor: RECT,
+    min_w_dev: i32,
+    items: &[MenuItemSpec],
+    selected: Option<usize>,
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let mon = unsafe { MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST) };
+    let dpi = monitor_dpi(mon).max(96);
+    let ts = text_scale_pct();
+    let prev_dpi = DPI.swap(dpi, Ordering::Relaxed);
+    let fonts = Fonts::new();
+    let (rows, content_h, item_h) = popup_layout_rows(items, dpi, ts);
+    let has_swatch = items.iter().any(|i| i.swatch.is_some());
+    let mut ideal_w = min_w_dev;
+    unsafe {
+        let dc_hwnd = if owner.0.is_null() {
+            HWND::default()
+        } else {
+            owner
+        };
+        let hdc = windows::Win32::Graphics::Gdi::GetDC(dc_hwnd);
+        if !hdc.is_invalid() {
+            let sw_extra = if has_swatch { px_at(20, dpi) } else { 0 };
+            let note_gap = px_at(18, dpi);
+            let check_w = if selected.is_some() { px_at(22, dpi) } else { 0 };
+            for item in items {
+                if let Some(hdr) = &item.group_header {
+                    let hw = px_at(28, dpi) + measure_width(hdc, hdr, fonts.micro);
+                    ideal_w = ideal_w.max(hw);
+                }
+                let lw = measure_width(hdc, &item.label, fonts.body_strong);
+                let nw = if item.note.is_empty() {
+                    0
+                } else {
+                    note_gap + measure_width(hdc, &item.note, fonts.small)
+                };
+                let right_extra = if item.note.is_empty() {
+                    if selected.is_some() { check_w } else { 0 }
+                } else {
+                    nw
+                };
+                let rw = px_at(28, dpi) + sw_extra + lw + right_extra + px_at(8, dpi);
+                ideal_w = ideal_w.max(rw);
+            }
+            windows::Win32::Graphics::Gdi::ReleaseDC(dc_hwnd, hdc);
+        }
+    }
+
+    let pad_y = px_at(6, dpi);
+    let metrics = PopupMetrics {
+        item_h,
+        pad_y,
+        gap: px_at(2, dpi),
+        wa_margin: px_at(8, dpi),
+    };
+    let wa = work_area(mon);
+    let (pre_rect, _) = popup_place_rect(anchor, ideal_w, content_h, metrics, wa);
+    let scroll_pad = if content_h > (pre_rect.bottom - pre_rect.top) - 2 * pad_y {
+        px_at(8, dpi)
+    } else {
+        0
+    };
+    let (win_rc, max_scroll) =
+        popup_place_rect(anchor, ideal_w + scroll_pad, content_h, metrics, wa);
+
+    let animate = animations_on();
+    let ex_flags = if animate {
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED
+    } else {
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+    };
+    let class_name = ensure_popup_class();
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex_flags,
+            class_name,
+            windows::core::w!(""),
+            WS_POPUP | WINDOW_STYLE(WS_CLIPSIBLINGS),
+            win_rc.left,
+            win_rc.top,
+            win_rc.right - win_rc.left,
+            win_rc.bottom - win_rc.top,
+            owner,
+            None,
+            GetModuleHandleW(None).unwrap_or_default(),
+            None,
+        )
+    }
+    .unwrap_or_default();
+    if hwnd.0.is_null() {
+        DPI.store(prev_dpi, Ordering::Relaxed);
+        return None;
+    }
+
+    unsafe {
+        let dark: i32 = is_dark() as i32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const i32 as _,
+            4,
+        );
+        let round: i32 = 2; // DWMWCP_ROUND
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &round as *const i32 as _,
+            4,
+        );
+        let p = pal();
+        let bcol = colorref(if is_high_contrast() {
+            p.text
+        } else if is_dark() {
+            p.border
+        } else {
+            p.hairline
+        });
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(34), // DWMWA_BORDER_COLOR
+            &bcol as *const COLORREF as _,
+            4,
+        );
+    }
+
+    POPUP_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(PopupMenuState {
+            hwnd,
+            dpi,
+            items: items.to_vec(),
+            rows,
+            selected,
+            active: None,
+            scroll: 0,
+            max_scroll,
+            pad_y,
+            has_swatch,
+            fonts,
+            fade_start: animate.then(std::time::Instant::now),
+            tracking_leave: false,
+            result: None,
+            done: false,
+        });
+    });
+
+    unsafe {
+        if animate {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                hwnd,
+                None,
+                None,
+                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+            );
+            let _ = SetTimer(hwnd, POPUP_FADE_TIMER_ID, 16, None);
+        } else {
+            const DWMWA_CLOAK: i32 = 13;
+            let on: i32 = 1;
+            let cloaked = DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(DWMWA_CLOAK),
+                &on as *const i32 as _,
+                4,
+            )
+            .is_ok();
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                hwnd,
+                None,
+                None,
+                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+            );
+            if cloaked {
+                let off: i32 = 0;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWINDOWATTRIBUTE(DWMWA_CLOAK),
+                    &off as *const i32 as _,
+                    4,
+                );
+            }
+        }
+
+        let mut msg = MSG::default();
+        while POPUP_STATE.with(|cell| cell.borrow().as_ref().is_some_and(|st| !st.done)) {
+            let ret = GetMessageW(&mut msg, None, 0, 0);
+            if ret.0 <= 0 {
+                if ret.0 == 0 {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                }
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        let _ = KillTimer(hwnd, POPUP_FADE_TIMER_ID);
+        let was_active = windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() == hwnd;
+        if was_active && !owner.0.is_null() {
+            let _ = SetActiveWindow(owner);
+            let _ = SetFocus(owner);
+        }
+        let _ = DestroyWindow(hwnd);
+    }
+
+    let picked = POPUP_STATE.with(|cell| cell.borrow_mut().take().and_then(|st| st.result));
+    DPI.store(prev_dpi, Ordering::Relaxed);
+    picked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5908,5 +7131,78 @@ mod tests {
             let _ = DeleteDC(mem);
             windows::Win32::Graphics::Gdi::ReleaseDC(None, screen);
         }
+    }
+
+    #[test]
+    fn empty_string_text_measurement_does_not_crash() {
+        load_fonts();
+        assert_eq!(text_width_at("", type_scale::BODY, 400, 96), 0);
+        let font = make_font_styled(type_scale::BODY, 400, true, 96, 100);
+        unsafe {
+            let hdc = windows::Win32::Graphics::Gdi::GetDC(None);
+            assert_eq!(measure_width(hdc, "", font), 0);
+            assert_eq!(measure(hdc, "", 200, font), 0);
+            windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc);
+            let _ = DeleteObject(HGDIOBJ(font.0));
+        }
+    }
+
+    #[test]
+    fn popup_placement_flips_above_and_clamps_to_work_area() {
+        let wa = RECT {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        };
+        let items = vec![
+            MenuItemSpec::new("Alpha"),
+            MenuItemSpec::new("Beta").group_header("Group").separator_before(true),
+            MenuItemSpec::new("Gamma"),
+        ];
+        let (rows, content_h, item_h) = popup_layout_rows(&items, 96, 100);
+        assert_eq!(rows.len(), 5);
+        assert!(content_h > item_h * 3);
+
+        let metrics = PopupMetrics {
+            item_h,
+            pad_y: 6,
+            gap: 2,
+            wa_margin: 8,
+        };
+
+        // Plenty of space below anchor -> opens below.
+        let (rc_below, max_s1) = popup_place_rect(
+            RECT {
+                left: 100,
+                top: 100,
+                right: 260,
+                bottom: 130,
+            },
+            200,
+            content_h,
+            metrics,
+            wa,
+        );
+        assert_eq!(rc_below.top, 132);
+        assert_eq!(max_s1, 0);
+
+        // Anchor near bottom-right corner -> flips above anchor.top and clamps X inside work area.
+        let (rc_above, max_s2) = popup_place_rect(
+            RECT {
+                left: 720,
+                top: 540,
+                right: 790,
+                bottom: 570,
+            },
+            200,
+            content_h,
+            metrics,
+            wa,
+        );
+        assert!(rc_above.bottom <= 540);
+        assert!(rc_above.right <= 800 - 8);
+        assert!(rc_above.top >= 8);
+        assert_eq!(max_s2, 0);
     }
 }

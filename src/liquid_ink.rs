@@ -1885,6 +1885,9 @@ mod platform {
     /// How much of each pixel `text` covers (0-255) when drawn at (`x`, `y`).
     fn coverage(canvas: &mut Canvas, font: *mut c_void, text: &[u16], x: i32, y: i32) -> Vec<u8> {
         canvas.pixels().fill(0);
+        if text.is_empty() {
+            return vec![0; canvas.pixels().len()];
+        }
         unsafe {
             let previous = SelectObject(canvas.dc, font);
             SetBkMode(canvas.dc, TRANSPARENT);
@@ -1949,8 +1952,12 @@ mod platform {
         let previous = SelectObject(probe.dc, font);
         let mut old_size = SIZE::default();
         let mut new_size = SIZE::default();
-        GetTextExtentPoint32W(probe.dc, old.as_ptr(), old.len() as i32, &mut old_size);
-        GetTextExtentPoint32W(probe.dc, new.as_ptr(), new.len() as i32, &mut new_size);
+        if !old.is_empty() {
+            GetTextExtentPoint32W(probe.dc, old.as_ptr(), old.len() as i32, &mut old_size);
+        }
+        if !new.is_empty() {
+            GetTextExtentPoint32W(probe.dc, new.as_ptr(), new.len() as i32, &mut new_size);
+        }
         SelectObject(probe.dc, previous);
         let _ = probe.pixels();
         drop(probe);
@@ -2113,13 +2120,17 @@ mod platform {
                 text.zeroize();
                 return None;
             }
-            let measured = Canvas::new(1, 1).map(|probe| {
-                let previous = SelectObject(probe.dc, font);
-                let mut size = SIZE::default();
-                GetTextExtentPoint32W(probe.dc, text.as_ptr(), text.len() as i32, &mut size);
-                SelectObject(probe.dc, previous);
-                size.cx
-            });
+            let measured = if text.is_empty() {
+                Some(0)
+            } else {
+                Canvas::new(1, 1).map(|probe| {
+                    let previous = SelectObject(probe.dc, font);
+                    let mut size = SIZE::default();
+                    GetTextExtentPoint32W(probe.dc, text.as_ptr(), text.len() as i32, &mut size);
+                    SelectObject(probe.dc, previous);
+                    size.cx
+                })
+            };
             DeleteObject(font);
             text.zeroize();
             measured
