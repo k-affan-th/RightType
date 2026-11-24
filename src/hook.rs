@@ -1957,8 +1957,9 @@ fn offer_completion(
     prev: Option<Completion>,
     prev_seq: u64,
     active_layout: Option<policy::InputLayout>,
+    mods_held: bool,
 ) {
-    if crate::focus::is_password_field() || unsafe { chord_modifier_held() } {
+    if crate::focus::is_password_field() || (mods_held && unsafe { chord_modifier_held() }) {
         if prev.is_some() && crate::overlay::show_seq() == prev_seq {
             crate::overlay::dismiss();
         }
@@ -2032,23 +2033,22 @@ fn offer_completion_step_seq(
         }
         let raw = st.buf.current();
         if is_en_ch {
-            if raw.len() < 3
-                || !raw.bytes().all(|b| b.is_ascii_lowercase())
-                || unsafe { caps_on() }
-                || righttype::secret::is_secret_token(raw)
-            {
+            if raw.len() < 3 || !raw.bytes().all(|b| b.is_ascii_lowercase()) {
                 return None;
             }
         } else if raw.len() < 9 || !raw.chars().all(|c| ('\u{0E01}'..='\u{0E4E}').contains(&c)) {
+            return None;
+        }
+        // Re-check every advance against the >= 5 remaining characters and
+        // single-candidate rules; typing past the threshold drops the offer.
+        let next_rest = dict::completion_for(raw, dict::english(), dict::thai())?;
+        if is_en_ch && (unsafe { caps_on() } || righttype::secret::is_secret_token(raw)) {
             return None;
         }
         match SNIPPETS.try_read() {
             Ok(list) if !righttype::snippets::starts_a_trigger(&list, raw, layout) => {}
             _ => return None,
         }
-        // Re-check every advance against the >= 5 remaining characters and
-        // single-candidate rules; typing past the threshold drops the offer.
-        let next_rest = dict::completion_for(raw, dict::english(), dict::thai())?;
         Some((
             zeroize::Zeroizing::new(format!("→ {raw}{next_rest}  ·  Tab")),
             next_rest,
@@ -2802,6 +2802,21 @@ fn set_undo(injected_len: usize, restore_text: &str, kind: UndoKind) {
         created_at: Instant::now(),
     });
     STATE.with(|s| s.borrow_mut().undo = record);
+}
+
+/// Promote a live mid-token TH->EN undo record when its trailing boundary key
+/// (`Space`/`Enter`/`Tab`) passes through to the app, so Undo deletes the
+/// trailing boundary character as well as the replacement.
+fn promote_live_english_undo_on_boundary(vk: u16) {
+    STATE.with(|s| {
+        if let Some(u) = s.borrow_mut().undo.as_mut() {
+            if u.kind == UndoKind::AutoMidToken {
+                u.injected_len += 1;
+                u.restore_text.push(boundary_literal(vk));
+                u.kind = UndoKind::AutoWord;
+            }
+        }
+    });
 }
 
 /// A fix RightType made here was taken back. Enough of them in one app
@@ -5209,7 +5224,18 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // window: the record counts characters from the end, so replaying it now
     // would delete what was just typed instead of what we changed.
     if matches!(key, Key::Char(_) | Key::Backspace | Key::Boundary) {
-        STATE.with(|s| s.borrow_mut().undo = None);
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            let keep_live_en = key == Key::Boundary
+                && st.mark == TokenMark::LiveEnglish
+                && st
+                    .undo
+                    .as_ref()
+                    .is_some_and(|u| u.kind == UndoKind::AutoMidToken);
+            if !keep_live_en {
+                st.undo = None;
+            }
+        });
     }
     // A caret move by key, with a live reading still shown: judged now, while
     // the typed keys are still known (the buffer is reset just below).
@@ -5439,6 +5465,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     prev_completion.0.take(),
                     prev_completion.1,
                     input_layout,
+                    false,
                 );
             }
         }
@@ -5503,6 +5530,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     }
     if mark == TokenMark::LiveEnglish {
+        promote_live_english_undo_on_boundary(vk);
         let seed_run = STATE.with(|s| s.borrow_mut().seed.observe_candidate(&word, None));
         remember_as_shown(&word, vk, true);
         if remembers_lines() {
@@ -6228,12 +6256,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             && vk == VK_SPACE.0
             && mark == TokenMark::Plain
             && matches!(mode_now, Mode::Auto | Mode::Suggest)
-            && !caps_on()
             && !crate::focus::completes_inline()
-            && !current_app().is_some_and(|e| righttype::code::is_code_editor(&e))
-            && ENGINE.with(|engine| {
-                engine.borrow().domain.current_domain() & righttype::domain::DOMAIN_TERMINAL == 0
-            })
         {
             if let Some(layout) = active_layout {
                 hold_other_reading(&word, layout, vk);
@@ -6506,7 +6529,12 @@ unsafe fn hold_other_reading(word: &str, layout: policy::InputLayout, vk: u16) {
     }
     let found = STATE.with(|s| {
         let st = s.borrow();
-        if st.seed.guarding() {
+        if st.seed.guarding()
+            || st
+                .app_exe
+                .as_deref()
+                .is_some_and(righttype::code::is_code_editor)
+        {
             return None;
         }
         let (previous, contexts): (Option<&str>, &[policy::OfferContext]) = match layout {
@@ -6516,6 +6544,13 @@ unsafe fn hold_other_reading(word: &str, layout: policy::InputLayout, vk: u16) {
             policy::InputLayout::UsQwerty => (st.recent.number_before(), &[AfterNumber]),
         };
         let previous = previous?;
+        if caps_on()
+            || ENGINE.with(|engine| {
+                engine.borrow().domain.current_domain() & righttype::domain::DOMAIN_TERMINAL != 0
+            })
+        {
+            return None;
+        }
         contexts.iter().find_map(|&context| {
             policy::alternative_reading(Some(previous), word, context, dict::english(), dict::thai())
                 .map(|edit| (edit, context))
@@ -6667,7 +6702,7 @@ fn reads_after_number(word: &str) -> bool {
 /// Only at a Space, only the one word directly after the number, never in a
 /// field that completes inline, never under the seed guard.
 unsafe fn apply_after_number_boundary(word: &str, vk: u16) -> bool {
-    if vk != VK_SPACE.0 || caps_on() || crate::focus::completes_inline() {
+    if vk != VK_SPACE.0 || crate::focus::completes_inline() {
         return false;
     }
     let found = STATE.with(|s| {
@@ -6676,6 +6711,9 @@ unsafe fn apply_after_number_boundary(word: &str, vk: u16) -> bool {
             return None;
         }
         let number = st.recent.number_before()?;
+        if caps_on() {
+            return None;
+        }
         policy::after_number_reading(word, dict::english(), dict::thai())
             .map(|reading| (number.to_string(), reading))
     });
@@ -8795,6 +8833,33 @@ mod tests {
             assert_eq!(undo.injected_len, 5);
             assert_eq!(undo.restore_text, "้ำสสน");
             assert!(matches!(undo.kind, super::UndoKind::AutoMidToken));
+        });
+    }
+
+    #[test]
+    fn live_english_boundary_promotes_mid_token_undo_to_auto_word() {
+        let committed =
+            super::commit_live_english_with("แนพพำแะ", "correct", |prefix, text| {
+                assert_eq!(prefix, "แนพพำแ");
+                assert_eq!(text, "correct");
+                crate::inject::LiveEdit::Applied
+            });
+        assert!(committed);
+        STATE.with(|state| {
+            let state = state.borrow();
+            assert!(state.mark == super::TokenMark::LiveEnglish);
+            assert!(state
+                .undo
+                .as_ref()
+                .is_some_and(|u| u.kind == super::UndoKind::AutoMidToken));
+        });
+        super::promote_live_english_undo_on_boundary(super::VK_SPACE.0);
+        STATE.with(|state| {
+            let state = state.borrow();
+            let undo = state.undo.as_ref().unwrap();
+            assert_eq!(undo.injected_len, 8);
+            assert_eq!(undo.restore_text, "แนพพำแะ ");
+            assert!(matches!(undo.kind, super::UndoKind::AutoWord));
         });
     }
 

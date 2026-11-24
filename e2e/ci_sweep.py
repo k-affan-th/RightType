@@ -495,7 +495,6 @@ def caret_list(t):
         tap(0x28)  # Shapes, boxes & arrows group
     tap(ENTER)
     tap(ENTER)  # Shapes
-    tap(ENTER)
     time.sleep(0.6)
     tap(0x22)  # Page Down
     tap(ENTER)
@@ -1333,6 +1332,9 @@ class Notepad(fs.Target):
         self.hwnd = self.win.handle
         kinds = sorted({d.element_info.class_name for d in self.win.descendants()})
         print(f"notepad window classes: {kinds}", flush=True)
+        if "RichEditD2DPT" in kinds:
+            self.close()
+            raise SkipTarget("notepad.exe opened Windows 11 Store Notepad (covered by notepad11)")
 
     def focus(self):
         self.win.set_focus()
@@ -1394,7 +1396,15 @@ class Word(fs.Target):
         if not self.win:
             raise SystemExit("Word did not open a window")
         self.hwnd = self.win.handle
-        time.sleep(2)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if any(
+                d.element_info.control_type in ("Document", "Edit")
+                for d in self.win.descendants()
+            ):
+                break
+            time.sleep(0.3)
+        time.sleep(1.5)
 
     def focus(self):
         self.win.set_focus()
@@ -1984,8 +1994,9 @@ def report_has_no_typed_text(target, results):
     # "opened" — the report says "shown as sent" of its own).
     answers = {"yes", "no", "True", "False", "kept", "shown", "opened"}
     # Words of RightType's own report messages ("put back to the keys"):
-    # the typo check types `teh` for "the".
-    own = {"the"}
+    # the typo check types `teh` for "the"; "100" is the hook timing histogram
+    # bucket ("99% < 100.0 ms") collided against `number typed on Thai: 100`.
+    own = {"the", "100"}
     words = {w for _, name, _, got, expect in results if "clipboard" not in name
              and got not in answers and expect not in answers
              for w in (got + " " + expect).split() if len(w) >= 3 and w not in own}

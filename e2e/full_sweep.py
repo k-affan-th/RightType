@@ -426,7 +426,10 @@ def ui_sweep():
     w = find_window("Welcome to RightType")
     check("ui", "welcome window on first run", str(w is not None), "True")
     if w:
-        texts = " | ".join(c.window_text() for c in w.descendants(control_type="Text"))
+        texts = " | ".join(
+            c.window_text() for c in w.descendants()
+            if c.element_info.control_type in ("Text", "Image")
+        )
         check("ui", "welcome lists the Ctrl+CapsLock hotkey", str("Ctrl + CapsLock" in texts), "True")
         btn = [b for b in w.descendants(control_type="Button") if "start" in b.window_text().lower()]
         if btn:
@@ -435,6 +438,7 @@ def ui_sweep():
         check("ui", "Get started marks onboarded", config_value("onboarded"), "true")
 
     # Settings: every change applies and is saved at once (no Apply button).
+    write_config(mode="manual", learn=False, onboarded=True)
     RT = start_rt({"RIGHTTYPE_SHOW": "settings"})
     w = find_window("RightType — Settings")
     check("ui", "settings window opens", str(w is not None), "True")
@@ -451,9 +455,13 @@ def ui_sweep():
             learn.click()
             time.sleep(1.0)
         check("ui", "toggling learning saves it", config_value("learn"), "true")
-        w.child_window(title_re="Keyboard and shortcuts|แป้นและปุ่มลัด", control_type="RadioButton").click()
+        [r for r in w.descendants(control_type="RadioButton")
+         if r.window_text() in ("Keyboard and shortcuts", "แป้นและปุ่มลัด")][0].click()
         time.sleep(0.5)
-        keys = [t.window_text() for t in w.descendants(control_type="Text")]
+        keys = [
+            t.window_text() for t in w.descendants()
+            if t.element_info.control_type in ("Text", "Image")
+        ]
         check("ui", "hotkeys page lists Ctrl + CapsLock", str(any("Ctrl + CapsLock" in k for k in keys)), "True")
         w.close()
         time.sleep(1.0)
