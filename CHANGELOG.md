@@ -2,14 +2,21 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [2.7.0] — 2026-11-10
+## [2.7.0] — 2026-11-24
 
-- **Autonomous Zero-Friction Input Engine**: Complete four-subsystem autonomous pipeline (`momentum`, `domain`, `decoder`, `syncer`) wired directly into the live keyboard hook. Manual language switching becomes obsolete.
-- **Asymmetric Leaky Momentum & Technical Fast-Track**: Sliding 5-token momentum tracker with 50% boundary decay and instant $O(\log N)$ bypass for universal technical terms (`API`, `PR`, `id`, `Docker`, `Git`, `SQL`).
-- **Hierarchical Domain Context Awareness**: Lock-free `AtomicU32` domain classifier ($\le 5$ ns) adapting automatically to L1 process names (`code.exe`, `cursor.exe`, `line.exe`), L2 window titles, and L3 phrase co-occurrence without single-word overfitting.
-- **Speculative Dual-Hypothesis Decoder**: Enforces Deferred Boundary Invariants (zero mid-word jitter/flickering) and Hard Orthotactic Invariants (instant recovery on impossible Thai character sequences).
-- **In-Flight Key Quenching**: Captures and translates physical keystrokes arriving during asynchronous Windows layout transitions (20–50 ms), eliminating dropped or garbled keys at 120+ WPM.
-- **Modern Windows 11 Fluent Settings UI**: Redesigned with Mica Dark/Light palettes, 12px rounded cards, modern capsule toggle switches, Autonomous Engine Hero Banner, Interactive Live Typing Playground, and real-time Impact Metrics Dashboard.
+### Added
+
+- **Liquid-Ink word effects & soft tactile sound**: Animated visual confirmation directly on each corrected word (`Underline`, `Highlight`, `Fade`, `Wipe`, `Shine`, and Lab `Chip`, with configurable effect and click/offer sound).
+- **Cursor capsule system & feedback levels**: Unified `Minimal` / `Normal` / `Detailed` feedback levels with concentric `Glow` and `Glass` capsules, actionable offers (`Tab`), concise password-field indicators (`ไทย`, `EN · CAPS`, `ไทย · CAPS`), and DPI-aware cursor clearance.
+- **Alternative-reading offers & held-offer replay**: Ambiguous-key and lookback/number-follow suggestions can be accepted without breaking continuous typing; held keys are queued cleanly in field order.
+- **Names anywhere & Finish long words**: Recognizes proper names typed on the wrong layout across Thai and English, and completes partially typed long words (enabled by default for new installs).
+- **Remember lines & Fix this field giveback**: Optional remembered-line suggestions (`Remember lines`, off by default, viewable and clearable per item) and single-word giveback after *Fix this field*.
+- **Redesigned 8-page resizable Settings UI**: Stack layout with Looped Thai UI typography, OKLCH-derived accent templates and custom hue contrast guarantees, interactive effect preview, High Contrast support, keyboard health checks, and a streamlined tray menu.
+
+### Improved
+
+- **Zero-space bilingual recovery & keycap-physics healing**: Handles code-switched Thai/English runs without spaces, technical/scientific units, and single-key adjacent slips across US/UK QWERTY, Dvorak, Colemak, Kedmanee, Pattachote, and Manoonchai.
+- **Flicker-free Chromium selection replacement**: Replaces completed words in a single batch in supported Chromium/Electron inputs while falling back safely in Google Docs, terminals, and password fields.
 
 ## [2.6.9] — 2026-11-10
 
