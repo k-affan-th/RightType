@@ -36,6 +36,11 @@ pub const FIGURE_GAP: i32 = 10;
 pub const WARN_PAD_X: i32 = 14;
 pub const WARN_PAD_Y: i32 = 10;
 pub const WARN_OUTER_GAP: i32 = 6;
+pub const CARD_PAD_X: i32 = 14;
+pub const CARD_PAD_Y: i32 = 12;
+pub const CARD_OUTER_GAP: i32 = 6;
+pub const ICON_TILE_BASE: i32 = 34;
+pub const ICON_TILE_GAP: i32 = 12;
 pub const ADV_HEADER_MIN_H: i32 = 44;
 pub const SEG_PAD: i32 = 2;
 pub const SEG_MIN_OPT_W: i32 = 44;
@@ -102,6 +107,12 @@ pub enum BandKind {
     MoreBar,
     /// Rounded attention fill behind a warning row.
     Warning,
+    /// Rounded subtle card (`bg` fill + 1 px hairline border) behind an informational/summary row.
+    Card,
+    /// Leading rounded 34x34 icon tile (`tag` identifies icon + tone).
+    IconTile,
+    /// Right-aligned pill status badge (`tag` identifies label + tone).
+    Badge,
     /// Rounded `bg` band holding a visual Figure (`tag` identifies the figure spec).
     Figure,
     /// Segmented control outer box behind radio buttons.
@@ -165,6 +176,12 @@ pub struct RowSpec {
     pub control: Option<RowControl>,
     pub figure: Option<FigureSlot>,
     pub warning: bool,
+    pub card: bool,
+    pub icon_tag: Option<u16>,
+    pub badge_tag: Option<u16>,
+    pub badge_w: i32,
+    pub right_col_min: Option<i32>,
+    pub stack_control: bool,
     pub divider: bool,
 }
 
@@ -179,6 +196,12 @@ impl RowSpec {
             control: None,
             figure: None,
             warning: false,
+            card: false,
+            icon_tag: None,
+            badge_tag: None,
+            badge_w: 84,
+            right_col_min: None,
+            stack_control: false,
             divider: true,
         }
     }
@@ -208,6 +231,35 @@ impl RowSpec {
 
     pub fn warning(mut self, on: bool) -> Self {
         self.warning = on;
+        self
+    }
+
+    pub fn card(mut self, on: bool) -> Self {
+        self.card = on;
+        if on {
+            self.divider = false;
+        }
+        self
+    }
+
+    pub fn icon(mut self, tag: u16) -> Self {
+        self.icon_tag = Some(tag);
+        self
+    }
+
+    pub fn badge(mut self, tag: u16, width: i32) -> Self {
+        self.badge_tag = Some(tag);
+        self.badge_w = width;
+        self
+    }
+
+    pub fn right_col(mut self, width: i32) -> Self {
+        self.right_col_min = Some(width);
+        self
+    }
+
+    pub fn stack_control(mut self, on: bool) -> Self {
+        self.stack_control = on;
         self
     }
 
@@ -501,39 +553,95 @@ impl<'a> State<'a> {
         let ts = self.cfg.text_scale;
         if spec.warning {
             self.y += WARN_OUTER_GAP;
+        } else if spec.card {
+            self.y += CARD_OUTER_GAP;
         }
         let row_top = self.y;
-        let pad_x = if spec.warning { WARN_PAD_X } else { 0 };
-        let pad_top = if spec.warning { WARN_PAD_Y } else { ROW_PAD_TOP };
+        let pad_x = if spec.warning {
+            WARN_PAD_X
+        } else if spec.card {
+            CARD_PAD_X
+        } else {
+            0
+        };
+        let pad_top = if spec.warning {
+            WARN_PAD_Y
+        } else if spec.card {
+            CARD_PAD_Y
+        } else {
+            ROW_PAD_TOP
+        };
         let pad_bottom = if spec.warning {
             WARN_PAD_Y
+        } else if spec.card {
+            CARD_PAD_Y
         } else {
             ROW_PAD_BOTTOM
         };
         let row_x = self.content_x + pad_x;
         let row_w = (self.content_w - 2 * pad_x).max(80);
-        let has_ctl = spec.control.is_some();
 
-        let row_stacked =
-            self.stacked || (has_ctl && (row_w - self.cfg.col_gap - self.right_col) < 80);
-        let text_w = if row_stacked || !has_ctl {
-            row_w
+        let has_icon = spec.icon_tag.is_some();
+        let icon_sz = if has_icon {
+            scale_text(ICON_TILE_BASE, ts).clamp(32, 42)
         } else {
-            (row_w - self.cfg.col_gap - self.right_col).max(80)
+            0
+        };
+        let icon_reserve = if has_icon {
+            icon_sz + ICON_TILE_GAP
+        } else {
+            0
+        };
+        let text_x = row_x + icon_reserve;
+        let text_max_w = (row_w - icon_reserve).max(80);
+
+        let has_ctl = spec.control.is_some();
+        let has_badge = !has_ctl && spec.badge_tag.is_some();
+
+        let row_rcol = if has_ctl {
+            let mut eff = self.right_col;
+            if let Some(req) = spec.right_col_min {
+                let req_scaled = scale_text(req, ts);
+                let max_fit = text_max_w - self.cfg.col_gap - 160;
+                if max_fit >= self.right_col {
+                    eff = req_scaled.max(self.right_col).min(max_fit);
+                }
+            }
+            eff
+        } else if has_badge {
+            scale_text(spec.badge_w.max(56), ts).min(text_max_w / 2)
+        } else {
+            0
+        };
+
+        let row_stacked = if has_ctl && spec.stack_control {
+            true
+        } else if has_ctl || has_badge {
+            self.stacked || (text_max_w - self.cfg.col_gap - row_rcol) < 80
+        } else {
+            false
+        };
+        let text_w = if row_stacked || (!has_ctl && !has_badge) {
+            text_max_w
+        } else {
+            (text_max_w - self.cfg.col_gap - row_rcol).max(80)
         };
 
         let inner_top = row_top + pad_top;
         let (_, raw_th) = (self.measure)(spec.title, text_w);
         let th = raw_th.max(scale_text(18, ts));
-        let title_slot_h = if has_ctl && !row_stacked {
+        let mut title_slot_h = if (has_ctl || has_badge) && !row_stacked {
             th.max(scale_text(TITLE_MIN_H_BASE, ts))
         } else {
             th
         };
+        if has_icon && spec.sub.is_none() && spec.more_btn.is_none() {
+            title_slot_h = title_slot_h.max(icon_sz);
+        }
         let title_y = inner_top + (title_slot_h - th).max(0) / 2;
         self.placed.push(Placed {
             id: spec.title,
-            rc: (row_x, title_y, text_w, th),
+            rc: (text_x, title_y, text_w, th),
         });
         let mut text_bottom = inner_top + title_slot_h;
 
@@ -544,10 +652,11 @@ impl<'a> State<'a> {
                 .max(scale_text(18, ts));
             self.placed.push(Placed {
                 id: sub_id,
-                rc: (row_x, sub_y, text_w, sh),
+                rc: (text_x, sub_y, text_w, sh),
             });
             text_bottom = sub_y + sh;
         }
+        let block_h = (text_bottom - inner_top).max(icon_sz);
 
         if let Some(btn_id) = spec.more_btn {
             let btn_y = text_bottom + MORE_BTN_GAP;
@@ -556,14 +665,14 @@ impl<'a> State<'a> {
             let bh = mh.max(MORE_BTN_MIN_H);
             self.placed.push(Placed {
                 id: btn_id,
-                rc: (row_x, btn_y, bw, bh),
+                rc: (text_x, btn_y, bw, bh),
             });
             text_bottom = btn_y + bh;
         }
 
         if let Some(mb_id) = spec.more_body {
             if spec.more_open {
-                let mb_x = row_x + MORE_INDENT;
+                let mb_x = text_x + MORE_INDENT;
                 let mb_w = (text_w - MORE_INDENT).max(40);
                 let mb_y = text_bottom + MORE_BODY_GAP;
                 let mh = (self.measure)(mb_id, mb_w)
@@ -575,7 +684,7 @@ impl<'a> State<'a> {
                 });
                 self.bands.push(Band {
                     kind: BandKind::MoreBar,
-                    rc: (row_x, mb_y, 2, mh),
+                    rc: (text_x, mb_y, 2, mh),
                     tag: mb_id,
                 });
                 text_bottom = mb_y + mh;
@@ -584,8 +693,42 @@ impl<'a> State<'a> {
             }
         }
 
+        if let Some(itag) = spec.icon_tag {
+            let tile_y = inner_top + ((block_h - icon_sz) / 2).clamp(0, scale_text(8, ts));
+            self.bands.push(Band {
+                kind: BandKind::IconTile,
+                rc: (row_x, tile_y, icon_sz, icon_sz),
+                tag: itag,
+            });
+            text_bottom = text_bottom.max(tile_y + icon_sz);
+        }
+
         let ctl_bottom = match &spec.control {
-            None => text_bottom,
+            None => {
+                if let Some(btag) = spec.badge_tag {
+                    let bh = scale_text(22, ts).max(22);
+                    if row_stacked {
+                        let by = text_bottom + STACK_CTL_GAP;
+                        self.bands.push(Band {
+                            kind: BandKind::Badge,
+                            rc: (text_x, by, row_rcol.min(text_max_w), bh),
+                            tag: btag,
+                        });
+                        by + bh
+                    } else {
+                        let bx = row_x + row_w - row_rcol;
+                        let by = inner_top + (title_slot_h.max(bh) - bh) / 2;
+                        self.bands.push(Band {
+                            kind: BandKind::Badge,
+                            rc: (bx, by, row_rcol, bh),
+                            tag: btag,
+                        });
+                        by + bh
+                    }
+                } else {
+                    text_bottom
+                }
+            }
             Some(RowControl::Segment { ids, .. }) | Some(RowControl::InlineGroup { ids, .. })
                 if ids.is_empty() =>
             {
@@ -595,7 +738,9 @@ impl<'a> State<'a> {
                 let (ctl_x, ctl_y, ctl_avail_w, align_right) = if row_stacked {
                     (row_x, text_bottom + STACK_CTL_GAP, row_w, false)
                 } else {
-                    let rw = self.right_col.min(row_w - text_w - self.cfg.col_gap).max(80);
+                    let rw = row_rcol
+                        .min(row_w - icon_reserve - text_w - self.cfg.col_gap)
+                        .max(80);
                     (row_x + row_w - rw, inner_top, rw, true)
                 };
                 match ctl {
@@ -654,7 +799,7 @@ impl<'a> State<'a> {
         };
 
         let natural_bottom = after_fig + pad_bottom;
-        let row_bottom = if spec.figure.is_none() && !spec.warning {
+        let row_bottom = if spec.figure.is_none() && !spec.warning && !spec.card {
             natural_bottom.max(row_top + MIN_ROW_H)
         } else {
             natural_bottom
@@ -667,6 +812,13 @@ impl<'a> State<'a> {
                 tag: spec.title,
             });
             self.y = row_bottom + WARN_OUTER_GAP;
+        } else if spec.card {
+            self.bands.push(Band {
+                kind: BandKind::Card,
+                rc: (self.content_x, row_top, self.content_w, row_bottom - row_top),
+                tag: spec.title,
+            });
+            self.y = row_bottom + CARD_OUTER_GAP;
         } else {
             self.y = row_bottom;
             if spec.divider {

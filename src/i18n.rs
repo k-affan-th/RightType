@@ -932,6 +932,40 @@ texts! {
     SubEnterGuard => "Holds Enter if the message looks typed on the wrong keyboard.", "พักปุ่ม Enter เมื่อข้อความดูเหมือนพิมพ์ผิดแป้น";
     RowThaiWordDelete => "Ctrl+Backspace deletes one Thai word", "Ctrl+Backspace ลบทีละคำไทย";
     SubThaiWordDelete => "Deletes a whole Thai word instead of one character or whole run.", "ลบทีละคำไทยแทนที่จะลบทีละตัวอักษรหรือทั้งประโยค";
+    StateHelpMessageOne => "1 message in this session, kept in memory only", "รอบนี้มี 1 ข้อความ เก็บในหน่วยความจำเท่านั้น";
+    BadgeOk => "All good", "ปกติ";
+    BadgeOffline => "Offline", "ออฟไลน์";
+    BadgeLocalOnly => "On this PC", "เฉพาะเครื่องนี้";
+    BadgeZeroLog => "Zero log", "ไม่เก็บประวัติ";
+    BadgeDefault => "Recommended", "แนะนำ";
+    BtnListening => "Press a key...", "กดปุ่มที่ต้องการ...";
+    PlaceholderWord => "Type a word to remember...", "พิมพ์คำที่ต้องการให้จำ...";
+    PlaceholderTrigger => "Short text, e.g. /addr", "คำย่อ เช่น /addr";
+    EmptyLearnedTitle => "No saved words yet", "ยังไม่มีคำที่จำไว้";
+    EmptyLearnedSub => "Words RightType adjusts for you appear here.", "คำที่คุณพิมพ์บ่อยหรือปรับแก้จะปรากฏที่นี่";
+    EmptyPhrasesTitle => "No protected phrases yet", "ยังไม่มีวลีที่ปกป้องไว้";
+    EmptyPhrasesSub => "Add names or phrases RightType should never change.", "เพิ่มชื่อเฉพาะหรือวลีที่ไม่ต้องการให้ RightType แก้";
+    EmptySnippetsTitle => "No snippets yet", "ยังไม่มีข้อความด่วน";
+    EmptySnippetsSub => "Create a short trigger like /addr to expand full text.", "สร้างคำย่อ เช่น /addr เพื่อขยายเป็นข้อความเต็ม";
+    EmptyActivityTitle => "No recent activity", "ยังไม่มีประวัติการทำงาน";
+    EmptyActivitySub => "Fixes, switches, and system checks appear here.", "การแก้คำ สลับแป้น และผลตรวจระบบจะแสดงที่นี่";
+    AppsModeHeading => "Mode in this app", "โหมดในแอปนี้";
+    FigSpellingOnNote => "fixed for you", "แก้คำผิดให้";
+    FigSpellingOffNote => "left as typed", "คงเดิมตามที่พิมพ์";
+    FigAddrOnNote => "fixes to Latin", "แก้เว็บและตัวเลขให้ถูก";
+    FigAddrOffNote => "stays as typed", "คงตามแป้นที่พิมพ์";
+    FigBracketOnNote => "closes pair", "เติมวงเล็บคู่ให้อัตโนมัติ";
+    FigBracketOffNote => "typed once", "พิมพ์เฉพาะข้างซ้าย";
+    FigCompleteOnNote => "Tab completes", "กด Tab เติมคำจนจบ";
+    FigCompleteOffNote => "wait until done", "รอพิมพ์จบคำ";
+    FigPwTagOnNote => "shows pause badge", "แสดงป้ายพักชั่วคราว";
+    FigPwTagOffNote => "pauses quietly", "หยุดเงียบ ๆ ไม่มีป้าย";
+    FigCapsTapNote => "switches language", "แตะเพื่อสลับภาษา";
+    FigCapsHoldNote => "toggles Caps Lock", "กดค้างเป็น Caps Lock";
+    FigCapsOffNote => "plain Caps Lock", "ใช้เป็น Caps Lock ปกติ";
+    FigCapsDisNote => "turned off", "ปิดใช้งาน";
+    HealthAllOkTitle => "Everything is ready", "ทุกอย่างพร้อมใช้งาน";
+    HealthIssuesTitle => "{n} items need attention", "มี {n} รายการที่ควรตรวจ";
 }
 
 /// `key` in the current interface language.

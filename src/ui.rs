@@ -22,9 +22,9 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use righttype::motion;
+use righttype::motion::{self, ScrollPhysics, Spring, SpringParams};
 use righttype::theme::{self, type_scale, AccentTemplate, ThemeTokens};
 use righttype::ui_layout::{Band, BandKind, LayoutResult, RuleLine};
 
@@ -32,7 +32,7 @@ use native_windows_gui as nwg;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmFlush, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -72,14 +72,14 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
     DispatchMessageW, EndDeferWindowPos, GetClientRect, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, KillTimer,
-    LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetLayeredWindowAttributes,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE,
-    HMENU, IDC_ARROW, LWA_ALPHA, MINMAXINFO, MSG, SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
-    SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindow, KillTimer,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+    GWL_EXSTYLE, GWL_STYLE, HMENU, IDC_ARROW, LWA_ALPHA, MINMAXINFO, MSG, SET_WINDOW_POS_FLAGS,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
     WS_EX_CONTROLPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_POPUP,
     WS_THICKFRAME,
 };
@@ -132,6 +132,9 @@ pub struct Palette {
     /// Error text/icon and row background.
     pub danger: Rgb,
     pub danger_fill: Rgb,
+    /// Success text/icon and status fill.
+    pub success: Rgb,
+    pub success_fill: Rgb,
     /// Hyperlink text ("More", links).
     pub link: Rgb,
     /// Secondary buttons.
@@ -172,6 +175,8 @@ impl Palette {
             attention_fill: t.attention_fill,
             danger: t.danger,
             danger_fill: t.danger_fill,
+            success: t.success,
+            success_fill: t.success_fill,
             link: t.ink,
             button: t.surface,
             button_hover: t.hover,
@@ -429,6 +434,8 @@ fn contrast_palette() -> Palette {
         attention_fill: window,
         danger: text,
         danger_fill: window,
+        success: hi,
+        success_fill: window,
         link: sys_rgb(COLOR_HOTLIGHT),
         button: btn_face,
         button_hover: btn_face,
@@ -993,6 +1000,9 @@ pub fn redraw_all(hwnd: HWND) {
     use windows::Win32::Graphics::Gdi::{
         RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE,
     };
+    if let Some(s) = find_surface(hwnd) {
+        s.invalidate_canvas_cache();
+    }
     unsafe {
         let _ = RedrawWindow(
             hwnd,
@@ -1170,6 +1180,11 @@ impl Gfx {
 
     /// Fill a rounded rectangle; coordinates are device pixels, `r` too.
     pub fn fill_round(&self, rc: RECT, r: f32, color: Rgb) {
+        self.fill_round_alpha(rc, r, color, 255);
+    }
+
+    /// Fill a rounded rectangle with explicit 0..=255 alpha; coordinates are device pixels.
+    pub fn fill_round_alpha(&self, rc: RECT, r: f32, color: Rgb, alpha: u8) {
         unsafe {
             let path = Self::path(
                 rc.left as f32,
@@ -1179,7 +1194,8 @@ impl Gfx {
                 r,
             );
             let mut brush: *mut GpSolidFill = std::ptr::null_mut();
-            GdipCreateSolidFill(argb(color), &mut brush);
+            let col = ((alpha as u32) << 24) | (color & 0x00FF_FFFF);
+            GdipCreateSolidFill(col, &mut brush);
             GdipFillPath(self.g, brush as *mut GpBrush, path);
             GdipDeleteBrush(brush as *mut GpBrush);
             GdipDeletePath(path);
@@ -1365,6 +1381,105 @@ fn label_with_icon(
         font,
         color,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+}
+
+    /// Colour tint role for icon tiles and status badges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Attention,
+}
+
+/// Paint a rounded 34x34 leading icon tile inside `rc` using already-loaded surface fonts.
+pub fn paint_icon_tile(g: &Gfx, hdc: HDC, rc: RECT, icon: char, tone: Tone, fonts: &Fonts) {
+    let p = pal();
+    let hc = is_high_contrast();
+    let r = pxf(theme::radii::CONTROL as f32);
+    let (fill_col, border_col, fg_col) = if hc {
+        (
+            p.surface,
+            Some(p.border),
+            match tone {
+                Tone::Accent | Tone::Success => p.accent,
+                _ => p.text,
+            },
+        )
+    } else {
+        match tone {
+            Tone::Neutral => (p.inset, Some(p.hairline), p.text_dim),
+            Tone::Accent => (p.wash, None, p.accent),
+            Tone::Success => (p.success_fill, None, p.success),
+            Tone::Attention => (p.attention_fill, None, p.attention),
+        }
+    };
+    if let Some(edge) = border_col {
+        g.fill_round(rc, r, edge);
+        let d = px(1).max(1);
+        g.fill_round(inset(rc, d), (r - d as f32).max(2.0), fill_col);
+    } else {
+        g.fill_round(rc, r, fill_col);
+    }
+    if icon != '\0' {
+        if let Some(font) = fonts.icons {
+            text(
+                hdc,
+                &icon.to_string(),
+                rc,
+                font,
+                fg_col,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+    }
+}
+
+/// Paint a compact pill status badge inside `rc`.
+pub fn paint_badge(g: &Gfx, hdc: HDC, rc: RECT, label: &str, tone: Tone, fonts: &Fonts) {
+    if label.is_empty() || rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+    let p = pal();
+    let hc = is_high_contrast();
+    let r = (rc.bottom - rc.top) as f32 / 2.0;
+    let (fill_col, border_col, fg_col) = if hc {
+        (
+            p.surface,
+            Some(p.border),
+            match tone {
+                Tone::Accent | Tone::Success => p.accent,
+                _ => p.text,
+            },
+        )
+    } else {
+        match tone {
+            Tone::Neutral => (p.inset, Some(p.hairline), p.text_dim),
+            Tone::Accent => (p.wash, None, p.accent),
+            Tone::Success => (p.success_fill, None, p.success),
+            Tone::Attention => (p.attention_fill, None, p.attention),
+        }
+    };
+    if let Some(edge) = border_col {
+        g.fill_round(rc, r, edge);
+        let d = px(1).max(1);
+        g.fill_round(inset(rc, d), (r - d as f32).max(2.0), fill_col);
+    } else {
+        g.fill_round(rc, r, fill_col);
+    }
+    let text_rc = RECT {
+        left: rc.left + px(6),
+        right: (rc.right - px(6)).max(rc.left + px(6)),
+        ..rc
+    };
+    text(
+        hdc,
+        label,
+        text_rc,
+        fonts.caption_strong,
+        fg_col,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 }
 
@@ -1773,6 +1888,8 @@ pub struct Control {
     bg: Rgb,
     /// 0 = shown on every page.
     page: u8,
+    /// Segment radio group id (non-zero for [`Kind::Segment`]).
+    seg_group: u16,
     /// Hidden inside a collapsed "More" or "Advanced" fold.
     hidden: bool,
     /// Where it sits, in 96-DPI units (re-scaled on a DPI change).
@@ -1792,28 +1909,113 @@ type MenuPickHandler = Rc<dyn Fn(u16, usize)>;
 /// `(control_id, (x, y, w, h))` in 96-DPI logical units.
 pub type ControlRect96 = (u16, (i32, i32, i32, i32));
 
-#[derive(Clone, Copy)]
-struct AnimTrack {
-    start: std::time::Instant,
-    from: f32,
-    to: f32,
-    duration_ms: u32,
+const WM_APP_VSYNC: u32 = 0x8052;
+const VSYNC_FALLBACK_FRAME: std::time::Duration = std::time::Duration::from_micros(6944);
+
+struct VsyncTarget {
+    hwnd_raw: isize,
+    pending: Arc<AtomicBool>,
 }
 
-impl AnimTrack {
-    fn value(self) -> f32 {
-        let elapsed = self.start.elapsed().as_millis() as u32;
-        if elapsed >= self.duration_ms || self.duration_ms == 0 {
-            self.to
-        } else {
-            let t = elapsed as f32 / self.duration_ms as f32;
-            let e = motion::ease_move(t);
-            self.from + (self.to - self.from) * e
+struct VsyncBus {
+    targets: Mutex<Vec<VsyncTarget>>,
+    cv: Condvar,
+    started: OnceLock<()>,
+}
+
+static VSYNC_BUS: VsyncBus = VsyncBus {
+    targets: Mutex::new(Vec::new()),
+    cv: Condvar::new(),
+    started: OnceLock::new(),
+};
+
+fn vsync_thread_loop() {
+    loop {
+        let has_targets = {
+            let mut guard = VSYNC_BUS
+                .targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            while guard.is_empty() {
+                guard = VSYNC_BUS.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            !guard.is_empty()
+        };
+        if !has_targets {
+            continue;
+        }
+        let t0 = std::time::Instant::now();
+        let flushed = unsafe { DwmFlush().is_ok() };
+        let elapsed = t0.elapsed();
+        if !flushed || elapsed < std::time::Duration::from_micros(2500) {
+            std::thread::sleep(VSYNC_FALLBACK_FRAME.saturating_sub(elapsed));
+        }
+
+        let to_notify: Vec<(isize, Arc<AtomicBool>)> = {
+            let mut guard = VSYNC_BUS
+                .targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.retain(|t| unsafe { IsWindow(HWND(t.hwnd_raw as *mut c_void)).as_bool() });
+            guard
+                .iter()
+                .map(|t| (t.hwnd_raw, Arc::clone(&t.pending)))
+                .collect()
+        };
+        for (raw, pending) in to_notify {
+            if !pending.swap(true, Ordering::AcqRel) {
+                let sent = unsafe {
+                    PostMessageW(
+                        HWND(raw as *mut c_void),
+                        WM_APP_VSYNC,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                    .is_ok()
+                };
+                if !sent {
+                    pending.store(false, Ordering::Release);
+                }
+            }
         }
     }
+}
 
-    fn done(self) -> bool {
-        self.duration_ms == 0 || self.start.elapsed().as_millis() as u32 >= self.duration_ms
+fn vsync_subscribe(hwnd: HWND, pending: &Arc<AtomicBool>) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    VSYNC_BUS.started.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("righttype-vsync".into())
+            .spawn(vsync_thread_loop);
+    });
+    let raw = hwnd.0 as isize;
+    let mut guard = VSYNC_BUS
+        .targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !guard.iter().any(|t| t.hwnd_raw == raw) {
+        guard.push(VsyncTarget {
+            hwnd_raw: raw,
+            pending: Arc::clone(pending),
+        });
+    }
+    VSYNC_BUS.cv.notify_one();
+}
+
+fn vsync_unsubscribe(hwnd: HWND, pending: Option<&Arc<AtomicBool>>) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let raw = hwnd.0 as isize;
+    let mut guard = VSYNC_BUS
+        .targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|t| t.hwnd_raw != raw);
+    if let Some(p) = pending {
+        p.store(false, Ordering::Release);
     }
 }
 
@@ -1826,14 +2028,21 @@ struct HoldEntry {
     ignore_next_click: bool,
 }
 
+#[derive(Clone)]
+struct TableEmptySpec {
+    icon: char,
+    title: String,
+    sub: String,
+}
+
 thread_local! {
     static HOLD_ENTRIES: RefCell<HashMap<isize, HoldEntry>> = RefCell::new(HashMap::new());
+    static EMPTY_TABLE_STATES: RefCell<HashMap<isize, TableEmptySpec>> = RefCell::new(HashMap::new());
 }
 
 const HOLD_SUBCLASS_ID: usize = 0x5254_4801;
 const NO_ERASE_SUBCLASS_ID: usize = 0x5254_4802;
-const ANIM_TIMER_ID: usize = 0x5254_4101;
-const SCROLL_TIMER_ID: usize = 0x5254_4102;
+const TABLE_EMPTY_SUBCLASS_ID: usize = 0x5254_4803;
 const HOLD_MIN_MS: u128 = 220;
 
 /// One themed window's controls and fonts.
@@ -1855,26 +2064,52 @@ pub struct Surface {
     on_menu_pick: RefCell<Option<MenuPickHandler>>,
     min_size_96: std::cell::Cell<(i32, i32)>,
     in_relayout: std::cell::Cell<bool>,
-    anims: RefCell<HashMap<u16, AnimTrack>>,
+    vsync_pending: Arc<AtomicBool>,
+    vsync_active: std::cell::Cell<bool>,
+    vsync_last: std::cell::Cell<Option<std::time::Instant>>,
+    boot_time: std::time::Instant,
+    switch_springs: RefCell<HashMap<u16, Spring>>,
+    switch_state: RefCell<HashMap<u16, bool>>,
+    hover_springs: RefCell<HashMap<u16, Spring>>,
+    seg_group_counter: std::cell::Cell<u16>,
+    active_seg_group: std::cell::Cell<u16>,
+    group_checked: RefCell<HashMap<u16, u16>>,
+    seg_anims: RefCell<HashMap<u16, (Spring, Spring)>>,
+    nav_spring: RefCell<Option<Spring>>,
+    last_checked_nav: std::cell::Cell<Option<u16>>,
     /// Left X of the scrollable right pane (96-DPI units), so wheel scrolling
     /// only invalidates the right pane and leaves any navigation rail untouched.
     scroll_pane_x: std::cell::Cell<i32>,
     scroll_viewport: std::cell::Cell<HWND>,
     scroll_canvas: std::cell::Cell<HWND>,
+    scroll_phys: RefCell<ScrollPhysics>,
     /// How far the shown page is scrolled down, in device pixels.
     scroll_dev: std::cell::Cell<i32>,
-    scroll_pos: std::cell::Cell<f32>,
-    scroll_target: std::cell::Cell<f32>,
-    scroll_last_tick: std::cell::Cell<Option<std::time::Instant>>,
+    overscroll_dev: std::cell::Cell<i32>,
+    page_enter_spring: RefCell<Option<Spring>>,
+    page_enter_dev: std::cell::Cell<i32>,
+    last_canvas_y: std::cell::Cell<i32>,
+    bar_hover: std::cell::Cell<bool>,
+    tracking_bar_leave: std::cell::Cell<bool>,
+    bar_width_spring: RefCell<Spring>,
+    bar_vis_spring: RefCell<Spring>,
     /// Active scrollbar-thumb drag `(start_mouse_y_dev, start_scroll_dev)`.
     scroll_drag: std::cell::Cell<Option<(i32, i32)>>,
     /// Cached off-screen backbuffer `(mem_dc, bmp, prev_obj, w, h)` reused across repaints.
     backbuf: std::cell::Cell<(HDC, HBITMAP, HGDIOBJ, i32, i32)>,
+    /// Cached full-canvas backdrop `(mem_dc, bmp, prev_obj, w, h)` for zero-GDI+ scrolling.
+    canvas_cache: std::cell::Cell<(HDC, HBITMAP, HGDIOBJ, i32, i32)>,
+    /// When `true`, `canvas_cache` must re-render before the next blit.
+    canvas_cache_dirty: std::cell::Cell<bool>,
+    /// Cached scratch DC/bitmap reused across control custom-draw paints.
+    ctl_backbuf: std::cell::Cell<(HDC, HBITMAP, HGDIOBJ, i32, i32)>,
     /// Tracks a menu button dismissed by clicking on itself so it toggles closed cleanly.
     last_menu_dismiss: std::cell::Cell<(u16, Option<std::time::Instant>)>,
     /// The height of pages taller than the window, in 96-DPI units: those
     /// scroll with the mouse wheel.
     page_heights: RefCell<HashMap<u8, i32>>,
+    /// Tables that colorize a column holding localized notice-kind badges.
+    kind_tint_tables: RefCell<HashMap<u16, i32>>,
     /// Buttons whose label is faded toward their fill, 0–100 (percent).
     faded: RefCell<HashMap<isize, u8>>,
     /// The popover control, once made, and the info button it is open for
@@ -1998,8 +2233,9 @@ pub fn rect_scrolled(x: i32, y: i32, w: i32, h: i32, scroll_dev: i32) -> RECT {
     }
 }
 
-/// One wheel notch scrolls this far (96-DPI units): three lines of text.
-const WHEEL_STEP: i32 = 72;
+/// One wheel notch scrolls this far (96-DPI units).
+const WHEEL_STEP: i32 = 84;
+const BAR_FADE_TIMER_ID: usize = 0x5254_4103;
 const WM_SIZE: u32 = 0x0005;
 const WM_PAINT: u32 = 0x000F;
 const WM_GETMINMAXINFO: u32 = 0x0024;
@@ -2265,18 +2501,40 @@ impl Surface {
             on_menu_pick: RefCell::new(None),
             min_size_96: std::cell::Cell::new((0, 0)),
             in_relayout: std::cell::Cell::new(false),
-            anims: RefCell::new(HashMap::new()),
+            vsync_pending: Arc::new(AtomicBool::new(false)),
+            vsync_active: std::cell::Cell::new(false),
+            vsync_last: std::cell::Cell::new(None),
+            boot_time: std::time::Instant::now(),
+            switch_springs: RefCell::new(HashMap::new()),
+            switch_state: RefCell::new(HashMap::new()),
+            hover_springs: RefCell::new(HashMap::new()),
+            seg_group_counter: std::cell::Cell::new(0),
+            active_seg_group: std::cell::Cell::new(0),
+            group_checked: RefCell::new(HashMap::new()),
+            seg_anims: RefCell::new(HashMap::new()),
+            nav_spring: RefCell::new(None),
+            last_checked_nav: std::cell::Cell::new(None),
             scroll_pane_x: std::cell::Cell::new(0),
             scroll_viewport: std::cell::Cell::new(HWND::default()),
             scroll_canvas: std::cell::Cell::new(HWND::default()),
+            scroll_phys: RefCell::new(ScrollPhysics::new()),
             scroll_dev: std::cell::Cell::new(0),
-            scroll_pos: std::cell::Cell::new(0.0),
-            scroll_target: std::cell::Cell::new(0.0),
-            scroll_last_tick: std::cell::Cell::new(None),
+            overscroll_dev: std::cell::Cell::new(0),
+            page_enter_spring: RefCell::new(None),
+            page_enter_dev: std::cell::Cell::new(0),
+            last_canvas_y: std::cell::Cell::new(0),
+            bar_hover: std::cell::Cell::new(false),
+            tracking_bar_leave: std::cell::Cell::new(false),
+            bar_width_spring: RefCell::new(Spring::at(0.0)),
+            bar_vis_spring: RefCell::new(Spring::at(0.45)),
             scroll_drag: std::cell::Cell::new(None),
             backbuf: std::cell::Cell::new((HDC::default(), HBITMAP::default(), HGDIOBJ::default(), 0, 0)),
+            canvas_cache: std::cell::Cell::new((HDC::default(), HBITMAP::default(), HGDIOBJ::default(), 0, 0)),
+            canvas_cache_dirty: std::cell::Cell::new(true),
+            ctl_backbuf: std::cell::Cell::new((HDC::default(), HBITMAP::default(), HGDIOBJ::default(), 0, 0)),
             last_menu_dismiss: std::cell::Cell::new((0, None)),
             page_heights: RefCell::new(HashMap::new()),
+            kind_tint_tables: RefCell::new(HashMap::new()),
             faded: RefCell::new(HashMap::new()),
             popover: RefCell::new((None, None)),
             applied_pal: RefCell::new(pal().clone()),
@@ -2308,14 +2566,16 @@ impl Surface {
         self.on_relayout.borrow_mut().take();
         self.on_hold.borrow_mut().take();
         self.on_menu_pick.borrow_mut().take();
-        self.anims.borrow_mut().clear();
-        self.stop_scroll_anim();
+        self.switch_springs.borrow_mut().clear();
+        self.hover_springs.borrow_mut().clear();
+        self.seg_anims.borrow_mut().clear();
+        *self.nav_spring.borrow_mut() = None;
+        *self.page_enter_spring.borrow_mut() = None;
+        self.stop_vsync();
         self.scroll_drag.set(None);
         self.free_backbuf();
-        unsafe {
-            let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
-            let _ = KillTimer(self.hwnd, SCROLL_TIMER_ID);
-        }
+        self.free_canvas_cache();
+        self.free_ctl_backbuf();
         if let Some(h) = self.handler.borrow_mut().take() {
             let _ = nwg::unbind_raw_event_handler(&h);
         }
@@ -2377,6 +2637,72 @@ impl Surface {
         }
     }
 
+    fn invalidate_canvas_cache(&self) {
+        self.canvas_cache_dirty.set(true);
+    }
+
+    /// Release the cached full-canvas backdrop, if allocated.
+    fn free_canvas_cache(&self) {
+        let (mem, bmp, old, _, _) =
+            self.canvas_cache
+                .replace((HDC::default(), HBITMAP::default(), HGDIOBJ::default(), 0, 0));
+        unsafe {
+            if !mem.is_invalid() {
+                if !old.is_invalid() {
+                    SelectObject(mem, old);
+                }
+                if !bmp.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                }
+                let _ = DeleteDC(mem);
+            } else if !bmp.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+        }
+        self.canvas_cache_dirty.set(true);
+    }
+
+    /// Release the cached control scratch backbuffer, if allocated.
+    fn free_ctl_backbuf(&self) {
+        let (mem, bmp, old, _, _) =
+            self.ctl_backbuf
+                .replace((HDC::default(), HBITMAP::default(), HGDIOBJ::default(), 0, 0));
+        unsafe {
+            if !mem.is_invalid() {
+                if !old.is_invalid() {
+                    SelectObject(mem, old);
+                }
+                if !bmp.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                }
+                let _ = DeleteDC(mem);
+            } else if !bmp.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+        }
+    }
+
+    fn ensure_vsync(&self) {
+        if !animations_on() {
+            return;
+        }
+        if !self.vsync_active.replace(true) {
+            self.vsync_last.set(Some(std::time::Instant::now()));
+        }
+        vsync_subscribe(self.hwnd, &self.vsync_pending);
+    }
+
+    fn stop_vsync(&self) {
+        self.vsync_active.set(false);
+        self.vsync_last.set(None);
+        vsync_unsubscribe(self.hwnd, Some(&self.vsync_pending));
+    }
+
+    #[inline]
+    fn canvas_y_dev(&self) -> i32 {
+        -(self.scroll_dev.get() + self.overscroll_dev.get()) + self.page_enter_dev.get()
+    }
+
     fn canvas_hwnd(&self) -> Option<HWND> {
         let h = self.scroll_canvas.get();
         (!h.0.is_null()).then_some(h)
@@ -2403,7 +2729,7 @@ impl Surface {
         }
         let dpi = self.dpi.get().max(1);
         let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, cw);
-        let bar_strip_w = px_at(12, dpi).max(10);
+        let bar_strip_w = px_at(14, dpi).max(12);
         let bar_left = (cw - bar_strip_w).max(pane_left);
         let vp_w = (bar_left - pane_left).max(1);
         let vp_h = ch.max(1);
@@ -2414,6 +2740,8 @@ impl Surface {
             .copied()
             .unwrap_or(0);
         let canvas_h = px_at(content_h96, dpi).max(vp_h);
+        let cy = self.canvas_y_dev();
+        self.last_canvas_y.set(cy);
         unsafe {
             let _ = SetWindowPos(
                 viewport,
@@ -2428,7 +2756,7 @@ impl Surface {
                 canvas,
                 None,
                 0,
-                -self.scroll_dev.get(),
+                cy,
                 vp_w,
                 canvas_h,
                 SWP_NOZORDER | SWP_NOACTIVATE,
@@ -2503,6 +2831,7 @@ impl Surface {
         let next = x96.max(0);
         let changed = self.scroll_pane_x.replace(next) != next;
         if changed {
+            self.invalidate_canvas_cache();
             self.sync_scroll_pane();
         }
     }
@@ -2622,6 +2951,7 @@ impl Surface {
         self.applied_ts.set(new_ts);
         self.applied_hc.set(new_hc);
         self.applied_dark.set(new_dark);
+        self.invalidate_canvas_cache();
         apply_frame(self.hwnd);
         self.trigger_relayout();
         redraw_all(self.hwnd);
@@ -2701,6 +3031,88 @@ impl Surface {
         mem
     }
 
+    unsafe fn ensure_canvas_cache(
+        &self,
+        screen: HDC,
+        client: RECT,
+        pane_left: i32,
+        can_w: i32,
+        can_h: i32,
+    ) -> HDC {
+        let cw = client.right - client.left;
+        let ch = client.bottom - client.top;
+        if cw <= 0
+            || ch <= 0
+            || can_w <= 0
+            || can_h <= 0
+            || (can_w as i64 * can_h as i64) > 12_000_000
+        {
+            return HDC::default();
+        }
+        let (mut cmem, mut cbmp, _, cached_w, cached_h) = self.canvas_cache.get();
+        if cached_w != can_w || cached_h != can_h || cmem.is_invalid() || cbmp.is_invalid() {
+            self.free_canvas_cache();
+            cmem = CreateCompatibleDC(screen);
+            cbmp = CreateCompatibleBitmap(screen, can_w, can_h);
+            if cmem.is_invalid() || cbmp.is_invalid() {
+                if !cbmp.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(cbmp.0));
+                }
+                if !cmem.is_invalid() {
+                    let _ = DeleteDC(cmem);
+                }
+                return HDC::default();
+            }
+            let old = SelectObject(cmem, HGDIOBJ(cbmp.0));
+            self.canvas_cache.set((cmem, cbmp, old, can_w, can_h));
+            self.canvas_cache_dirty.set(true);
+        }
+        if self.canvas_cache_dirty.get() {
+            let mem = self.ensure_backbuf(screen, cw, ch);
+            if mem.is_invalid() {
+                return HDC::default();
+            }
+            let mut chunk_y = 0;
+            while chunk_y < can_h {
+                let slice_h = (can_h - chunk_y).min(ch);
+                let vis_rc = RECT {
+                    left: pane_left,
+                    top: 0,
+                    right: (pane_left + can_w).min(cw),
+                    bottom: slice_h,
+                };
+                let _ = SelectClipRgn(mem, None);
+                let _ = IntersectClipRect(
+                    mem,
+                    vis_rc.left,
+                    vis_rc.top,
+                    vis_rc.right,
+                    vis_rc.bottom,
+                );
+                fill(mem, vis_rc, pal().surface);
+                if let Some(g) = Gfx::new(mem) {
+                    let _paint_guard = PaintGuard::enter(self.hwnd, chunk_y, vis_rc);
+                    (self.painter)(&g, mem, client, self.page.get());
+                }
+                let _ = SelectClipRgn(mem, None);
+                let _ = BitBlt(
+                    cmem,
+                    0,
+                    chunk_y,
+                    can_w,
+                    slice_h,
+                    mem,
+                    pane_left,
+                    0,
+                    SRCCOPY,
+                );
+                chunk_y += slice_h;
+            }
+            self.canvas_cache_dirty.set(false);
+        }
+        cmem
+    }
+
     unsafe fn paint_canvas_dc(&self, canvas: HWND, screen: HDC, clip_rc: Option<RECT>) {
         let mut client = RECT::default();
         let _ = GetClientRect(self.hwnd, &mut client);
@@ -2720,9 +3132,10 @@ impl Surface {
         let dpi = self.dpi.get().max(1);
         DPI.store(dpi, Ordering::Relaxed);
         let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, cw);
-        let scroll_dev = self.scroll_dev.get();
-        let vis_top_min = scroll_dev.clamp(0, can_h);
-        let vis_bot_max = (scroll_dev + ch).min(can_h).max(vis_top_min);
+        let cy_dev = self.canvas_y_dev();
+        let eff_scroll = -cy_dev;
+        let vis_top_min = eff_scroll.clamp(0, can_h);
+        let vis_bot_max = (eff_scroll + ch).clamp(vis_top_min, can_h);
         let c_blit = match clip_rc {
             Some(cr) => RECT {
                 left: cr.left.clamp(0, can_w),
@@ -2740,11 +3153,26 @@ impl Surface {
         if c_blit.right <= c_blit.left || c_blit.bottom <= c_blit.top {
             return;
         }
+        let cmem = self.ensure_canvas_cache(screen, client, pane_left, can_w, can_h);
+        if !cmem.is_invalid() {
+            let _ = BitBlt(
+                screen,
+                c_blit.left,
+                c_blit.top,
+                c_blit.right - c_blit.left,
+                c_blit.bottom - c_blit.top,
+                cmem,
+                c_blit.left,
+                c_blit.top,
+                SRCCOPY,
+            );
+            return;
+        }
         let vis_blit = RECT {
             left: (pane_left + c_blit.left).clamp(0, cw),
-            top: (c_blit.top - scroll_dev).clamp(0, ch),
+            top: (c_blit.top + cy_dev).clamp(0, ch),
             right: (pane_left + c_blit.right).clamp(0, cw),
-            bottom: (c_blit.bottom - scroll_dev).clamp(0, ch),
+            bottom: (c_blit.bottom + cy_dev).clamp(0, ch),
         };
         let bw = vis_blit.right - vis_blit.left;
         let bh = vis_blit.bottom - vis_blit.top;
@@ -2759,14 +3187,14 @@ impl Surface {
         let _ = IntersectClipRect(mem, vis_blit.left, vis_blit.top, vis_blit.right, vis_blit.bottom);
         fill(mem, vis_blit, pal().surface);
         if let Some(g) = Gfx::new(mem) {
-            let _paint_guard = PaintGuard::enter(self.hwnd, scroll_dev, vis_blit);
+            let _paint_guard = PaintGuard::enter(self.hwnd, eff_scroll, vis_blit);
             (self.painter)(&g, mem, client, self.page.get());
         }
         let _ = SelectClipRgn(mem, None);
         let _ = BitBlt(
             screen,
             vis_blit.left - pane_left,
-            vis_blit.top + scroll_dev,
+            vis_blit.top - cy_dev,
             bw,
             bh,
             mem,
@@ -2820,11 +3248,21 @@ impl Surface {
             let _ = SelectClipRgn(hdc, None);
             let _ = IntersectClipRect(hdc, blit.left, blit.top, blit.right, blit.bottom);
         }
-        fill(hdc, blit, pal().bg);
-        if let Some(g) = Gfx::new(hdc) {
-            let _paint_guard = PaintGuard::enter(self.hwnd, self.scroll_dev.get(), blit);
-            (self.painter)(&g, hdc, rc, self.page.get());
-            self.paint_scroll_thumb(&g, rc);
+        let dpi = self.dpi.get().max(1);
+        let bar_strip_w = px_at(14, dpi).max(12);
+        let bar_left = (cw - bar_strip_w).max(0);
+        if self.canvas_hwnd().is_some() && blit.left >= bar_left {
+            fill(hdc, blit, pal().surface);
+            if let Some(g) = Gfx::new(hdc) {
+                self.paint_scroll_thumb(&g, rc);
+            }
+        } else {
+            fill(hdc, blit, pal().bg);
+            if let Some(g) = Gfx::new(hdc) {
+                let _paint_guard = PaintGuard::enter(self.hwnd, -self.canvas_y_dev(), blit);
+                (self.painter)(&g, hdc, rc, self.page.get());
+                self.paint_scroll_thumb(&g, rc);
+            }
         }
         if used_mem {
             let _ = SelectClipRgn(hdc, None);
@@ -2870,10 +3308,11 @@ impl Surface {
             WM_SIZE => {
                 // SIZE_MINIMIZED = 1
                 if w != 1 && self.on_relayout.borrow().is_some() {
-                    let clamped = self.scroll_dev.get().clamp(0, self.max_scroll_dev());
+                    let max = self.max_scroll_dev();
+                    let clamped = self.scroll_dev.get().clamp(0, max);
                     self.scroll_dev.set(clamped);
-                    self.scroll_pos.set(clamped as f32);
-                    self.scroll_target.set(clamped as f32);
+                    self.overscroll_dev.set(0);
+                    self.scroll_phys.borrow_mut().snap_to(clamped as f32, max as f32);
                     self.trigger_relayout();
                 }
                 None
@@ -2882,12 +3321,20 @@ impl Surface {
                 self.refresh_theme();
                 None
             }
-            WM_TIMER if w == ANIM_TIMER_ID => {
-                self.tick_anims();
+            WM_APP_VSYNC => {
+                self.on_vsync();
                 Some(LRESULT(0))
             }
-            WM_TIMER if w == SCROLL_TIMER_ID => {
-                self.tick_scroll();
+            WM_TIMER if w == BAR_FADE_TIMER_ID => {
+                let _ = KillTimer(self.hwnd, BAR_FADE_TIMER_ID);
+                let idle = {
+                    let sp = self.scroll_phys.borrow();
+                    sp.scroll.pos == sp.scroll.target && sp.overscroll.pos == 0.0
+                };
+                if !self.bar_hover.get() && self.scroll_drag.get().is_none() && idle {
+                    self.bar_vis_spring.borrow_mut().set_target(0.38);
+                    self.ensure_vsync();
+                }
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => {
@@ -2921,18 +3368,18 @@ impl Surface {
                     return Some(LRESULT(0));
                 }
                 self.close_popover();
-                let ctrl_kind = self
+                let ctrl_meta = self
                     .controls
                     .borrow()
                     .iter()
                     .find(|c| c.id == id)
-                    .map(|c| c.kind.clone());
-                match ctrl_kind {
-                    Some(Kind::MenuButton { .. }) => {
+                    .map(|c| (c.kind.clone(), c.seg_group, c.rc96));
+                match ctrl_meta {
+                    Some((Kind::MenuButton { .. }, _, _)) => {
                         self.open_menu_button(id);
                         return Some(LRESULT(0));
                     }
-                    Some(Kind::HoldButton { active }) => {
+                    Some((Kind::HoldButton { active }, _, _)) => {
                         let hwnd = self.hwnd_of(id);
                         let skip = HOLD_ENTRIES.with(|map| {
                             if let Some(entry) = map.borrow_mut().get_mut(&(hwnd.0 as isize)) {
@@ -2948,17 +3395,17 @@ impl Surface {
                         }
                         return Some(LRESULT(0));
                     }
-                    Some(Kind::Switch { .. }) => {
+                    Some((Kind::Switch { .. } | Kind::Toggle { .. }, _, _)) => {
                         let hwnd = self.hwnd_of(id);
                         let now = SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
-                        let from = self
-                            .anims
-                            .borrow()
-                            .get(&id)
-                            .map(|a| a.value())
-                            .unwrap_or(if now { 0.0 } else { 1.0 });
-                        let to = if now { 1.0 } else { 0.0 };
-                        self.start_anim(id, from, to, motion::DUR_BASE_MS);
+                        self.switch_state.borrow_mut().insert(id, now);
+                        self.animate_switch(id, now);
+                    }
+                    Some((Kind::Segment { .. }, group, rc96)) if group != 0 => {
+                        self.animate_segment_click(id, group, rc96);
+                    }
+                    Some((Kind::Nav { .. }, _, rc96)) => {
+                        self.animate_nav_click(id, rc96);
                     }
                     _ => {}
                 }
@@ -3015,6 +3462,9 @@ impl Surface {
                             self.scroll_to(new_scroll);
                             self.scroll_drag.set(Some((my, self.scroll_dev.get())));
                         }
+                        self.bar_width_spring.borrow_mut().set_target(1.0);
+                        self.bar_vis_spring.borrow_mut().set_target(1.0);
+                        self.ensure_vsync();
                         SetCapture(self.hwnd);
                         let strip = RECT {
                             left: (client.right - px(16)).max(0),
@@ -3038,11 +3488,52 @@ impl Surface {
                     }
                     return Some(LRESULT(0));
                 }
+                if self.max_scroll_dev() > 0 {
+                    let mx = (l & 0xFFFF) as i16 as i32;
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(self.hwnd, &mut client);
+                    let over = mx >= (client.right - px(16)).max(0) && mx <= client.right;
+                    if over {
+                        if !self.tracking_bar_leave.replace(true) {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: self.hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                        if !self.bar_hover.replace(true) {
+                            let _ = KillTimer(self.hwnd, BAR_FADE_TIMER_ID);
+                            self.bar_width_spring.borrow_mut().set_target(1.0);
+                            self.bar_vis_spring.borrow_mut().set_target(1.0);
+                            self.ensure_vsync();
+                        }
+                    } else if self.bar_hover.replace(false) {
+                        self.bar_width_spring.borrow_mut().set_target(0.0);
+                        let _ = SetTimer(self.hwnd, BAR_FADE_TIMER_ID, 850, None);
+                        self.ensure_vsync();
+                    }
+                }
+                None
+            }
+            WM_MOUSELEAVE => {
+                self.tracking_bar_leave.set(false);
+                if self.bar_hover.replace(false) {
+                    self.bar_width_spring.borrow_mut().set_target(0.0);
+                    let _ = SetTimer(self.hwnd, BAR_FADE_TIMER_ID, 850, None);
+                    self.ensure_vsync();
+                }
                 None
             }
             WM_LBUTTONUP => {
                 if self.scroll_drag.take().is_some() {
                     let _ = ReleaseCapture();
+                    if !self.bar_hover.get() {
+                        self.bar_width_spring.borrow_mut().set_target(0.0);
+                        let _ = SetTimer(self.hwnd, BAR_FADE_TIMER_ID, 850, None);
+                        self.ensure_vsync();
+                    }
                     let mut client = RECT::default();
                     let _ = GetClientRect(self.hwnd, &mut client);
                     let strip = RECT {
@@ -3056,6 +3547,11 @@ impl Surface {
             }
             WM_CAPTURECHANGED => {
                 if self.scroll_drag.take().is_some() {
+                    if !self.bar_hover.get() {
+                        self.bar_width_spring.borrow_mut().set_target(0.0);
+                        let _ = SetTimer(self.hwnd, BAR_FADE_TIMER_ID, 850, None);
+                        self.ensure_vsync();
+                    }
                     let mut client = RECT::default();
                     let _ = GetClientRect(self.hwnd, &mut client);
                     let strip = RECT {
@@ -3115,6 +3611,7 @@ impl Surface {
                 Some(LRESULT(self.brush(bg).0 as isize))
             }
             WM_NCDESTROY => {
+                let _ = KillTimer(self.hwnd, BAR_FADE_TIMER_ID);
                 self.detach();
                 None
             }
@@ -3124,12 +3621,20 @@ impl Surface {
 
     unsafe fn table_custom_draw(&self, lv_ptr: *mut NmLvCustomDraw) -> isize {
         const LVM_GETITEMSTATE: u32 = 0x102C;
+        const LVM_GETITEMTEXTW: u32 = 0x1073;
         const LVIS_SELECTED: isize = 0x2;
+        const CDRF_NOTIFYSUBITEMDRAW: isize = 0x20;
+        const CDDS_SUBITEM: u32 = 0x0002_0000;
         if lv_ptr.is_null() {
             return CDRF_DODEFAULT;
         }
         let lv = &mut *lv_ptr;
         let p = pal();
+        let tint_col = self
+            .kind_tint_tables
+            .borrow()
+            .get(&(lv.nmcd.hdr.id_from as u16))
+            .copied();
         match lv.nmcd.draw_stage {
             CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
             CDDS_ITEMPREPAINT => {
@@ -3145,12 +3650,55 @@ impl Surface {
                     lv.nmcd.item_state &= !CDIS_SELECTED;
                     lv.clr_text_bk = colorref(p.wash);
                     lv.clr_text = colorref(p.text);
-                    CDRF_NEWFONT | CDRF_NOTIFYPOSTPAINT
+                    CDRF_NEWFONT | CDRF_NOTIFYPOSTPAINT | if tint_col.is_some() { CDRF_NOTIFYSUBITEMDRAW } else { 0 }
                 } else {
                     lv.clr_text_bk = colorref(p.surface);
                     lv.clr_text = colorref(p.text);
-                    CDRF_NEWFONT
+                    CDRF_NEWFONT | if tint_col.is_some() { CDRF_NOTIFYSUBITEMDRAW } else { 0 }
                 }
+            }
+            x if x == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) => {
+                let selected = SendMessageW(
+                    lv.nmcd.hdr.hwnd_from,
+                    LVM_GETITEMSTATE,
+                    WPARAM(lv.nmcd.item_spec),
+                    LPARAM(LVIS_SELECTED),
+                )
+                .0 & LVIS_SELECTED
+                    != 0;
+                lv.clr_text_bk = colorref(if selected { p.wash } else { p.surface });
+                let mut col = p.text;
+                if !selected && tint_col == Some(lv.i_sub_item) {
+                    let mut buf = [0u16; 48];
+                    let mut item = windows::Win32::UI::Controls::LVITEMW {
+                        iSubItem: lv.i_sub_item,
+                        pszText: windows::core::PWSTR(buf.as_mut_ptr()),
+                        cchTextMax: buf.len() as i32,
+                        ..Default::default()
+                    };
+                    let n = SendMessageW(
+                        lv.nmcd.hdr.hwnd_from,
+                        LVM_GETITEMTEXTW,
+                        WPARAM(lv.nmcd.item_spec),
+                        LPARAM(&mut item as *mut _ as isize),
+                    )
+                    .0
+                    .max(0) as usize;
+                    let txt = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+                    if txt == righttype::i18n::tr(righttype::i18n::T::KindDone) {
+                        col = p.success;
+                    } else if txt == righttype::i18n::tr(righttype::i18n::T::KindUndo) {
+                        col = p.accent;
+                    } else if txt == righttype::i18n::tr(righttype::i18n::T::KindAttention) {
+                        col = p.attention;
+                    } else if txt == righttype::i18n::tr(righttype::i18n::T::KindProblem) {
+                        col = p.danger;
+                    } else {
+                        col = p.text_dim;
+                    }
+                }
+                lv.clr_text = colorref(col);
+                CDRF_NEWFONT
             }
             CDDS_ITEMPOSTPAINT => {
                 let selected = SendMessageW(
@@ -3177,53 +3725,363 @@ impl Surface {
         }
     }
 
-    fn start_anim(&self, id: u16, from: f32, to: f32, duration_ms: u32) {
+    fn animate_switch(&self, id: u16, on: bool) {
         let hwnd = self.hwnd_of(id);
-        if !animations_on() || (from - to).abs() < 0.001 || duration_ms == 0 {
-            self.anims.borrow_mut().remove(&id);
+        let to = if on { 1.0 } else { 0.0 };
+        if !animations_on() || is_high_contrast() {
+            self.switch_springs.borrow_mut().remove(&id);
             unsafe {
                 let _ = InvalidateRect(hwnd, None, true);
             }
             return;
         }
-        self.anims.borrow_mut().insert(
-            id,
-            AnimTrack {
-                start: std::time::Instant::now(),
-                from,
-                to,
-                duration_ms,
-            },
-        );
+        let mut springs = self.switch_springs.borrow_mut();
+        let entry = springs
+            .entry(id)
+            .or_insert_with(|| Spring::at(if on { 0.0 } else { 1.0 }));
+        entry.set_target(to);
+        drop(springs);
+        self.ensure_vsync();
         unsafe {
-            let _ = SetTimer(self.hwnd, ANIM_TIMER_ID, 16, None);
-            let _ = InvalidateRect(hwnd, None, true);
+            let _ = InvalidateRect(hwnd, None, false);
         }
     }
 
-    fn tick_anims(&self) {
-        let ids: Vec<u16> = self.anims.borrow().keys().copied().collect();
-        for id in &ids {
-            let hwnd = self.hwnd_of(*id);
+    fn animate_segment_click(&self, id: u16, group: u16, rc96: (i32, i32, i32, i32)) {
+        let prev_id = self.group_checked.borrow_mut().insert(group, id);
+        if !animations_on() || is_high_contrast() {
+            self.seg_anims.borrow_mut().remove(&group);
+            return;
+        }
+        let Some(prev) = prev_id.filter(|&p| p != id) else {
+            return;
+        };
+        let prev_rc96 = self
+            .controls
+            .borrow()
+            .iter()
+            .find(|c| c.id == prev)
+            .map(|c| c.rc96);
+        let mut anims = self.seg_anims.borrow_mut();
+        let pair = anims.entry(group).or_insert_with(|| {
+            let init = prev_rc96.unwrap_or(rc96);
+            (Spring::at(init.0 as f32), Spring::at(init.2 as f32))
+        });
+        pair.0.set_target(rc96.0 as f32);
+        pair.1.set_target(rc96.2 as f32);
+        drop(anims);
+        let hwnds: Vec<HWND> = self
+            .controls
+            .borrow()
+            .iter()
+            .filter(|c| c.seg_group == group && !c.hidden)
+            .map(|c| c.hwnd)
+            .collect();
+        for h in hwnds {
             unsafe {
-                let _ = InvalidateRect(hwnd, None, true);
+                let _ = InvalidateRect(h, None, false);
             }
         }
-        let mut anims = self.anims.borrow_mut();
-        anims.retain(|_, track| !track.done());
-        if anims.is_empty() {
-            unsafe {
-                let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
-            }
-        }
+        self.ensure_vsync();
     }
 
-    fn anim_value(&self, id: u16, fallback: f32) -> f32 {
-        self.anims
+    fn animate_nav_click(&self, id: u16, rc96: (i32, i32, i32, i32)) {
+        let prev_id = self.last_checked_nav.replace(Some(id));
+        if !animations_on() || is_high_contrast() {
+            *self.nav_spring.borrow_mut() = None;
+            return;
+        }
+        let Some(prev) = prev_id.filter(|&p| p != id) else {
+            return;
+        };
+        let prev_y96 = self
+            .controls
+            .borrow()
+            .iter()
+            .find(|c| c.id == prev)
+            .map(|c| c.rc96.1)
+            .unwrap_or(rc96.1);
+        let mut nav_s = self.nav_spring.borrow_mut();
+        let sp = nav_s.get_or_insert_with(|| Spring::at(prev_y96 as f32));
+        sp.set_target(rc96.1 as f32);
+        drop(nav_s);
+        let hwnds: Vec<HWND> = self
+            .controls
+            .borrow()
+            .iter()
+            .filter(|c| matches!(c.kind, Kind::Nav { .. }))
+            .map(|c| c.hwnd)
+            .collect();
+        for h in hwnds {
+            unsafe {
+                let _ = InvalidateRect(h, None, false);
+            }
+        }
+        self.ensure_vsync();
+    }
+
+    fn update_hover_target(&self, id: u16, hot: bool) -> f32 {
+        let desired = if hot { 1.0 } else { 0.0 };
+        if !animations_on() || is_high_contrast() {
+            self.hover_springs.borrow_mut().remove(&id);
+            return desired;
+        }
+        let mut map = self.hover_springs.borrow_mut();
+        let need_vsync;
+        let val = match map.get_mut(&id) {
+            Some(sp) => {
+                if (sp.target - desired).abs() > 0.001 {
+                    sp.set_target(desired);
+                    need_vsync = true;
+                } else {
+                    need_vsync = false;
+                }
+                sp.pos.clamp(0.0, 1.0)
+            }
+            None => {
+                need_vsync = false;
+                if hot {
+                    let mut sp = Spring::at(0.0);
+                    sp.set_target(1.0);
+                    map.insert(id, sp);
+                    drop(map);
+                    self.ensure_vsync();
+                    return 0.0;
+                }
+                0.0
+            }
+        };
+        drop(map);
+        if need_vsync {
+            self.ensure_vsync();
+        }
+        val
+    }
+
+    fn switch_value(&self, id: u16, fallback: f32) -> f32 {
+        self.switch_springs
             .borrow()
             .get(&id)
-            .map(|t| t.value())
+            .map(|s| s.pos.clamp(0.0, 1.0))
             .unwrap_or(fallback)
+    }
+
+    fn on_vsync(&self) {
+        self.vsync_pending.store(false, Ordering::Release);
+        let now = std::time::Instant::now();
+        let dt = self
+            .vsync_last
+            .replace(Some(now))
+            .map_or(1.0 / 144.0, |p| p.elapsed().as_secs_f32())
+            .clamp(0.002, 0.050);
+
+        let mut any_active = false;
+
+        // 1. Page entrance glide
+        let prev_scroll = self.scroll_dev.get();
+        let prev_over = self.overscroll_dev.get();
+        let prev_enter = self.page_enter_dev.get();
+        let mut page_moving = false;
+        {
+            let mut pe = self.page_enter_spring.borrow_mut();
+            if let Some(ref mut sp) = *pe {
+                let act = sp.step(dt, SpringParams::IOS_SMOOTH, 0.35, 4.0);
+                self.page_enter_dev.set(sp.pos.round() as i32);
+                if act {
+                    any_active = true;
+                    page_moving = true;
+                } else {
+                    *pe = None;
+                    self.page_enter_dev.set(0);
+                }
+            }
+        }
+
+        // 2. Scroll + subtle boundary rubber-band
+        let max = self.max_scroll_dev() as f32;
+        let mut next_scroll = prev_scroll;
+        let mut scroll_moved = false;
+        if self.scroll_drag.get().is_none() {
+            let mut phys = self.scroll_phys.borrow_mut();
+            let active_scroll = (phys.scroll.pos - phys.scroll.target).abs() > 0.35
+                || phys.scroll.vel.abs() > 4.0
+                || phys.overscroll.pos.abs() > 0.25
+                || phys.overscroll.vel.abs() > 4.0;
+            if active_scroll {
+                let (s_pos, o_pos, act) = phys.step(dt, max);
+                let s_i = s_pos.round().clamp(0.0, max) as i32;
+                let o_i = o_pos.round() as i32;
+                self.overscroll_dev.set(o_i);
+                if act {
+                    next_scroll = s_i;
+                    any_active = true;
+                    scroll_moved = true;
+                } else {
+                    next_scroll = phys.scroll.target.round().clamp(0.0, max) as i32;
+                    self.overscroll_dev.set(0);
+                    if !self.bar_hover.get() {
+                        unsafe {
+                            let _ = SetTimer(self.hwnd, BAR_FADE_TIMER_ID, 850, None);
+                        }
+                    }
+                }
+            }
+        }
+        if prev_scroll != next_scroll
+            || prev_over != self.overscroll_dev.get()
+            || prev_enter != self.page_enter_dev.get()
+            || page_moving
+            || scroll_moved
+        {
+            self.apply_scroll_position(next_scroll, true);
+        }
+
+        // 3. Switches & toggles
+        let mut sw_invalid = Vec::new();
+        {
+            let mut sws = self.switch_springs.borrow_mut();
+            sws.retain(|&id, sp| {
+                let act = sp.step(dt, SpringParams::IOS_SNAPPY, 0.002, 0.02);
+                sw_invalid.push(id);
+                if act {
+                    any_active = true;
+                }
+                act
+            });
+        }
+        for id in sw_invalid {
+            unsafe {
+                let _ = InvalidateRect(self.hwnd_of(id), None, false);
+            }
+        }
+
+        // 4. Button/control hover fades
+        let mut hover_invalid = Vec::new();
+        {
+            let mut hs = self.hover_springs.borrow_mut();
+            hs.retain(|&id, sp| {
+                let moving = (sp.pos - sp.target).abs() > 0.002 || sp.vel.abs() > 0.02;
+                if !moving {
+                    return sp.target > 0.5;
+                }
+                let act = sp.step(dt, SpringParams::IOS_FAST, 0.002, 0.02);
+                hover_invalid.push(id);
+                if act {
+                    any_active = true;
+                }
+                act || sp.target > 0.5
+            });
+        }
+        for id in hover_invalid {
+            unsafe {
+                let _ = InvalidateRect(self.hwnd_of(id), None, false);
+            }
+        }
+
+        // 5. Gliding sidebar nav indicator
+        let mut nav_invalid = false;
+        let mut nav_still = false;
+        {
+            let mut ns = self.nav_spring.borrow_mut();
+            if let Some(ref mut sp) = *ns {
+                let act = sp.step(dt, SpringParams::IOS_SNAPPY, 0.2, 2.5);
+                nav_invalid = true;
+                if act {
+                    any_active = true;
+                    nav_still = true;
+                } else {
+                    *ns = None;
+                }
+            }
+        }
+        if nav_invalid {
+            let navs: Vec<HWND> = self
+                .controls
+                .borrow()
+                .iter()
+                .filter(|c| matches!(c.kind, Kind::Nav { .. }))
+                .map(|c| c.hwnd)
+                .collect();
+            for h in navs {
+                unsafe {
+                    let _ = InvalidateRect(h, None, false);
+                }
+            }
+            if nav_still {
+                any_active = true;
+            }
+        }
+
+        // 6. Gliding segmented thumbs
+        let mut seg_groups = Vec::new();
+        {
+            let mut segs = self.seg_anims.borrow_mut();
+            segs.retain(|&group, (sx, sw)| {
+                let ax = sx.step(dt, SpringParams::IOS_SNAPPY, 0.2, 2.5);
+                let aw = sw.step(dt, SpringParams::IOS_SNAPPY, 0.2, 2.5);
+                seg_groups.push(group);
+                if ax || aw {
+                    any_active = true;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        if !seg_groups.is_empty() {
+            let page = self.page.get();
+            let hwnds: Vec<HWND> = self
+                .controls
+                .borrow()
+                .iter()
+                .filter(|c| {
+                    (c.page == 0 || c.page == page) && !c.hidden && seg_groups.contains(&c.seg_group)
+                })
+                .map(|c| c.hwnd)
+                .collect();
+            for h in hwnds {
+                unsafe {
+                    let _ = InvalidateRect(h, None, false);
+                }
+            }
+        }
+
+        // 7. Overlay scrollbar width & visibility springs
+        let bar_moved = {
+            let bw_act = self
+                .bar_width_spring
+                .borrow_mut()
+                .step(dt, SpringParams::IOS_SNAPPY, 0.004, 0.04);
+            let bv_act = self
+                .bar_vis_spring
+                .borrow_mut()
+                .step(dt, SpringParams::IOS_SMOOTH, 0.004, 0.04);
+            if bw_act || bv_act {
+                any_active = true;
+                true
+            } else {
+                false
+            }
+        };
+        if bar_moved && !scroll_moved && self.max_scroll_dev() > 0 {
+            let mut client = RECT::default();
+            unsafe {
+                let _ = GetClientRect(self.hwnd, &mut client);
+            }
+            let dpi = self.dpi.get().max(1);
+            let bar_strip_w = px_at(14, dpi).max(12);
+            let strip = RECT {
+                left: (client.right - bar_strip_w).max(0),
+                ..client
+            };
+            unsafe {
+                let _ = InvalidateRect(self.hwnd, Some(&strip), false);
+            }
+        }
+
+        if !any_active {
+            self.stop_vsync();
+        }
     }
 
     fn apply_hold_state(&self, id: u16, active: bool) {
@@ -3312,9 +4170,15 @@ impl Surface {
         DPI.store(dpi, Ordering::Relaxed);
         let scaled_scroll = (self.scroll_dev.get() as i64 * dpi as i64 / prev_dpi as i64) as i32;
         self.scroll_dev.set(scaled_scroll);
-        self.scroll_pos.set(scaled_scroll as f32);
-        self.scroll_target.set(scaled_scroll as f32);
+        self.overscroll_dev.set(0);
+        self.page_enter_dev.set(0);
+        *self.page_enter_spring.borrow_mut() = None;
+        self.scroll_phys
+            .borrow_mut()
+            .snap_to(scaled_scroll as f32, self.max_scroll_dev() as f32);
         self.free_backbuf();
+        self.free_canvas_cache();
+        self.free_ctl_backbuf();
         // The controls keep using the old fonts until each is given a new
         // one, so the old set is freed only after the loop.
         let old_fonts = self.fonts.replace(Fonts::new());
@@ -3341,8 +4205,9 @@ impl Surface {
         }
         let clamped = self.scroll_dev.get().clamp(0, self.max_scroll_dev());
         self.scroll_dev.set(clamped);
-        self.scroll_pos.set(clamped as f32);
-        self.scroll_target.set(clamped as f32);
+        self.scroll_phys
+            .borrow_mut()
+            .snap_to(clamped as f32, self.max_scroll_dev() as f32);
         self.sync_scroll_pane();
         let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
             self.hwnd,
@@ -3422,10 +4287,10 @@ impl Surface {
         };
         let active = page == 0 || page == self.page.get();
         if active {
-            let clamped = self.scroll_dev.get().clamp(0, self.max_scroll_dev());
+            let max = self.max_scroll_dev();
+            let clamped = self.scroll_dev.get().clamp(0, max);
             self.scroll_dev.set(clamped);
-            self.scroll_pos.set(clamped as f32);
-            self.scroll_target.set(clamped as f32);
+            self.scroll_phys.borrow_mut().snap_to(clamped as f32, max as f32);
             self.sync_scroll_pane();
         }
         let dy_dev = if active && page != 0 && !has_canvas {
@@ -3481,6 +4346,7 @@ impl Surface {
                 }
             }
         }
+        self.invalidate_canvas_cache();
         Self::defer_ops(&ops);
     }
 
@@ -3589,10 +4455,10 @@ impl Surface {
                 TextStyle::Keys => {
                     let (name, keys_str) = label.split_once('\t').unwrap_or(("", &label));
                     let keys: Vec<&str> = keys_str.split(" + ").collect();
-                    let cap_pad = px_at(14, dpi);
+                    let cap_pad = px_at(12, dpi);
                     let cap_min = text_px_at(24, dpi, ts).max(px_at(24, dpi));
-                    let gap = px_at(6, dpi);
-                    let plus_w = px_at(10, dpi);
+                    let gap = px_at(4, dpi);
+                    let plus_w = px_at(8, dpi);
                     let caps_w: i32 = keys
                         .iter()
                         .map(|k| (measure_width(hdc, k, f.micro) + cap_pad).max(cap_min))
@@ -3715,21 +4581,25 @@ impl Surface {
     }
 
     fn stop_scroll_anim(&self) {
-        self.scroll_last_tick.set(None);
-        unsafe {
-            let _ = KillTimer(self.hwnd, SCROLL_TIMER_ID);
-        }
+        let cur = self.scroll_dev.get();
+        let max = self.max_scroll_dev();
+        self.overscroll_dev.set(0);
+        self.scroll_phys.borrow_mut().snap_to(cur as f32, max as f32);
     }
 
-    /// Scroll the right pane to `new_dev` device pixels via a single `SetWindowPos`
-    /// move on the scroll canvas (or fallback child move when no canvas is enabled).
-    fn apply_scroll_position(&self, new_dev: i32) {
-        let new_dev = new_dev.clamp(0, self.max_scroll_dev());
-        if new_dev == self.scroll_dev.get() {
+    /// Scroll the right pane to `new_dev` (plus overscroll/entrance transform) via
+    /// a single `SetWindowPos` move on the scroll canvas.
+    fn apply_scroll_position(&self, new_dev: i32, force_canvas_y: bool) {
+        let max = self.max_scroll_dev();
+        let new_dev = new_dev.clamp(0, max);
+        let prev_scroll = self.scroll_dev.replace(new_dev);
+        let cy = self.canvas_y_dev();
+        let prev_cy = self.last_canvas_y.get();
+        if !force_canvas_y && new_dev == prev_scroll && cy == prev_cy {
             return;
         }
+        self.last_canvas_y.set(cy);
         self.close_popover();
-        self.scroll_dev.set(new_dev);
         let page = self.page.get();
         let dpi = self.dpi.get().max(1);
         let mut client = RECT::default();
@@ -3742,7 +4612,7 @@ impl Surface {
             return;
         }
         let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, cw);
-        let bar_strip_w = px_at(12, dpi).max(10);
+        let bar_strip_w = px_at(14, dpi).max(12);
         let bar_left = (cw - bar_strip_w).max(pane_left);
         let bar_rc = RECT {
             left: bar_left,
@@ -3753,31 +4623,20 @@ impl Surface {
 
         if let Some(canvas) = self.canvas_hwnd() {
             unsafe {
-                let _ = SetWindowPos(
-                    canvas,
-                    None,
-                    0,
-                    -new_dev,
-                    0,
-                    0,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
-                );
-                // Pass 1: flush only the thin newly-exposed edge of `canvas`.
-                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
-                    canvas,
-                    None,
-                    None,
-                    windows::Win32::Graphics::Gdi::RDW_UPDATENOW
-                        | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
-                );
-                // Pass 2: repaint strictly the 12 px right-edge scrollbar strip.
-                let _ = InvalidateRect(self.hwnd, Some(&bar_rc), false);
-                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
-                    self.hwnd,
-                    None,
-                    None,
-                    windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
-                );
+                if cy != prev_cy {
+                    let _ = SetWindowPos(
+                        canvas,
+                        None,
+                        0,
+                        cy,
+                        0,
+                        0,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+                    );
+                }
+                if new_dev != prev_scroll || cy != prev_cy {
+                    let _ = InvalidateRect(self.hwnd, Some(&bar_rc), false);
+                }
             }
         } else {
             let ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = {
@@ -3823,68 +4682,65 @@ impl Surface {
 
     /// Scroll the shown page to `y_dev` device pixels immediately (focus-into-view / drag).
     fn scroll_to(&self, y_dev: i32) {
-        self.stop_scroll_anim();
-        let clamped = y_dev.clamp(0, self.max_scroll_dev());
-        self.scroll_pos.set(clamped as f32);
-        self.scroll_target.set(clamped as f32);
-        self.apply_scroll_position(clamped);
+        let max = self.max_scroll_dev();
+        let clamped = y_dev.clamp(0, max);
+        self.overscroll_dev.set(0);
+        self.scroll_phys.borrow_mut().snap_to(clamped as f32, max as f32);
+        self.bar_vis_spring.borrow_mut().snap(1.0);
+        self.apply_scroll_position(clamped, false);
     }
 
     /// Handle a `WM_MOUSEWHEEL` delta with precision-touchpad pass-through and
-    /// smooth sub-pixel ease-out in device pixels.
+    /// iOS-style momentum + subtle boundary rubber-band physics.
     fn on_wheel(&self, delta: i32) {
         let max = self.max_scroll_dev();
         if max <= 0 {
             return;
         }
         let dpi = self.dpi.get().max(1);
-        let step_dev = -(delta as f32 / 120.0) * (px_at(WHEEL_STEP, dpi) as f32);
-        let base = if self.scroll_last_tick.get().is_some() {
-            self.scroll_target.get()
-        } else {
-            self.scroll_dev.get() as f32
-        };
-        let next = (base + step_dev).clamp(0.0, max as f32);
-        self.scroll_target.set(next);
-        if !animations_on() || delta.abs() < 40 {
-            self.stop_scroll_anim();
-            self.scroll_pos.set(next);
-            self.apply_scroll_position(next.round() as i32);
-            return;
-        }
-        if self.scroll_last_tick.get().is_none() {
-            self.scroll_pos.set(self.scroll_dev.get() as f32);
-            unsafe {
-                let _ = SetTimer(self.hwnd, SCROLL_TIMER_ID, 12, None);
-            }
-        }
-        self.tick_scroll();
-    }
+        let base_step = px_at(WHEEL_STEP, dpi) as f32;
+        let notches = -(delta as f32 / 120.0);
+        let now_ms = self.boot_time.elapsed().as_millis() as u64;
 
-    fn tick_scroll(&self) {
-        let max = self.max_scroll_dev() as f32;
-        if max <= 0.0 {
-            self.stop_scroll_anim();
+        unsafe {
+            let _ = KillTimer(self.hwnd, BAR_FADE_TIMER_ID);
+        }
+        self.bar_vis_spring.borrow_mut().set_target(1.0);
+
+        if !animations_on() || delta.abs() < 40 {
+            let mut phys = self.scroll_phys.borrow_mut();
+            let next = (self.scroll_dev.get() as f32 + notches * base_step).clamp(0.0, max as f32);
+            phys.snap_to(next, max as f32);
+            drop(phys);
+            self.overscroll_dev.set(0);
+            self.apply_scroll_position(next.round() as i32, false);
             return;
         }
-        let target = self.scroll_target.get().clamp(0.0, max);
-        self.scroll_target.set(target);
-        let cur = self.scroll_pos.get().clamp(0.0, max);
-        let now = std::time::Instant::now();
-        let dt = self
-            .scroll_last_tick
-            .replace(Some(now))
-            .map_or(0.016_f32, |prev| prev.elapsed().as_secs_f32())
-            .clamp(0.008, 0.050);
-        let alpha = 1.0 - (-dt / 0.065_f32).exp();
-        let next = cur + (target - cur) * alpha;
-        if (target - next).abs() < 0.5 {
-            self.scroll_pos.set(target);
-            self.stop_scroll_anim();
-            self.apply_scroll_position(target.round() as i32);
-        } else {
-            self.scroll_pos.set(next);
-            self.apply_scroll_position(next.round() as i32);
+
+        let allow_rubber = self.canvas_hwnd().is_some();
+        if self.vsync_active.get() {
+            let mut phys = self.scroll_phys.borrow_mut();
+            phys.impulse(notches, base_step, max as f32, now_ms, allow_rubber);
+            drop(phys);
+            self.ensure_vsync();
+            return;
+        }
+        let (s_pos, o_pos, active) = {
+            let mut phys = self.scroll_phys.borrow_mut();
+            if (phys.scroll.pos - phys.scroll.target).abs() <= 0.35
+                && phys.scroll.vel.abs() <= 4.0
+                && phys.overscroll.pos.abs() <= 0.25
+            {
+                phys.scroll.snap(self.scroll_dev.get() as f32);
+            }
+            phys.impulse(notches, base_step, max as f32, now_ms, allow_rubber);
+            phys.step(1.0 / 144.0, max as f32)
+        };
+        let next_scroll = s_pos.round().clamp(0.0, max as f32) as i32;
+        self.overscroll_dev.set(o_pos.round() as i32);
+        self.apply_scroll_position(next_scroll, true);
+        if active {
+            self.ensure_vsync();
         }
     }
 
@@ -3924,14 +4780,20 @@ impl Surface {
         }
         let shown = (rc.bottom - rc.top).max(1);
         let total = shown + max_dev;
-        let thumb_h = (shown * shown / total.max(1)).max(px(32)).min(shown);
+        let base_thumb_h = (shown * shown / total.max(1)).max(px(32)).min(shown);
+        let over = self.overscroll_dev.get();
+        let thumb_h = (base_thumb_h - over.abs() / 2).max(px(20));
         let travel = (shown - thumb_h - px(8)).max(1);
-        let top = rc.top + px(4) + (travel as i64 * self.scroll_dev.get() as i64 / max_dev.max(1) as i64) as i32;
-        let w = if self.scroll_drag.get().is_some() {
-            px(6)
+        let eff = self.scroll_dev.get() + over;
+        let top = if eff <= 0 {
+            rc.top + px(4)
+        } else if eff >= max_dev {
+            rc.top + px(4) + travel
         } else {
-            px(4)
+            rc.top + px(4) + (travel as i64 * eff as i64 / max_dev.max(1) as i64) as i32
         };
+        let wt = self.bar_width_spring.borrow().pos.clamp(0.0, 1.0);
+        let w = (pxf(3.5) + pxf(3.0) * wt).round().max(3.0) as i32;
         let x = rc.right - w - px(3);
         let bar = RECT {
             left: x,
@@ -3942,17 +4804,25 @@ impl Surface {
         Some((bar, max_dev, travel))
     }
 
-    /// A slim bar at the right edge while the shown page is scrolled or can
-    /// be: where in the page the window is, and that there is more.
+    /// A slim iOS-style overlay thumb at the right edge of scrollable pages.
     fn paint_scroll_thumb(&self, g: &Gfx, rc: RECT) {
         let Some((bar, _, _)) = self.scroll_thumb_rect(rc) else {
             return;
         };
         let w = bar.right - bar.left;
-        let col = if self.scroll_drag.get().is_some() {
-            pal().border
+        let p = pal();
+        let vis = if self.scroll_drag.get().is_some() || self.bar_hover.get() {
+            1.0
         } else {
-            pal().toggle_off
+            self.bar_vis_spring.borrow().pos.clamp(0.35, 1.0)
+        };
+        let col = if is_high_contrast() {
+            p.border
+        } else if self.scroll_drag.get().is_some() || self.bar_hover.get() {
+            blend(p.surface, p.border, 90)
+        } else {
+            let pct = (30.0 + 45.0 * vis).round() as u8;
+            blend(p.surface, p.toggle_off, pct)
         };
         g.fill_round(bar, w as f32 / 2.0, col);
     }
@@ -4135,7 +5005,7 @@ impl Surface {
         *self.popover.borrow_mut() = (pid, None);
     }
 
-    unsafe fn with_buffered_dc(hdc: HDC, rc: RECT, f: impl FnOnce(HDC, RECT)) {
+    unsafe fn with_cached_ctl_dc(&self, hdc: HDC, rc: RECT, f: impl FnOnce(HDC, RECT)) {
         let w = rc.right - rc.left;
         let h = rc.bottom - rc.top;
         if w <= 0 || h <= 0 {
@@ -4146,19 +5016,28 @@ impl Surface {
             f(hdc, rc);
             return;
         }
-        let mem = CreateCompatibleDC(hdc);
-        let bmp = CreateCompatibleBitmap(hdc, w, h);
-        if mem.is_invalid() || bmp.is_invalid() {
-            if !bmp.is_invalid() {
-                let _ = DeleteObject(HGDIOBJ(bmp.0));
+        let (mut mem, mut bmp, _old, bw, bh) = self.ctl_backbuf.get();
+        if bw < w || bh < h || mem.is_invalid() || bmp.is_invalid() {
+            self.free_ctl_backbuf();
+            let nw = w.max(bw);
+            let nh = h.max(bh);
+            mem = CreateCompatibleDC(hdc);
+            bmp = CreateCompatibleBitmap(hdc, nw, nh);
+            if mem.is_invalid() || bmp.is_invalid() {
+                if !bmp.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                }
+                if !mem.is_invalid() {
+                    let _ = DeleteDC(mem);
+                }
+                f(hdc, rc);
+                return;
             }
-            if !mem.is_invalid() {
-                let _ = DeleteDC(mem);
-            }
-            f(hdc, rc);
-            return;
+            let old = SelectObject(mem, HGDIOBJ(bmp.0));
+            self.ctl_backbuf.set((mem, bmp, old, nw, nh));
         }
-        let old = SelectObject(mem, HGDIOBJ(bmp.0));
+        let _ = SelectClipRgn(mem, None);
+        let _ = IntersectClipRect(mem, 0, 0, w, h);
         let local_rc = RECT {
             left: 0,
             top: 0,
@@ -4166,14 +5045,12 @@ impl Surface {
             bottom: h,
         };
         f(mem, local_rc);
+        let _ = SelectClipRgn(mem, None);
         let _ = BitBlt(hdc, rc.left, rc.top, w, h, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        let _ = DeleteObject(HGDIOBJ(bmp.0));
-        let _ = DeleteDC(mem);
     }
 
     unsafe fn paint_popover(&self, hdc: HDC, rc: RECT, body: &str) {
-        Self::with_buffered_dc(hdc, rc, |hdc, rc| {
+        self.with_cached_ctl_dc(hdc, rc, |hdc, rc| {
             let p = pal();
             fill(hdc, rc, p.bg);
             let Some(g) = Gfx::new(hdc) else { return };
@@ -4199,7 +5076,7 @@ impl Surface {
 
     unsafe fn paint_text(&self, hdc: HDC, hwnd: HWND, rc: RECT, style: TextStyle, bg: Rgb) {
         let s = window_text(hwnd);
-        Self::with_buffered_dc(hdc, rc, |hdc, rc| {
+        self.with_cached_ctl_dc(hdc, rc, |hdc, rc| {
             fill(hdc, rc, bg);
             let f = self.fonts.borrow();
             let p = pal();
@@ -4313,9 +5190,9 @@ impl Surface {
         let keys: Vec<&str> = s.split(" + ").collect();
         let cap_h = text_px(22).max(px(22));
         let cap_min = text_px(24).max(px(24));
-        let pad = px(7);
-        let gap = px(6);
-        let plus_w = px(10);
+        let pad = px(6);
+        let gap = px(4);
+        let plus_w = px(8);
         let cap_r = pxf(theme::radii::CONTROL as f32);
         let cap_inner_r = pxf((theme::radii::CONTROL - 1).max(2) as f32);
         let widths: Vec<i32> = keys
@@ -4385,7 +5262,7 @@ impl Surface {
     }
 
     unsafe fn paint_button(&self, nm: &NmCustomDraw, kind: &Kind, bg: Rgb) {
-        Self::with_buffered_dc(nm.hdc, nm.rc, |hdc, rc| {
+        self.with_cached_ctl_dc(nm.hdc, nm.rc, |hdc, rc| {
             self.paint_button_inner(hdc, nm, kind, bg, rc);
         });
     }
@@ -4411,15 +5288,17 @@ impl Surface {
         let Some(g) = Gfx::new(hdc) else { return };
         let radius = pxf(theme::radii::CONTROL as f32);
         let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+        let id = nm.hdr.id_from as u16;
+        let hc = is_high_contrast();
+        let hover_t = self.update_hover_target(id, hot && !disabled);
+        let hover_pct = (hover_t * 100.0).round().clamp(0.0, 100.0) as u8;
 
         match kind {
             Kind::Primary { icon } => {
                 let fillc = if pressed {
                     p.accent_pressed
-                } else if hot {
-                    p.accent_hover
                 } else {
-                    p.accent
+                    blend(p.accent, p.accent_hover, hover_pct)
                 };
                 g.fill_round(rc, radius, if disabled { p.button } else { fillc });
                 let ink = if disabled { p.disabled } else { p.on_accent };
@@ -4428,10 +5307,8 @@ impl Surface {
             Kind::Secondary { icon } => {
                 let fillc = if pressed {
                     p.button_pressed
-                } else if hot {
-                    p.button_hover
                 } else {
-                    p.button
+                    blend(p.button, p.button_hover, hover_pct)
                 };
                 let fade = self
                     .faded
@@ -4439,19 +5316,22 @@ impl Surface {
                     .get(&(nm.hdr.hwnd_from.0 as isize))
                     .copied()
                     .unwrap_or(0);
-                let edge = blend(p.border, fillc, fade);
+                let eff_fade = ((fade as f32) * if pressed { 0.0 } else { 1.0 - hover_t })
+                    .round()
+                    .clamp(0.0, 100.0) as u8;
+                let edge = blend(p.border, fillc, eff_fade);
                 g.fill_round(rc, radius, edge);
                 g.fill_round(inset(rc, px(1)), radius, fillc);
-                let ink = if hot || pressed {
+                let ink = if pressed {
                     p.btn_text
                 } else {
-                    blend(p.btn_text, fillc, fade)
+                    blend(p.btn_text, fillc, eff_fade)
                 };
                 label_with_icon(hdc, &f, &label, *icon, rc, f.body, ink);
             }
             Kind::Toggle { sub, icon } => {
-                if hot {
-                    g.fill_round(rc, pxf(8.0), p.surface_hover);
+                if !hc && (hover_t > 0.01 || hot) {
+                    g.fill_round(rc, pxf(8.0), blend(bg, p.surface_hover, hover_pct));
                 }
                 let sw_w = px(44);
                 let sw_h = px(22);
@@ -4463,16 +5343,49 @@ impl Surface {
                     bottom: rc.top + ((rc.bottom - rc.top) - sw_h) / 2 + sw_h,
                 };
                 let pill_r = sw_h as f32 / 2.0;
-                let knob_r = if pressed { pxf(8.0) } else { pxf(7.0) };
                 let cy = (sw.top + sw.bottom) as f32 / 2.0;
-                if checked {
-                    let c = if hot { p.accent_hover } else { p.accent };
-                    g.fill_round(sw, pill_r, c);
-                    g.fill_circle(sw.right as f32 - pxf(11.0), cy, knob_r, p.on_accent);
+                let pos = if hc {
+                    if checked { 1.0 } else { 0.0 }
                 } else {
-                    g.fill_round(sw, pill_r, p.inset);
-                    g.stroke_round(sw, pill_r, pxf(1.5).max(1.0), p.toggle_off);
-                    g.fill_circle(sw.left as f32 + pxf(11.0), cy, knob_r, p.toggle_off);
+                    self.switch_value(id, if checked { 1.0 } else { 0.0 })
+                };
+                let pos_pct = (pos * 100.0).round().clamp(0.0, 100.0) as u8;
+                let kd = pxf(14.0);
+                let kw = if pressed { pxf(16.0) } else { kd };
+                let margin = pxf(4.0);
+                let travel = (sw_w as f32 - margin * 2.0 - kw).max(0.0);
+                let kx = sw.left as f32 + margin + travel * pos;
+                if hc {
+                    let knob_r = if pressed { pxf(8.0) } else { pxf(7.0) };
+                    if checked {
+                        g.fill_round(sw, pill_r, p.accent);
+                        g.fill_circle(sw.right as f32 - pxf(11.0), cy, knob_r, p.on_accent);
+                    } else {
+                        g.fill_round(sw, pill_r, p.surface);
+                        g.stroke_round(sw, pill_r, pxf(1.5).max(1.0), p.toggle_off);
+                        g.fill_circle(sw.left as f32 + pxf(11.0), cy, knob_r, p.toggle_off);
+                    }
+                } else {
+                    let on_track = blend(p.accent, p.accent_hover, hover_pct);
+                    let track_fill = blend(p.inset, on_track, pos_pct);
+                    let stroke_col = blend(p.toggle_off, on_track, pos_pct);
+                    let knob_col = blend(p.toggle_off, p.on_accent, pos_pct);
+                    g.fill_round(sw, pill_r, track_fill);
+                    if pos_pct < 98 {
+                        g.stroke_round(sw, pill_r, pxf(1.5).max(1.0), stroke_col);
+                    }
+                    if pressed {
+                        let kr = kd / 2.0;
+                        let krc = RECT {
+                            left: kx.round() as i32,
+                            top: (cy - kr).round() as i32,
+                            right: (kx + kw).round() as i32,
+                            bottom: (cy + kr).round() as i32,
+                        };
+                        g.fill_round(krc, kr, knob_col);
+                    } else {
+                        g.fill_circle(kx + kd / 2.0, cy, kd / 2.0, knob_col);
+                    }
                 }
                 // Title and description, left of the switch; after the icon tile
                 // when there is one.
@@ -4492,7 +5405,11 @@ impl Surface {
                         &icon.to_string(),
                         tile_rc,
                         font,
-                        if checked { p.accent } else { p.text_dim },
+                        if hc {
+                            if checked { p.accent } else { p.text_dim }
+                        } else {
+                            blend(p.text_dim, p.accent, pos_pct)
+                        },
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
                     text_left += tile + px(12);
@@ -4565,8 +5482,12 @@ impl Surface {
                     if disabled { p.disabled } else { p.text_dim },
                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
-                let id = nm.hdr.id_from as u16;
-                let pos = self.anim_value(id, if checked { 1.0 } else { 0.0 });
+                let pos = if hc {
+                    if checked { 1.0 } else { 0.0 }
+                } else {
+                    self.switch_value(id, if checked { 1.0 } else { 0.0 })
+                };
+                let pos_pct = (pos * 100.0).round().clamp(0.0, 100.0) as u8;
                 let pill_r = sw_h as f32 / 2.0;
                 let cy = (sw.top + sw.bottom) as f32 / 2.0;
                 let kd = pxf(12.0);
@@ -4574,16 +5495,40 @@ impl Surface {
                 let margin = pxf(4.0);
                 let travel = (sw_w as f32 - margin * 2.0 - kw).max(0.0);
                 let kx = sw.left as f32 + margin + travel * pos;
-                if checked {
-                    let track_col = if disabled {
-                        p.disabled
-                    } else if hot && !is_high_contrast() {
-                        p.accent_hover
+                if hc {
+                    let on_track = if disabled { p.disabled } else { p.accent };
+                    if checked {
+                        g.fill_round(sw, pill_r, on_track);
+                        let knob_col = if disabled { p.surface } else { p.on_accent };
+                        g.fill_circle(kx + kd / 2.0, cy, kd / 2.0, knob_col);
                     } else {
-                        p.accent
+                        let edge_col = if disabled { p.disabled } else { p.border };
+                        g.fill_round(sw, pill_r, p.surface);
+                        g.stroke_round(sw, pill_r, pxf(1.0).max(1.0), edge_col);
+                        g.fill_circle(kx + kd / 2.0, cy, kd / 2.0, edge_col);
+                    }
+                } else {
+                    let on_track = if disabled {
+                        p.disabled
+                    } else {
+                        blend(p.accent, p.accent_hover, hover_pct)
                     };
-                    let knob_col = if disabled { p.surface } else { p.on_accent };
-                    g.fill_round(sw, pill_r, track_col);
+                    let off_edge = if disabled {
+                        p.disabled
+                    } else {
+                        blend(p.border, p.text, hover_pct)
+                    };
+                    let track_fill = blend(p.seg_track, on_track, pos_pct);
+                    let edge_col = blend(off_edge, on_track, pos_pct);
+                    let knob_col = blend(
+                        off_edge,
+                        if disabled { p.surface } else { p.on_accent },
+                        pos_pct,
+                    );
+                    g.fill_round(sw, pill_r, track_fill);
+                    if pos_pct < 98 {
+                        g.stroke_round(sw, pill_r, pxf(1.0).max(1.0), edge_col);
+                    }
                     if pressed {
                         let kr = kd / 2.0;
                         let krc = RECT {
@@ -4596,33 +5541,6 @@ impl Surface {
                     } else {
                         g.fill_circle(kx + kd / 2.0, cy, kd / 2.0, knob_col);
                     }
-                } else {
-                    let edge_col = if disabled {
-                        p.disabled
-                    } else if hot {
-                        p.text
-                    } else {
-                        p.border
-                    };
-                    let fill_col = if is_high_contrast() {
-                        p.surface
-                    } else {
-                        p.seg_track
-                    };
-                    g.fill_round(sw, pill_r, fill_col);
-                    g.stroke_round(sw, pill_r, pxf(1.0).max(1.0), edge_col);
-                    if pressed {
-                        let kr = kd / 2.0;
-                        let krc = RECT {
-                            left: kx.round() as i32,
-                            top: (cy - kr).round() as i32,
-                            right: (kx + kw).round() as i32,
-                            bottom: (cy + kr).round() as i32,
-                        };
-                        g.fill_round(krc, kr, edge_col);
-                    } else {
-                        g.fill_circle(kx + kd / 2.0, cy, kd / 2.0, edge_col);
-                    }
                 }
             }
             Kind::Link {
@@ -4631,8 +5549,10 @@ impl Surface {
                 fold_count,
             } => {
                 if let Some(open) = chevron {
-                    if hot || pressed {
+                    if pressed {
                         g.fill_round(rc, radius, p.surface_hover);
+                    } else if hover_t > 0.01 {
+                        g.fill_round(rc, radius, blend(bg, p.surface_hover, hover_pct));
                     }
                     let ch_rc = RECT {
                         left: rc.left + px(4),
@@ -4694,8 +5614,10 @@ impl Surface {
                         }
                     }
                 } else {
-                    if hot || pressed {
+                    if pressed {
                         g.fill_round(rc, radius, p.wash);
+                    } else if hover_t > 0.01 {
+                        g.fill_round(rc, radius, blend(bg, p.wash, hover_pct));
                     }
                     text(
                         hdc,
@@ -4714,10 +5636,8 @@ impl Surface {
             Kind::MenuButton { items, selected } => {
                 let fillc = if pressed {
                     p.button_pressed
-                } else if hot {
-                    p.button_hover
                 } else {
-                    p.button
+                    blend(p.button, p.button_hover, hover_pct)
                 };
                 g.fill_round(rc, radius, if disabled { p.hairline } else { p.border });
                 g.fill_round(
@@ -4778,17 +5698,11 @@ impl Surface {
             }
             Kind::HoldButton { active } => {
                 let fillc = if *active {
-                    if hot {
-                        p.accent_hover
-                    } else {
-                        p.accent
-                    }
+                    blend(p.accent, p.accent_hover, hover_pct)
                 } else if pressed {
                     p.button_pressed
-                } else if hot {
-                    p.button_hover
                 } else {
-                    p.surface
+                    blend(p.surface, p.button_hover, hover_pct)
                 };
                 let edge = if *active { p.accent } else { p.border };
                 let ink = if *active {
@@ -4827,14 +5741,72 @@ impl Surface {
             Kind::Segment { icon } => {
                 let pill = inset(rc, px(1).max(1));
                 let thumb_r = pxf(theme::radii::CONTROL_INNER as f32);
+                let (seg_group, my_rc96) = self
+                    .controls
+                    .borrow()
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| (c.seg_group, c.rc96))
+                    .unwrap_or((0, (0, 0, 0, 0)));
+                let gliding = if !disabled && !hc && seg_group != 0 {
+                    self.seg_anims.borrow().get(&seg_group).copied()
+                } else {
+                    None
+                };
                 if disabled {
-                    // Greyed out: the choice shows but cannot be changed.
                     if checked {
                         g.fill_round(pill, thumb_r, p.button);
                     }
                     label_with_icon(hdc, &f, &label, *icon, pill, f.body, p.disabled);
+                } else if let Some((sx, sw)) = gliding {
+                    let pill_l = (pxf(sx.pos) - pxf(my_rc96.0 as f32)).round() as i32 + px(1).max(1);
+                    let pill_r =
+                        (pxf(sx.pos + sw.pos) - pxf(my_rc96.0 as f32)).round() as i32 - px(1).max(1);
+                    let overlap = if pill_r > rc.left && pill_l < rc.right {
+                        let local_pill = RECT {
+                            left: pill_l,
+                            top: pill.top,
+                            right: pill_r,
+                            bottom: pill.bottom,
+                        };
+                        g.fill_round(local_pill, thumb_r, p.seg_thumb);
+                        let bar_h = px(2).max(2);
+                        let bar_l = (local_pill.left + px(2)).max(rc.left);
+                        let bar_r = (local_pill.right - px(2)).min(rc.right);
+                        if bar_r > bar_l {
+                            fill(
+                                hdc,
+                                RECT {
+                                    left: bar_l,
+                                    top: local_pill.bottom - bar_h,
+                                    right: bar_r,
+                                    bottom: local_pill.bottom,
+                                },
+                                p.accent,
+                            );
+                        }
+                        ((pill_r.min(rc.right) - pill_l.max(rc.left)) as f32
+                            / (rc.right - rc.left).max(1) as f32)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        if hover_t > 0.01 {
+                            g.fill_round(pill, thumb_r, blend(bg, p.surface_hover, hover_pct));
+                        }
+                        0.0
+                    };
+                    let pct = (overlap.max(hover_t * 0.6) * 100.0).round().clamp(0.0, 100.0) as u8;
+                    let font = if overlap > 0.5 { f.body_strong } else { f.body };
+                    label_with_icon(
+                        hdc,
+                        &f,
+                        &label,
+                        *icon,
+                        pill,
+                        font,
+                        blend(p.text_dim, p.text, pct),
+                    );
                 } else if checked {
-                    if is_high_contrast() {
+                    if hc {
                         g.fill_round(pill, thumb_r, p.accent);
                         label_with_icon(hdc, &f, &label, *icon, pill, f.body_strong, p.on_accent);
                     } else {
@@ -4852,7 +5824,9 @@ impl Surface {
                         label_with_icon(hdc, &f, &label, *icon, pill, f.body_strong, p.text);
                     }
                 } else {
-                    if hot {
+                    if !hc && hover_t > 0.01 {
+                        g.fill_round(pill, thumb_r, blend(bg, p.surface_hover, hover_pct));
+                    } else if hc && hot {
                         g.fill_round(pill, thumb_r, p.surface_hover);
                     }
                     label_with_icon(
@@ -4862,7 +5836,7 @@ impl Surface {
                         *icon,
                         pill,
                         f.body,
-                        if hot { p.text } else { p.text_dim },
+                        blend(p.text_dim, p.text, hover_pct),
                     );
                 }
             }
@@ -4882,21 +5856,68 @@ impl Surface {
                 }
             }
             Kind::Nav { icon } => {
-                let hc_checked = is_high_contrast() && checked;
+                let hc_checked = hc && checked;
+                let nav_glide = if !hc {
+                    *self.nav_spring.borrow()
+                } else {
+                    None
+                };
+                let my_y96 = self
+                    .controls
+                    .borrow()
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.rc96.1)
+                    .unwrap_or(0);
+                let mut active_frac = if checked { 1.0 } else { 0.0 };
                 if hc_checked {
                     g.fill_round(rc, radius, p.accent);
-                } else if checked || hot {
-                    g.fill_round(rc, radius, p.surface_hover);
-                }
-                if checked && !hc_checked {
-                    let bar_h = px(16);
-                    let bar = RECT {
-                        left: rc.left,
-                        top: rc.top + ((rc.bottom - rc.top) - bar_h) / 2,
-                        right: rc.left + px(3),
-                        bottom: rc.top + ((rc.bottom - rc.top) - bar_h) / 2 + bar_h,
-                    };
-                    g.fill_round(bar, pxf(1.5), p.accent);
+                } else if let Some(sp) = nav_glide {
+                    let btn_h = (rc.bottom - rc.top).max(1);
+                    let pill_top = (pxf(sp.pos) - pxf(my_y96 as f32)).round() as i32;
+                    let pill_bot = pill_top + btn_h;
+                    if pill_bot > rc.top && pill_top < rc.bottom {
+                        let local_pill = RECT {
+                            left: rc.left,
+                            top: pill_top,
+                            right: rc.right,
+                            bottom: pill_bot,
+                        };
+                        g.fill_round(local_pill, radius, p.surface_hover);
+                        let bar_h = px(16);
+                        let bar_top = pill_top + (btn_h - bar_h) / 2;
+                        let bar = RECT {
+                            left: rc.left,
+                            top: bar_top,
+                            right: rc.left + px(3),
+                            bottom: bar_top + bar_h,
+                        };
+                        g.fill_round(bar, pxf(1.5), p.accent);
+                        active_frac = ((pill_bot.min(rc.bottom) - pill_top.max(rc.top)) as f32
+                            / btn_h as f32)
+                            .clamp(0.0, 1.0);
+                    } else {
+                        if hover_t > 0.01 {
+                            g.fill_round(rc, radius, blend(bg, p.surface_hover, hover_pct));
+                        }
+                        active_frac = 0.0;
+                    }
+                } else {
+                    if checked {
+                        g.fill_round(rc, radius, p.surface_hover);
+                    } else if hover_t > 0.01 {
+                        g.fill_round(rc, radius, blend(bg, p.surface_hover, hover_pct));
+                    }
+                    if checked && !hc_checked {
+                        let bar_h = px(16);
+                        let bar = RECT {
+                            left: rc.left,
+                            top: rc.top + ((rc.bottom - rc.top) - bar_h) / 2,
+                            right: rc.left + px(3),
+                            bottom: rc.top + ((rc.bottom - rc.top) - bar_h) / 2 + bar_h,
+                        };
+                        g.fill_round(bar, pxf(1.5), p.accent);
+                    }
                 }
                 let mut text_left = rc.left + px(14);
                 if let (Some(font), false) = (f.icons, *icon == '\0') {
@@ -4905,18 +5926,21 @@ impl Surface {
                         right: text_left + px(20),
                         ..rc
                     };
+                    let icon_col = if hc_checked {
+                        p.on_accent
+                    } else {
+                        blend(
+                            p.text_dim,
+                            p.accent,
+                            (active_frac * 100.0).round().clamp(0.0, 100.0) as u8,
+                        )
+                    };
                     text(
                         hdc,
                         &icon.to_string(),
                         ic,
                         font,
-                        if hc_checked {
-                            p.on_accent
-                        } else if checked {
-                            p.accent
-                        } else {
-                            p.text_dim
-                        },
+                        icon_col,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
                     text_left += px(20) + px(10);
@@ -4929,7 +5953,11 @@ impl Surface {
                     hdc,
                     &label,
                     t,
-                    if checked { f.body_strong } else { f.body },
+                    if active_frac > 0.5 || checked {
+                        f.body_strong
+                    } else {
+                        f.body
+                    },
                     if hc_checked { p.on_accent } else { p.text },
                     DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
@@ -5106,6 +6134,11 @@ impl Surface {
                 let _ = SetWindowSubclass(hwnd, Some(child_no_erase_proc), NO_ERASE_SUBCLASS_ID, 0);
             }
         }
+        let seg_group = if matches!(kind, Kind::Segment { .. }) {
+            self.active_seg_group.get()
+        } else {
+            0
+        };
         self.controls.borrow_mut().push(Control {
             hwnd,
             id,
@@ -5113,6 +6146,7 @@ impl Surface {
             bg_role,
             bg,
             page,
+            seg_group,
             hidden: false,
             rc96: rc,
         });
@@ -5517,7 +6551,19 @@ impl Surface {
         bg: Rgb,
         page: u8,
     ) -> u16 {
-        let group = if first { WS_GROUP | WS_TABSTOP } else { 0 };
+        let group = if first {
+            let g = self.seg_group_counter.get().wrapping_add(1).max(1);
+            self.seg_group_counter.set(g);
+            self.active_seg_group.set(g);
+            WS_GROUP | WS_TABSTOP
+        } else {
+            if self.active_seg_group.get() == 0 {
+                let g = self.seg_group_counter.get().wrapping_add(1).max(1);
+                self.seg_group_counter.set(g);
+                self.active_seg_group.set(g);
+            }
+            0
+        };
         self.create(
             "BUTTON",
             s,
@@ -5572,11 +6618,30 @@ impl Surface {
         id
     }
 
+    /// Set placeholder hint text (`EM_SETCUEBANNER`) on a single-line `Edit` control.
+    pub fn set_placeholder(&self, id: u16, hint: &str) {
+        const EM_SETCUEBANNER: u32 = 0x1501;
+        let hwnd = self.hwnd_of(id);
+        if hwnd.0.is_null() {
+            return;
+        }
+        let wide: Vec<u16> = format!("{hint}\0").encode_utf16().collect();
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_SETCUEBANNER,
+                WPARAM(1),
+                LPARAM(wide.as_ptr() as isize),
+            );
+        }
+    }
+
     pub fn edit(&self, s: &str, rc: (i32, i32, i32, i32), page: u8) -> u16 {
+        let _ = WS_VSCROLL;
         let id = self.create(
             "EDIT",
             s,
-            ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP | WS_GROUP,
+            ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_TABSTOP | WS_GROUP,
             rc,
             Kind::Edit,
             pal().inset,
@@ -5705,14 +6770,49 @@ impl Surface {
         }
     }
 
+    /// Show a calm centered icon, title, and subtitle inside a table when it has 0 rows.
+    pub fn set_table_empty_state(&self, id: u16, icon: char, title: &str, sub: &str) {
+        let hwnd = self.hwnd_of(id);
+        if hwnd.0.is_null() {
+            return;
+        }
+        let key = hwnd.0 as isize;
+        let already = EMPTY_TABLE_STATES.with(|m| {
+            let mut map = m.borrow_mut();
+            let existed = map.contains_key(&key);
+            map.insert(
+                key,
+                TableEmptySpec {
+                    icon,
+                    title: title.to_string(),
+                    sub: sub.to_string(),
+                },
+            );
+            existed
+        });
+        unsafe {
+            if !already {
+                let _ = SetWindowSubclass(hwnd, Some(table_empty_proc), TABLE_EMPTY_SUBCLASS_ID, 0);
+            }
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+    }
+
+    /// Tint a column (e.g. Activity "Kind") semantically in custom-drawn tables.
+    pub fn set_table_kind_col(&self, id: u16, col: i32) {
+        self.kind_tint_tables.borrow_mut().insert(id, col);
+    }
+
     /// Replace a table's rows (each a cell per column), keeping the row
     /// `select` selected.
     pub fn set_rows(&self, id: u16, rows: &[Vec<String>], select: Option<usize>) {
+        const LVM_GETITEMCOUNT: u32 = 0x1004;
         const LVM_DELETEALLITEMS: u32 = 0x1009;
         const LVM_INSERTITEMW: u32 = 0x104D;
         const LVM_SETITEMTEXTW: u32 = 0x1074;
         let hwnd = self.hwnd_of(id);
         unsafe {
+            let was_empty = SendMessageW(hwnd, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)).0 == 0;
             SendMessageW(hwnd, LVM_DELETEALLITEMS, WPARAM(0), LPARAM(0));
             for (r, row) in rows.iter().enumerate() {
                 for (c, cell) in row.iter().enumerate() {
@@ -5737,6 +6837,9 @@ impl Surface {
                         LPARAM(&item as *const _ as isize),
                     );
                 }
+            }
+            if was_empty != rows.is_empty() || rows.is_empty() {
+                let _ = InvalidateRect(hwnd, None, true);
             }
         }
         if let Some(i) = select.filter(|&i| i < rows.len()) {
@@ -5846,15 +6949,69 @@ impl Surface {
     }
 
     pub fn set_checked(&self, id: u16, on: bool) {
-        self.anims.borrow_mut().remove(&id);
+        let hwnd = self.hwnd_of(id);
+        let cur = unsafe { SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1 };
+        let meta = self
+            .controls
+            .borrow()
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c.kind.clone(), c.seg_group, c.rc96));
+        match meta {
+            Some((Kind::Switch { .. } | Kind::Toggle { .. }, _, _)) => {
+                let target_matches = self
+                    .switch_springs
+                    .borrow()
+                    .get(&id)
+                    .is_some_and(|s| (s.target > 0.5) == on);
+                if cur == on && target_matches {
+                    return;
+                }
+                if !target_matches {
+                    self.switch_springs.borrow_mut().remove(&id);
+                }
+                self.switch_state.borrow_mut().insert(id, on);
+                if cur == on {
+                    return;
+                }
+            }
+            Some((Kind::Segment { .. }, group, _)) if group != 0 && on => {
+                self.group_checked.borrow_mut().insert(group, id);
+                if cur == on && self.seg_anims.borrow().contains_key(&group) {
+                    return;
+                }
+                if cur == on {
+                    return;
+                }
+            }
+            Some((Kind::Nav { .. }, _, rc96)) if on => {
+                let visible = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
+                };
+                if cur == on
+                    && (self.nav_spring.borrow().is_some()
+                        || self.last_checked_nav.get() == Some(id))
+                {
+                    return;
+                }
+                if visible {
+                    self.animate_nav_click(id, rc96);
+                } else {
+                    self.last_checked_nav.set(Some(id));
+                }
+                if cur == on {
+                    return;
+                }
+            }
+            _ => {
+                if cur == on {
+                    return;
+                }
+            }
+        }
         unsafe {
-            SendMessageW(
-                self.hwnd_of(id),
-                BM_SETCHECK,
-                WPARAM(on as usize),
-                LPARAM(0),
-            );
-            let _ = InvalidateRect(self.hwnd_of(id), None, true);
+            SendMessageW(hwnd, BM_SETCHECK, WPARAM(on as usize), LPARAM(0));
+            let _ = InvalidateRect(hwnd, None, false);
         }
     }
 
@@ -5937,13 +7094,31 @@ impl Surface {
     pub fn prepare_page(&self, page: u8) {
         self.close_popover();
         self.stop_scroll_anim();
-        self.page.set(page);
+        self.invalidate_canvas_cache();
+        let prev_page = self.page.replace(page);
         let scrolled = self.scroll_dev.replace(0) != 0;
-        self.scroll_pos.set(0.0);
-        self.scroll_target.set(0.0);
+        self.overscroll_dev.set(0);
+        let visible = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
+        };
         let has_canvas = self.canvas_hwnd().is_some();
+        let slide_in = visible && prev_page != page && animations_on() && has_canvas;
+        if slide_in {
+            let start_dev = px_at(14, self.dpi.get().max(1)).max(1) as f32;
+            let mut sp = Spring::at(start_dev);
+            sp.set_target(0.0);
+            *self.page_enter_spring.borrow_mut() = Some(sp);
+            self.page_enter_dev.set(start_dev.round() as i32);
+        } else {
+            *self.page_enter_spring.borrow_mut() = None;
+            self.page_enter_dev.set(0);
+        }
+        self.scroll_phys.borrow_mut().snap_to(0.0, 0.0);
         if has_canvas {
             self.sync_scroll_pane();
+        }
+        if slide_in {
+            self.ensure_vsync();
         }
         let mut ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = Vec::new();
         let dpi = self.dpi.get().max(1);
@@ -5968,6 +7143,7 @@ impl Surface {
                 ));
             }
         }
+        self.invalidate_canvas_cache();
         Self::defer_ops(&ops);
     }
 
@@ -5977,8 +7153,9 @@ impl Surface {
         self.stop_scroll_anim();
         self.page.set(page);
         // Each page opens at its top.
-        self.scroll_pos.set(0.0);
-        self.scroll_target.set(0.0);
+        *self.page_enter_spring.borrow_mut() = None;
+        self.page_enter_dev.set(0);
+        self.scroll_phys.borrow_mut().snap_to(0.0, 0.0);
         if self.scroll_dev.replace(0) != 0 {
             if self.canvas_hwnd().is_some() {
                 self.sync_scroll_pane();
@@ -6037,7 +7214,10 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        vsync_unsubscribe(self.hwnd, Some(&self.vsync_pending));
         self.free_backbuf();
+        self.free_canvas_cache();
+        self.free_ctl_backbuf();
         for (_, brush) in self.brushes.borrow_mut().drain() {
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(brush.0));
@@ -6115,6 +7295,131 @@ unsafe extern "system" fn child_no_erase_proc(
     }
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
+    }
+    DefSubclassProc(hwnd, msg, w, l)
+}
+
+unsafe extern "system" fn table_empty_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    const LVM_GETITEMCOUNT: u32 = 0x1004;
+    const LVM_GETHEADER: u32 = 0x101F;
+    if msg == WM_NCDESTROY {
+        EMPTY_TABLE_STATES.with(|m| m.borrow_mut().remove(&(hwnd.0 as isize)));
+        let _ = RemoveWindowSubclass(hwnd, Some(table_empty_proc), id);
+        return DefSubclassProc(hwnd, msg, w, l);
+    }
+    if msg == WM_PAINT {
+        let res = DefSubclassProc(hwnd, msg, w, l);
+        let count = SendMessageW(hwnd, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)).0;
+        if count == 0 {
+            let spec = EMPTY_TABLE_STATES.with(|m| m.borrow().get(&(hwnd.0 as isize)).cloned());
+            if let Some(spec) = spec {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let hdr = HWND(
+                    SendMessageW(hwnd, LVM_GETHEADER, WPARAM(0), LPARAM(0)).0 as *mut c_void,
+                );
+                let mut top_y = 0;
+                if !hdr.0.is_null() {
+                    let mut hrc = RECT::default();
+                    if GetWindowRect(hdr, &mut hrc).is_ok() {
+                        top_y = (hrc.bottom - hrc.top).clamp(0, rc.bottom);
+                    }
+                }
+                let body = RECT {
+                    left: rc.left,
+                    top: top_y,
+                    right: rc.right,
+                    bottom: rc.bottom,
+                };
+                let bw = body.right - body.left;
+                let bh = body.bottom - body.top;
+                if bw > 20 && bh > 20 {
+                    let screen = windows::Win32::Graphics::Gdi::GetDC(hwnd);
+                    if !screen.is_invalid() {
+                        let mem = CreateCompatibleDC(screen);
+                        let bmp = CreateCompatibleBitmap(screen, bw, bh);
+                        if !mem.is_invalid() && !bmp.is_invalid() {
+                            let old = SelectObject(mem, HGDIOBJ(bmp.0));
+                            let lrc = RECT {
+                                left: 0,
+                                top: 0,
+                                right: bw,
+                                bottom: bh,
+                            };
+                            let p = pal();
+                            fill(mem, lrc, p.surface);
+                            let fonts = Fonts::new();
+                            if let Some(g) = Gfx::new(mem) {
+                                let icon_sz = px(32);
+                                let pad = px(16);
+                                let tw = (bw - pad * 2).max(40);
+                                let th = measure(mem, &spec.title, tw, fonts.body_strong);
+                                let sh = measure(mem, &spec.sub, tw, fonts.small);
+                                let has_icon = fonts.icons.is_some() && spec.icon != '\0';
+                                let block_h =
+                                    if has_icon { icon_sz + px(8) } else { 0 } + th + px(4) + sh;
+                                let mut y = ((bh - block_h) / 2).max(px(8));
+                                if has_icon {
+                                    let irc = RECT {
+                                        left: (bw - icon_sz) / 2,
+                                        top: y,
+                                        right: (bw + icon_sz) / 2,
+                                        bottom: y + icon_sz,
+                                    };
+                                    paint_icon_tile(&g, mem, irc, spec.icon, Tone::Neutral, &fonts);
+                                    y += icon_sz + px(8);
+                                }
+                                text(
+                                    mem,
+                                    &spec.title,
+                                    RECT {
+                                        left: pad,
+                                        top: y,
+                                        right: bw - pad,
+                                        bottom: y + th,
+                                    },
+                                    fonts.body_strong,
+                                    p.text,
+                                    DT_CENTER | DT_WORDBREAK,
+                                );
+                                y += th + px(4);
+                                text(
+                                    mem,
+                                    &spec.sub,
+                                    RECT {
+                                        left: pad,
+                                        top: y,
+                                        right: bw - pad,
+                                        bottom: (y + sh).min(bh - px(4)),
+                                    },
+                                    fonts.small,
+                                    p.text_dim,
+                                    DT_CENTER | DT_WORDBREAK,
+                                );
+                            }
+                            let _ =
+                                BitBlt(screen, body.left, body.top, bw, bh, mem, 0, 0, SRCCOPY);
+                            SelectObject(mem, old);
+                        }
+                        if !bmp.is_invalid() {
+                            let _ = DeleteObject(HGDIOBJ(bmp.0));
+                        }
+                        if !mem.is_invalid() {
+                            let _ = DeleteDC(mem);
+                        }
+                        windows::Win32::Graphics::Gdi::ReleaseDC(hwnd, screen);
+                    }
+                }
+            }
+        }
+        return res;
     }
     DefSubclassProc(hwnd, msg, w, l)
 }
@@ -6341,6 +7646,16 @@ pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine],
                 g.fill_round(rc, ctl_r, p.border);
                 g.fill_round(inset(rc, px(1).max(1)), (ctl_r - 1.0).max(2.0), p.seg_track);
             }
+            BandKind::Card => {
+                g.fill_round(rc, surf_r, p.bg);
+                g.stroke_round(
+                    rc,
+                    surf_r,
+                    pxf(1.0).max(1.0),
+                    if hc { p.border } else { p.hairline },
+                );
+            }
+            BandKind::IconTile | BandKind::Badge => {}
         }
     }
 }
@@ -6382,7 +7697,7 @@ pub fn paint_figure(g: &Gfx, hdc: HDC, rc: RECT, spec: &FigureSpec, fonts: &Font
                 kw.max(px(28))
             }
             FigurePart::States(states) => {
-                let sws: i32 = states
+                let max_bw: i32 = states
                     .iter()
                     .map(|st| {
                         let lw = measure_width(hdc, &st.label, fonts.micro);
@@ -6394,8 +7709,10 @@ pub fn paint_figure(g: &Gfx, hdc: HDC, rc: RECT, spec: &FigureSpec, fonts: &Font
                             .unwrap_or(0);
                         (lw.max(cw).max(nw) + px(24)).max(px(80))
                     })
-                    .sum();
-                sws + (states.len() as i32 - 1).max(0) * state_gap
+                    .max()
+                    .unwrap_or(px(80));
+                let n = states.len() as i32;
+                max_bw * n + (n - 1).max(0) * state_gap
             }
         };
         part_widths.push(w);
@@ -6645,7 +7962,6 @@ pub fn field(g: &Gfx, rc: RECT) {
 // ------------------------------------------------------------ themed popup menu
 
 const POPUP_MENU_CLASS: &str = "RightTypeMenuPopup";
-const POPUP_FADE_TIMER_ID: usize = 0x5254_4D01;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PopupRowKind {
@@ -6752,15 +8068,60 @@ struct PopupMenuState {
     scroll: i32,
     max_scroll: i32,
     pad_y: i32,
+    item_h: i32,
     has_swatch: bool,
     fonts: Fonts,
+    final_rc: RECT,
     fade_start: Option<std::time::Instant>,
+    open_slide: Spring,
+    hover_y: Spring,
+    hover_alpha: Spring,
+    vsync_last: std::time::Instant,
+    vsync_pending: Arc<AtomicBool>,
     tracking_leave: bool,
     result: Option<usize>,
     done: bool,
 }
 
 impl PopupMenuState {
+    fn item_top(&self, item_idx: usize) -> Option<i32> {
+        self.rows.iter().find_map(|r| match r.kind {
+            PopupRowKind::Item(i) if i == item_idx => Some(r.top),
+            _ => None,
+        })
+    }
+
+    fn set_active(&mut self, next: Option<usize>) -> bool {
+        let changed = self.active != next;
+        if !changed {
+            return false;
+        }
+        self.active = next;
+        let anim = animations_on();
+        match next.and_then(|idx| self.item_top(idx)) {
+            Some(top) => {
+                if !anim {
+                    self.hover_y.snap(top as f32);
+                    self.hover_alpha.snap(1.0);
+                } else {
+                    if self.hover_alpha.pos < 0.05 && self.hover_alpha.target < 0.05 {
+                        self.hover_y.snap(top as f32);
+                    } else {
+                        self.hover_y.set_target(top as f32);
+                    }
+                    self.hover_alpha.set_target(1.0);
+                }
+            }
+            None => {
+                if !anim {
+                    self.hover_alpha.snap(0.0);
+                } else {
+                    self.hover_alpha.set_target(0.0);
+                }
+            }
+        }
+        true
+    }
     fn row_at_y(&self, my: i32) -> Option<usize> {
         let cy = my - self.pad_y + self.scroll;
         for row in &self.rows {
@@ -6860,6 +8221,36 @@ impl PopupMenuState {
             let pad_inner = px_d(10);
             let inner_r = pxf_d(theme::radii::CONTROL_INNER as f32);
             let scroll_reserve = if self.max_scroll > 0 { px_d(8) } else { 0 };
+            let item_right = (cw - inset_x - scroll_reserve).max(inset_x + 20);
+            if !hc {
+                if let Some(sel) = self.selected.and_then(|s| self.item_top(s)) {
+                    let top = self.pad_y + sel - self.scroll;
+                    let bottom = top + self.item_h;
+                    if bottom > 0 && top < ch {
+                        let sel_rc = RECT {
+                            left: inset_x,
+                            top: top + px_d(1),
+                            right: item_right,
+                            bottom: bottom - px_d(1),
+                        };
+                        g.fill_round(sel_rc, inner_r, p.wash);
+                    }
+                }
+                if self.hover_alpha.pos > 0.02 {
+                    let top = self.pad_y + self.hover_y.pos.round() as i32 - self.scroll;
+                    let bottom = top + self.item_h;
+                    if bottom > 0 && top < ch {
+                        let hov_rc = RECT {
+                            left: inset_x,
+                            top: top + px_d(1),
+                            right: item_right,
+                            bottom: bottom - px_d(1),
+                        };
+                        let alpha = (self.hover_alpha.pos.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        g.fill_round_alpha(hov_rc, inner_r, p.surface_hover, alpha);
+                    }
+                }
+            }
             for row in &self.rows {
                 let top = self.pad_y + row.top - self.scroll;
                 let bottom = top + row.height;
@@ -6903,15 +8294,11 @@ impl PopupMenuState {
                         let row_rc = RECT {
                             left: inset_x,
                             top: top + px_d(1),
-                            right: (cw - inset_x - scroll_reserve).max(inset_x + 20),
+                            right: item_right,
                             bottom: bottom - px_d(1),
                         };
                         if hc && is_active {
                             g.fill_round(row_rc, inner_r, p.accent);
-                        } else if is_active {
-                            g.fill_round(row_rc, inner_r, p.surface_hover);
-                        } else if is_selected && !hc {
-                            g.fill_round(row_rc, inner_r, p.wash);
                         }
 
                         if is_selected && !(hc && is_active) {
@@ -7114,24 +8501,53 @@ unsafe extern "system" fn popup_menu_proc(
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
-        WM_TIMER if w.0 == POPUP_FADE_TIMER_ID => {
-            let finish = POPUP_STATE.with(|cell| {
+        WM_APP_VSYNC => {
+            let (move_y, repaint) = POPUP_STATE.with(|cell| {
                 let mut b = cell.borrow_mut();
-                let st = b.as_mut()?;
-                let started = st.fade_start?;
-                let elapsed = started.elapsed().as_millis() as f32;
-                let t = (elapsed / motion::DUR_INSTANT_MS as f32).clamp(0.0, 1.0);
-                let alpha = (t * 255.0).round() as u8;
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
-                if t >= 1.0 {
-                    st.fade_start = None;
-                    Some(())
-                } else {
-                    None
+                let Some(st) = b.as_mut() else {
+                    return (None, false);
+                };
+                st.vsync_pending.store(false, Ordering::Release);
+                let dt = st.vsync_last.elapsed().as_secs_f32().clamp(1.0 / 240.0, 0.032);
+                st.vsync_last = std::time::Instant::now();
+
+                if let Some(started) = st.fade_start {
+                    let elapsed = started.elapsed().as_secs_f32() * 1000.0;
+                    let t = (elapsed / 110.0).clamp(0.0, 1.0);
+                    let alpha = (motion::ease_enter(t) * 255.0).round() as u8;
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                    if t >= 1.0 {
+                        st.fade_start = None;
+                    }
                 }
+
+                let prev_slide = st.open_slide.pos.round() as i32;
+                let _slide_act = st.open_slide.step(dt, SpringParams::IOS_SMOOTH, 0.25, 3.0);
+                let next_slide = st.open_slide.pos.round() as i32;
+                let move_y = (next_slide != prev_slide).then_some((st.final_rc.left, st.final_rc.top + next_slide));
+
+                let prev_hy = st.hover_y.pos.round() as i32;
+                let prev_ha = (st.hover_alpha.pos.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let hy_act = st.hover_y.step(dt, SpringParams::IOS_FAST, 0.25, 3.0);
+                let ha_act = st.hover_alpha.step(dt, SpringParams::IOS_FAST, 0.01, 0.08);
+                let next_hy = st.hover_y.pos.round() as i32;
+                let next_ha = (st.hover_alpha.pos.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let repaint = hy_act || ha_act || next_hy != prev_hy || next_ha != prev_ha;
+                (move_y, repaint)
             });
-            if finish.is_some() {
-                let _ = KillTimer(hwnd, POPUP_FADE_TIMER_ID);
+            if let Some((lx, ty)) = move_y {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    lx,
+                    ty,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if repaint {
+                let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
         }
@@ -7145,8 +8561,7 @@ unsafe extern "system" fn popup_menu_proc(
                 let track = !st.tracking_leave;
                 st.tracking_leave = true;
                 let next = st.row_at_y(my);
-                let changed = st.active != next;
-                st.active = next;
+                let changed = st.set_active(next);
                 (track, changed)
             });
             if need_track {
@@ -7170,9 +8585,7 @@ unsafe extern "system" fn popup_menu_proc(
                     return false;
                 };
                 st.tracking_leave = false;
-                let changed = st.active.is_some();
-                st.active = None;
-                changed
+                st.set_active(None)
             });
             if changed {
                 let _ = InvalidateRect(hwnd, None, false);
@@ -7246,10 +8659,10 @@ unsafe extern "system" fn popup_menu_proc(
                             }),
                         };
                         if let Some(idx) = next {
-                            let changed = st.active != Some(idx);
-                            st.active = Some(idx);
+                            let prev_scroll = st.scroll;
+                            let changed = st.set_active(Some(idx));
                             st.ensure_item_visible(idx);
-                            return changed;
+                            return changed || st.scroll != prev_scroll;
                         }
                         false
                     }
@@ -7355,6 +8768,24 @@ pub fn show_popup_menu(
         popup_place_rect(anchor, ideal_w + scroll_pad, content_h, metrics, wa);
 
     let animate = animations_on();
+    let slide_dir = if win_rc.top < anchor.top { 1.0 } else { -1.0 };
+    let slide_start = if animate {
+        slide_dir * px_at(6, dpi) as f32
+    } else {
+        0.0
+    };
+    let mut open_slide = Spring::at(slide_start);
+    open_slide.set_target(0.0);
+    let init_y = win_rc.top + slide_start.round() as i32;
+    let init_hover_y = selected
+        .and_then(|s| {
+            rows.iter().find_map(|r| match r.kind {
+                PopupRowKind::Item(i) if i == s => Some(r.top as f32),
+                _ => None,
+            })
+        })
+        .unwrap_or(0.0);
+    let vsync_pending = Arc::new(AtomicBool::new(false));
     let ex_flags = if animate {
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED
     } else {
@@ -7368,7 +8799,7 @@ pub fn show_popup_menu(
             windows::core::w!(""),
             WS_POPUP | WINDOW_STYLE(WS_CLIPSIBLINGS),
             win_rc.left,
-            win_rc.top,
+            init_y,
             win_rc.right - win_rc.left,
             win_rc.bottom - win_rc.top,
             owner,
@@ -7425,9 +8856,16 @@ pub fn show_popup_menu(
             scroll: 0,
             max_scroll,
             pad_y,
+            item_h,
             has_swatch,
             fonts,
+            final_rc: win_rc,
             fade_start: animate.then(std::time::Instant::now),
+            open_slide,
+            hover_y: Spring::at(init_hover_y),
+            hover_alpha: Spring::at(0.0),
+            vsync_last: std::time::Instant::now(),
+            vsync_pending: Arc::clone(&vsync_pending),
             tracking_leave: false,
             result: None,
             done: false,
@@ -7445,7 +8883,7 @@ pub fn show_popup_menu(
                 windows::Win32::Graphics::Gdi::RDW_INVALIDATE
                     | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
             );
-            let _ = SetTimer(hwnd, POPUP_FADE_TIMER_ID, 16, None);
+            vsync_subscribe(hwnd, &vsync_pending);
         } else {
             const DWMWA_CLOAK: i32 = 13;
             let on: i32 = 1;
@@ -7488,7 +8926,7 @@ pub fn show_popup_menu(
             DispatchMessageW(&msg);
         }
 
-        let _ = KillTimer(hwnd, POPUP_FADE_TIMER_ID);
+        vsync_unsubscribe(hwnd, Some(&vsync_pending));
         let was_active = windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() == hwnd;
         if was_active && !owner.0.is_null() {
             let _ = SetActiveWindow(owner);

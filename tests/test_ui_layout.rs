@@ -411,3 +411,81 @@ fn skewed_segments_zero_figures_and_empty_groups_hold_invariants() {
     assert_eq!(find_rc(&res, 8).3, 1);
     assert!(res.rules.iter().filter(|r| r.y >= find_rc(&res, 9).1).count() <= 1);
 }
+
+#[test]
+fn icon_tile_badge_card_right_col_and_stack_control_hold_invariants() {
+    let items = vec![
+        StackItem::Row(
+            RowSpec::new(1)
+                .sub(2)
+                .icon(101)
+                .badge(201, 88),
+        ),
+        StackItem::Row(
+            RowSpec::new(10)
+                .sub(11)
+                .card(true)
+                .icon(102)
+                .right_col(300)
+                .control(RowControl::InlineGroup {
+                    ids: vec![12, 13],
+                    gap: 8,
+                }),
+        ),
+        StackItem::Row(
+            RowSpec::new(20)
+                .stack_control(true)
+                .control(RowControl::Segment {
+                    ids: vec![21, 22, 23, 24],
+                    min_h: 28,
+                    track_tag: 300,
+                }),
+        ),
+    ];
+
+    for width in [420, 620, 840, 1200] {
+        for ts in [100, 150, 200, 225] {
+            let cfg = LayoutConfig::for_pane(240, width, ts);
+            let measure = |id: u16, avail: i32| match id {
+                12 | 13 => (120, 30),
+                21..=24 => (90, 28),
+                _ => (avail.min(220), 24),
+            };
+            let r1 = layout(&items, &cfg, &measure);
+            let r2 = layout(&items, &cfg, &measure);
+            assert_eq!(r1, r2);
+            assert_invariants(&r1, &cfg);
+
+            let icons: Vec<_> = r1.bands.iter().filter(|b| b.kind == BandKind::IconTile).collect();
+            let badges: Vec<_> = r1.bands.iter().filter(|b| b.kind == BandKind::Badge).collect();
+            let cards: Vec<_> = r1.bands.iter().filter(|b| b.kind == BandKind::Card).collect();
+            assert_eq!(icons.len(), 2);
+            assert_eq!(badges.len(), 1);
+            assert_eq!(cards.len(), 1);
+
+            // Row 1 title must sit strictly right of its leading icon tile, never overlapping the badge.
+            let t1 = find_rc(&r1, 1);
+            assert!(!overlaps(t1, icons[0].rc));
+            assert!(!overlaps(t1, badges[0].rc));
+            assert!(t1.0 >= icons[0].rc.0 + icons[0].rc.2);
+
+            // Row 2 card encloses its icon and inline buttons completely.
+            assert!(!overlaps(icons[1].rc, find_rc(&r1, 10)));
+            assert!(!overlaps(icons[1].rc, find_rc(&r1, 12)));
+            assert!(!overlaps(find_rc(&r1, 10), find_rc(&r1, 12)));
+
+            // Row 3 with `stack_control(true)` always places segment beneath label at full content width.
+            let t20 = find_rc(&r1, 20);
+            let seg21 = find_rc(&r1, 21);
+            assert!(seg21.1 > t20.1 + t20.3);
+        }
+    }
+
+    // At 620 px pane (content_w=560) and 100% scale, InlineGroup [120, 120] + gap 8 = 248 fits on one line inside right_col(300).
+    let wide = layout(&items, &LayoutConfig::for_pane(240, 620, 100), &|id, _| match id {
+        12 | 13 => (120, 30),
+        21..=24 => (90, 28),
+        _ => (200, 24),
+    });
+    assert_eq!(find_rc(&wide, 12).1, find_rc(&wide, 13).1);
+}

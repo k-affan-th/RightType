@@ -50,6 +50,8 @@ fn assert_tokens_pass_wcag(label: &str, t: righttype::theme::ThemeTokens) {
         ),
         ("danger on surface", t.danger, t.surface, 4.5),
         ("danger on danger_fill", t.danger, t.danger_fill, 4.5),
+        ("success on surface", t.success, t.surface, 4.5),
+        ("success on success_fill", t.success, t.success_fill, 4.5),
     ];
     for (name, fg, bg, min_ratio) in pairs {
         let ratio = contrast_ratio(fg, bg);

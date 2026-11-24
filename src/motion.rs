@@ -255,6 +255,262 @@ fn ease_in_quad(t: f32) -> f32 {
     t * t
 }
 
+/// Damped harmonic spring parameters expressed in intuitive Apple-style
+/// `response` (period in seconds) and `damping` ratio (`zeta`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringParams {
+    pub response: f32,
+    pub damping: f32,
+}
+
+impl SpringParams {
+    /// Crisp subtle spring for switch knobs, segment thumbs, nav highlight, and scrollbar width.
+    pub const IOS_SNAPPY: Self = Self {
+        response: 0.26,
+        damping: 0.86,
+    };
+    /// Silky near-critically-damped glide for page transitions and popup menus.
+    pub const IOS_SMOOTH: Self = Self {
+        response: 0.24,
+        damping: 0.96,
+    };
+    /// Critically damped scroll tracking with zero mid-page overshoot.
+    pub const IOS_SCROLL: Self = Self {
+        response: 0.26,
+        damping: 1.00,
+    };
+    /// Gentle elastic boundary return for scroll overscroll.
+    pub const IOS_RUBBER: Self = Self {
+        response: 0.22,
+        damping: 0.90,
+    };
+    /// Fast hover color crossfade (~100 ms).
+    pub const IOS_FAST: Self = Self {
+        response: 0.14,
+        damping: 1.00,
+    };
+}
+
+/// Closed-form analytical spring preserving velocity across target interruptions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub pos: f32,
+    pub vel: f32,
+    pub target: f32,
+}
+
+impl Spring {
+    #[inline]
+    pub const fn at(value: f32) -> Self {
+        Self {
+            pos: value,
+            vel: 0.0,
+            target: value,
+        }
+    }
+
+    /// Retarget the spring while preserving current position and velocity.
+    #[inline]
+    pub fn set_target(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// Immediately jump to `value` with zero velocity.
+    #[inline]
+    pub fn snap(&mut self, value: f32) {
+        self.pos = value;
+        self.vel = 0.0;
+        self.target = value;
+    }
+
+    /// Advance analytically by `dt` seconds; returns `true` while still moving.
+    pub fn step(&mut self, dt: f32, params: SpringParams, pos_eps: f32, vel_eps: f32) -> bool {
+        let dt = dt.clamp(0.0005, 0.050);
+        let x0 = self.pos - self.target;
+        let v0 = self.vel;
+        if x0.abs() <= pos_eps && v0.abs() <= vel_eps {
+            self.pos = self.target;
+            self.vel = 0.0;
+            return false;
+        }
+        let w = std::f32::consts::TAU / params.response.max(0.01);
+        let z = params.damping.max(0.05);
+
+        let (x, v) = if (z - 1.0).abs() <= 0.001 {
+            // Critically damped: exact repeated root at r = -w.
+            let decay = (-w * dt).exp();
+            let a = v0 + w * x0;
+            let nx = decay * (x0 + a * dt);
+            let nv = decay * (v0 - w * a * dt);
+            (nx, nv)
+        } else if z < 1.0 {
+            // Underdamped: complex conjugate roots.
+            let alpha = z * w;
+            let wd = w * (1.0 - z * z).sqrt();
+            let decay = (-alpha * dt).exp();
+            let (sin_wd, cos_wd) = (wd * dt).sin_cos();
+            let b = (alpha * x0 + v0) / wd;
+            let nx = decay * (x0 * cos_wd + b * sin_wd);
+            let nv = decay * (v0 * cos_wd - ((w * w * x0 + alpha * v0) / wd) * sin_wd);
+            (nx, nv)
+        } else {
+            // Overdamped: two negative real roots r1 > r2.
+            let gamma = w * (z * z - 1.0).sqrt();
+            let r1 = -(z * w - gamma);
+            let r2 = -(z * w + gamma);
+            let inv_2g = 0.5 / gamma;
+            let c1 = (v0 - r2 * x0) * inv_2g;
+            let c2 = (r1 * x0 - v0) * inv_2g;
+            let e1 = (r1 * dt).exp();
+            let e2 = (r2 * dt).exp();
+            let nx = c1 * e1 + c2 * e2;
+            let nv = c1 * r1 * e1 + c2 * r2 * e2;
+            (nx, nv)
+        };
+
+        if x.abs() <= pos_eps && v.abs() <= vel_eps {
+            self.pos = self.target;
+            self.vel = 0.0;
+            false
+        } else {
+            self.pos = self.target + x;
+            self.vel = v;
+            true
+        }
+    }
+}
+
+/// Momentum wheel accumulator + bounded iOS-style boundary rubber-banding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollPhysics {
+    pub scroll: Spring,
+    pub overscroll: Spring,
+    pub last_dir: i8,
+    pub streak: u8,
+    pub last_wheel_ms: Option<u64>,
+}
+
+impl Default for ScrollPhysics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScrollPhysics {
+    pub const MAX_OVERSCROLL_PX: f32 = 16.0;
+
+    pub const fn new() -> Self {
+        Self {
+            scroll: Spring::at(0.0),
+            overscroll: Spring::at(0.0),
+            last_dir: 0,
+            streak: 0,
+            last_wheel_ms: None,
+        }
+    }
+
+    /// Asymptotic iOS rubber-band curve keeping excursion strictly within `[-limit, +limit]`.
+    #[inline]
+    pub fn rubber_band(offset: f32, limit: f32) -> f32 {
+        let lim = limit.max(0.0);
+        if lim <= 0.0 || offset == 0.0 {
+            return 0.0;
+        }
+        offset.signum() * lim * (1.0 - (-offset.abs() / lim).exp())
+    }
+
+    /// Apply a wheel impulse (`delta_notches > 0` scrolls down, `< 0` scrolls up).
+    pub fn impulse(
+        &mut self,
+        delta_notches: f32,
+        base_step: f32,
+        max_scroll: f32,
+        now_ms: u64,
+        allow_rubber_band: bool,
+    ) {
+        let max_s = max_scroll.max(0.0);
+        if delta_notches.abs() < 1e-4 {
+            return;
+        }
+        let dir: i8 = if delta_notches > 0.0 { 1 } else { -1 };
+        let recent = self
+            .last_wheel_ms
+            .is_some_and(|prev| now_ms.saturating_sub(prev) <= 180);
+        self.last_wheel_ms = Some(now_ms);
+
+        if dir == self.last_dir && recent {
+            self.streak = (self.streak + 1).min(4);
+        } else {
+            self.streak = 0;
+            if dir != self.last_dir {
+                // Reverse pivots feel immediate: discard any unconsumed overshoot ahead of old target.
+                self.scroll.target = self.scroll.pos.clamp(0.0, max_s);
+            }
+        }
+        self.last_dir = dir;
+
+        // Clear opposing overscroll immediately when scrolling back into bounds.
+        if (self.overscroll.pos < 0.0 && dir > 0) || (self.overscroll.pos > 0.0 && dir < 0) {
+            self.overscroll.snap(0.0);
+        }
+
+        const STREAK_MUL: [f32; 5] = [1.0, 1.22, 1.44, 1.66, 1.85];
+        let mul = STREAK_MUL[self.streak as usize];
+        let delta_px = delta_notches * base_step.max(1.0) * mul;
+        let unclamped = self.scroll.target + delta_px;
+        let next_target = unclamped.clamp(0.0, max_s);
+        self.scroll.set_target(next_target);
+
+        if allow_rubber_band && max_s > 0.0 {
+            let excess = unclamped - next_target;
+            if excess.abs() > 0.5 && (dir < 0 && self.scroll.pos <= 2.0 || dir > 0 && self.scroll.pos >= max_s - 2.0) {
+                let limit = (base_step * 0.16).clamp(8.0, Self::MAX_OVERSCROLL_PX);
+                // Calibrate velocity impulse against IOS_RUBBER omega so peak stays <= limit.
+                let w = std::f32::consts::TAU / SpringParams::IOS_RUBBER.response;
+                let max_vel = limit * w * 2.4;
+                let kick = Self::rubber_band(excess * 0.25, limit) * w * 1.9;
+                self.overscroll.target = 0.0;
+                self.overscroll.vel = (self.overscroll.vel + kick).clamp(-max_vel, max_vel);
+            }
+        } else if !allow_rubber_band {
+            self.overscroll.snap(0.0);
+        }
+    }
+
+    /// Advance scroll and overscroll springs by `dt`; returns `(scroll_pos, overscroll_pos, active)`.
+    pub fn step(&mut self, dt: f32, max_scroll: f32) -> (f32, f32, bool) {
+        let max_s = max_scroll.max(0.0);
+        self.scroll.target = self.scroll.target.clamp(0.0, max_s);
+        let mut s_active = self.scroll.step(dt, SpringParams::IOS_SCROLL, 0.35, 4.0);
+        if self.scroll.pos <= 0.0 && self.scroll.vel < 0.0 {
+            self.scroll.snap(0.0);
+            s_active = false;
+        } else if self.scroll.pos >= max_s && self.scroll.vel > 0.0 {
+            self.scroll.snap(max_s);
+            s_active = false;
+        }
+        self.scroll.pos = self.scroll.pos.clamp(0.0, max_s);
+
+        self.overscroll.target = 0.0;
+        let o_active = self.overscroll.step(dt, SpringParams::IOS_RUBBER, 0.25, 4.0);
+        self.overscroll.pos = self
+            .overscroll
+            .pos
+            .clamp(-Self::MAX_OVERSCROLL_PX, Self::MAX_OVERSCROLL_PX);
+
+        (self.scroll.pos, self.overscroll.pos, s_active || o_active)
+    }
+
+    /// Jump immediately to `pos` (clamped to `[0, max_scroll]`) with zero momentum.
+    pub fn snap_to(&mut self, pos: f32, max_scroll: f32) {
+        let clamped = pos.clamp(0.0, max_scroll.max(0.0));
+        self.scroll.snap(clamped);
+        self.overscroll.snap(0.0);
+        self.streak = 0;
+        self.last_wheel_ms = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +647,115 @@ mod tests {
         assert_eq!(dock(0, true).alpha, 255);
         let gone = dock(CALM_MS, true);
         assert_eq!((gone.alpha, gone.done), (0, true));
+    }
+
+    #[test]
+    fn analytical_springs_converge_and_are_framerate_independent() {
+        for params in [
+            SpringParams::IOS_SNAPPY,
+            SpringParams::IOS_SMOOTH,
+            SpringParams::IOS_SCROLL,
+            SpringParams::IOS_RUBBER,
+            SpringParams {
+                response: 0.25,
+                damping: 1.4, // overdamped regime
+            },
+        ] {
+            let mut s60 = Spring::at(0.0);
+            s60.set_target(100.0);
+            let mut s144 = Spring::at(0.0);
+            s144.set_target(100.0);
+            let mut s240 = Spring::at(0.0);
+            s240.set_target(100.0);
+
+            // Simulate 0.144 s at 60 Hz (9 steps of ~16ms? Use exact 0.125s vs 5 steps of 25ms, 18 of 1/144, 30 of 1/240).
+            for _ in 0..8 {
+                s60.step(0.015, params, 1e-4, 1e-4);
+            }
+            for _ in 0..18 {
+                s144.step(0.120 / 18.0, params, 1e-4, 1e-4);
+            }
+            for _ in 0..30 {
+                s240.step(0.120 / 30.0, params, 1e-4, 1e-4);
+            }
+            assert!(
+                (s60.pos - s144.pos).abs() < 0.05 && (s144.pos - s240.pos).abs() < 0.05,
+                "frame-rate drift for {params:?}: 60Hz={} 144Hz={} 240Hz={}",
+                s60.pos,
+                s144.pos,
+                s240.pos
+            );
+
+            // Continue up to 1.2s -> must settle completely onto target.
+            let mut active = true;
+            for _ in 0..200 {
+                active = s144.step(1.0 / 144.0, params, 0.05, 0.5);
+                if !active {
+                    break;
+                }
+            }
+            assert!(!active, "did not settle for {params:?}");
+            assert_eq!(s144.pos, 100.0);
+            assert_eq!(s144.vel, 0.0);
+        }
+    }
+
+    #[test]
+    fn spring_interruption_preserves_momentum() {
+        let mut s = Spring::at(0.0);
+        s.set_target(100.0);
+        for _ in 0..6 {
+            s.step(1.0 / 144.0, SpringParams::IOS_SNAPPY, 0.01, 0.1);
+        }
+        let vel_before = s.vel;
+        let pos_before = s.pos;
+        assert!(vel_before > 100.0);
+        s.set_target(20.0);
+        assert_eq!(s.vel, vel_before);
+        assert_eq!(s.pos, pos_before);
+
+        // Velocity reverses smoothly without snapping backwards discontinuously in position.
+        s.step(1.0 / 144.0, SpringParams::IOS_SNAPPY, 0.01, 0.1);
+        assert!((s.pos - pos_before).abs() < 20.0);
+        for _ in 0..160 {
+            if !s.step(1.0 / 144.0, SpringParams::IOS_SNAPPY, 0.05, 0.5) {
+                break;
+            }
+        }
+        assert_eq!(s.pos, 20.0);
+    }
+
+    #[test]
+    fn scroll_physics_accumulates_momentum_reverses_fast_and_clamps_rubber_band() {
+        let mut p = ScrollPhysics::new();
+        p.impulse(1.0, 84.0, 600.0, 100, true);
+        let first_target = p.scroll.target;
+        assert!((first_target - 84.0).abs() < 0.01);
+        p.impulse(1.0, 84.0, 600.0, 150, true);
+        // Streak increases distance per tick cleanly.
+        assert!(p.scroll.target > first_target + 95.0);
+
+        for _ in 0..4 {
+            p.step(1.0 / 144.0, 600.0);
+        }
+        // Reversing direction pivots relative to current position and resets streak.
+        let pos_at_reverse = p.scroll.pos;
+        p.impulse(-1.0, 84.0, 600.0, 190, true);
+        assert_eq!(p.streak, 0);
+        assert!((p.scroll.target - (pos_at_reverse - 84.0).max(0.0)).abs() < 0.1);
+
+        // At top boundary, upward flick induces bounded rubber-band overscroll <= 16 px that settles to 0.
+        p.snap_to(0.0, 600.0);
+        p.impulse(-2.0, 84.0, 600.0, 400, true);
+        let mut peak_abs = 0.0_f32;
+        for _ in 0..45 {
+            // 45 frames @ 144 Hz ~= 312 ms
+            let (s, o, _) = p.step(1.0 / 144.0, 600.0);
+            assert_eq!(s, 0.0);
+            assert!(o <= 0.0);
+            peak_abs = peak_abs.max(o.abs());
+        }
+        assert!(peak_abs > 1.0 && peak_abs <= ScrollPhysics::MAX_OVERSCROLL_PX);
+        assert_eq!(p.overscroll.pos, 0.0);
     }
 }

@@ -179,6 +179,8 @@ pub struct ThemeTokens {
     pub attention_fill: Rgb,
     pub danger: Rgb,
     pub danger_fill: Rgb,
+    pub success: Rgb,
+    pub success_fill: Rgb,
     pub seg_track: Rgb,
     pub seg_thumb: Rgb,
     pub keycap: Rgb,
@@ -207,6 +209,8 @@ const LIGHT_ATTENTION: Rgb = 0x8A5200;
 const LIGHT_ATTENTION_FILL: Rgb = 0xFBF0D9;
 const LIGHT_DANGER: Rgb = 0xB3261E;
 const LIGHT_DANGER_FILL: Rgb = 0xFBE9E7;
+const LIGHT_SUCCESS: Rgb = 0x1B6E3A;
+const LIGHT_SUCCESS_FILL: Rgb = 0xE9F6EE;
 const LIGHT_SEG_TRACK: Rgb = 0xECEAE5;
 const LIGHT_SEG_THUMB: Rgb = 0xFFFFFF;
 const LIGHT_KEYCAP: Rgb = 0xF7F6F3;
@@ -223,6 +227,8 @@ const DARK_ATTENTION: Rgb = 0xF0B95B;
 const DARK_ATTENTION_FILL: Rgb = 0x3A2E14;
 const DARK_DANGER: Rgb = 0xFF9C8F;
 const DARK_DANGER_FILL: Rgb = 0x40201C;
+const DARK_SUCCESS: Rgb = 0x7EDBA0;
+const DARK_SUCCESS_FILL: Rgb = 0x1D3527;
 const DARK_SEG_TRACK: Rgb = 0x141416;
 const DARK_SEG_THUMB: Rgb = 0x34343A;
 const DARK_KEYCAP: Rgb = 0x2A2A2E;
@@ -292,6 +298,8 @@ pub fn tokens(template: AccentTemplate, dark: bool, system_accent: Option<Rgb>) 
             attention_fill: DARK_ATTENTION_FILL,
             danger: DARK_DANGER,
             danger_fill: DARK_DANGER_FILL,
+            success: DARK_SUCCESS,
+            success_fill: DARK_SUCCESS_FILL,
             seg_track: DARK_SEG_TRACK,
             seg_thumb: DARK_SEG_THUMB,
             keycap: DARK_KEYCAP,
@@ -316,6 +324,8 @@ pub fn tokens(template: AccentTemplate, dark: bool, system_accent: Option<Rgb>) 
             attention_fill: LIGHT_ATTENTION_FILL,
             danger: LIGHT_DANGER,
             danger_fill: LIGHT_DANGER_FILL,
+            success: LIGHT_SUCCESS,
+            success_fill: LIGHT_SUCCESS_FILL,
             seg_track: LIGHT_SEG_TRACK,
             seg_thumb: LIGHT_SEG_THUMB,
             keycap: LIGHT_KEYCAP,
