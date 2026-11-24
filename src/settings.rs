@@ -835,7 +835,7 @@ fn open_on(page: u8, tab: Option<usize>) {
 
     let surface = Surface::attach(&window, 0x5254_0010, Box::new(paint));
     surface.enable_resize(MIN_W, MIN_H);
-    surface.enable_composited();
+    surface.enable_scroll_pane();
     let s = &surface;
     let p = pal();
     let pane_bg = p.surface;
@@ -1925,7 +1925,7 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     // 2. Right pane stack layout.
     let page = s.page();
     let pane_x = rail_w + 1;
-    s.set_scroll_pane_x(pane_x);
+    s.set_scroll_pane_x(rail_w + 2);
     let pane_w = (w96 - pane_x).max(240);
     let cfg = LayoutConfig::for_pane(pane_x, pane_w, ts);
 
@@ -4740,30 +4740,46 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
         p.hairline,
     );
 
+    let clip = ui::paint_clip();
+    let has_clip = clip.right > clip.left && clip.bottom > clip.top;
+    let visible_in_clip = |r: RECT| {
+        !has_clip
+            || (r.bottom > clip.top
+                && r.top < clip.bottom
+                && r.right > clip.left
+                && r.left < clip.right)
+    };
+
     if cache.lang_track.2 > 0 && cache.lang_track.3 > 0 {
-        track(
-            g,
-            rect(
-                cache.lang_track.0,
-                cache.lang_track.1,
-                cache.lang_track.2,
-                cache.lang_track.3,
-            ),
+        let trc = rect(
+            cache.lang_track.0,
+            cache.lang_track.1,
+            cache.lang_track.2,
+            cache.lang_track.3,
         );
+        if visible_in_clip(trc) {
+            track(g, trc);
+        }
     }
 
-    let scroll = ui::page_scroll();
-    ui::paint_layout_bands(g, hdc, &cache.bands, &cache.rules, scroll);
+    let scroll_dev = ui::page_scroll_dev();
+    ui::paint_layout_bands(g, hdc, &cache.bands, &cache.rules, scroll_dev);
 
     for &(fx, fy, fw, fh) in &cache.edit_frames {
-        field(g, rect(fx, fy - scroll, fw, fh));
+        let rc = ui::rect_scrolled(fx, fy, fw, fh, scroll_dev);
+        if visible_in_clip(rc) {
+            field(g, rc);
+        }
     }
 
     for band in &cache.bands {
         if band.kind != BandKind::Figure {
             continue;
         }
-        let rc = rect(band.rc.0, band.rc.1 - scroll, band.rc.2, band.rc.3);
+        let rc = ui::rect_scrolled(band.rc.0, band.rc.1, band.rc.2, band.rc.3, scroll_dev);
+        if !visible_in_clip(rc) {
+            continue;
+        }
         if band.tag == FIG_PREVIEW {
             paint_preview_stage(g, hdc, rc, client, cache.preview_flipped);
         } else if band.tag == FIG_QR {
@@ -4793,7 +4809,7 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
     }
 }
 
-fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, client: RECT, flipped: bool) {
+fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool) {
     use windows::Win32::Graphics::Gdi::{
         DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
     };
@@ -4908,18 +4924,13 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, client: RECT, flipped: bool)
             bottom: wy + wh,
         };
         PREVIEW_WORD_DEV.with(|c| {
-            let visible = word_rc.top >= client.top
-                && word_rc.bottom <= client.bottom
-                && word_rc.left >= client.left
-                && word_rc.right <= client.right;
-            c.set(visible.then(|| {
-                (
-                    word_rc.left,
-                    word_rc.top,
-                    (word_rc.right - word_rc.left).max(1),
-                    (word_rc.bottom - word_rc.top).max(1),
-                )
-            }));
+            let doc_top = word_rc.top + ui::page_scroll_dev();
+            c.set(Some((
+                word_rc.left,
+                doc_top,
+                (word_rc.right - word_rc.left).max(1),
+                (word_rc.bottom - word_rc.top).max(1),
+            )));
         });
 
         let fx_on = righttype::feedback::liquid_ink();
@@ -5193,9 +5204,22 @@ fn next_offer_style(style: overlay::OfferStyle) -> overlay::OfferStyle {
 
 /// Replay `style` inside the live preview stage's `"สวัสดี"` sample word.
 fn preview_ink_in_stage(win: &SettingsWindow, style: InkStyle) {
-    let Some((lx, ly, lw, lh)) = PREVIEW_WORD_DEV.with(|c| c.get()) else {
+    let Some((lx, ly_doc, lw, lh)) = PREVIEW_WORD_DEV.with(|c| c.get()) else {
         return;
     };
+    let ly = ly_doc - win.surface.scroll_dev();
+    let mut crc = RECT::default();
+    if unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetClientRect(win.surface.hwnd, &mut crc)
+    }
+    .is_err()
+        || ly < crc.top
+        || ly + lh > crc.bottom
+        || lx < crc.left
+        || lx + lw > crc.right
+    {
+        return;
+    }
     let mut pt = POINT { x: lx, y: ly };
     if !unsafe { ClientToScreen(win.surface.hwnd, &mut pt) }.as_bool() {
         return;

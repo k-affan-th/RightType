@@ -37,7 +37,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, EndPaint,
-    MonitorFromRect, WindowFromDC, PAINTSTRUCT, SRCCOPY,
+    GetViewportOrgEx, IntersectClipRect, MonitorFromRect, ScreenToClient, SelectClipRgn,
+    WindowFromDC, HBITMAP, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, InvalidateRect, SelectObject,
@@ -73,13 +74,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EndDeferWindowPos, GetClientRect, GetCursorPos, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, KillTimer,
     LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetLayeredWindowAttributes,
-    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GWL_STYLE, HMENU, IDC_ARROW, LWA_ALPHA,
-    MINMAXINFO, MSG, SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE,
+    HMENU, IDC_ARROW, LWA_ALPHA, MINMAXINFO, MSG, SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION,
+    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
+    SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+    WS_EX_CONTROLPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_POPUP,
+    WS_THICKFRAME,
 };
 use zeroize::Zeroize;
 
@@ -1857,13 +1859,17 @@ pub struct Surface {
     /// Left X of the scrollable right pane (96-DPI units), so wheel scrolling
     /// only invalidates the right pane and leaves any navigation rail untouched.
     scroll_pane_x: std::cell::Cell<i32>,
-    /// How far the shown page is scrolled down, in 96-DPI units.
-    scroll: std::cell::Cell<i32>,
+    scroll_viewport: std::cell::Cell<HWND>,
+    scroll_canvas: std::cell::Cell<HWND>,
+    /// How far the shown page is scrolled down, in device pixels.
+    scroll_dev: std::cell::Cell<i32>,
     scroll_pos: std::cell::Cell<f32>,
     scroll_target: std::cell::Cell<f32>,
     scroll_last_tick: std::cell::Cell<Option<std::time::Instant>>,
-    /// Active scrollbar-thumb drag `(start_mouse_y_dev, start_scroll_96)`.
+    /// Active scrollbar-thumb drag `(start_mouse_y_dev, start_scroll_dev)`.
     scroll_drag: std::cell::Cell<Option<(i32, i32)>>,
+    /// Cached off-screen backbuffer `(mem_dc, bmp, prev_obj, w, h)` reused across repaints.
+    backbuf: std::cell::Cell<(HDC, HBITMAP, HGDIOBJ, i32, i32)>,
     /// Tracks a menu button dismissed by clicking on itself so it toggles closed cleanly.
     last_menu_dismiss: std::cell::Cell<(u16, Option<std::time::Instant>)>,
     /// The height of pages taller than the window, in 96-DPI units: those
@@ -1882,24 +1888,36 @@ pub struct Surface {
 }
 
 thread_local! {
-    /// The scroll of the page being painted, for its painter.
-    static PAINT_SCROLL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// Device-pixel scroll offset of the page being painted, for its painter.
+    static PAINT_SCROLL_DEV: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// Dirty clip rectangle in client device pixels for the active paint pass.
+    static PAINT_CLIP: std::cell::Cell<RECT> = const {
+        std::cell::Cell::new(RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        })
+    };
     /// HWND of the surface whose [`Painter`] callback is currently executing.
     static PAINT_HWND: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
 struct PaintGuard {
     prev_hwnd: isize,
-    prev_scroll: i32,
+    prev_scroll_dev: i32,
+    prev_clip: RECT,
 }
 
 impl PaintGuard {
-    fn enter(hwnd: HWND, scroll: i32) -> Self {
+    fn enter(hwnd: HWND, scroll_dev: i32, clip: RECT) -> Self {
         let prev_hwnd = PAINT_HWND.with(|h| h.replace(hwnd.0 as isize));
-        let prev_scroll = PAINT_SCROLL.with(|s| s.replace(scroll));
+        let prev_scroll_dev = PAINT_SCROLL_DEV.with(|s| s.replace(scroll_dev));
+        let prev_clip = PAINT_CLIP.with(|c| c.replace(clip));
         Self {
             prev_hwnd,
-            prev_scroll,
+            prev_scroll_dev,
+            prev_clip,
         }
     }
 }
@@ -1907,7 +1925,8 @@ impl PaintGuard {
 impl Drop for PaintGuard {
     fn drop(&mut self) {
         PAINT_HWND.with(|h| h.set(self.prev_hwnd));
-        PAINT_SCROLL.with(|s| s.set(self.prev_scroll));
+        PAINT_SCROLL_DEV.with(|s| s.set(self.prev_scroll_dev));
+        PAINT_CLIP.with(|c| c.set(self.prev_clip));
     }
 }
 
@@ -1958,15 +1977,29 @@ pub fn focus_moved_to(hwnd: HWND) {
     }
 }
 
-/// While a [`Painter`] runs: how far its page is scrolled down, in 96-DPI
-/// units (0 for pages that do not scroll).
-pub fn page_scroll() -> i32 {
-    PAINT_SCROLL.with(|s| s.get())
+/// While a [`Painter`] runs: how far its page is scrolled down, in device
+/// pixels (0 for pages that do not scroll).
+pub fn page_scroll_dev() -> i32 {
+    PAINT_SCROLL_DEV.with(|s| s.get())
+}
+
+/// Dirty clip rectangle of the active [`Painter`] pass (empty when unclipped).
+pub fn paint_clip() -> RECT {
+    PAINT_CLIP.with(|c| c.get())
+}
+
+/// Convert a 96-DPI document rect shifted by `scroll_dev` device pixels to client device coordinates.
+pub fn rect_scrolled(x: i32, y: i32, w: i32, h: i32, scroll_dev: i32) -> RECT {
+    RECT {
+        left: px(x),
+        top: px(y) - scroll_dev,
+        right: px(x + w),
+        bottom: px(y + h) - scroll_dev,
+    }
 }
 
 /// One wheel notch scrolls this far (96-DPI units): three lines of text.
 const WHEEL_STEP: i32 = 72;
-const WS_EX_COMPOSITED: u32 = 0x0200_0000;
 const WM_SIZE: u32 = 0x0005;
 const WM_PAINT: u32 = 0x000F;
 const WM_GETMINMAXINFO: u32 = 0x0024;
@@ -2066,6 +2099,137 @@ const ES_MULTILINE: u32 = 0x4;
 const ES_AUTOVSCROLL: u32 = 0x40;
 const ES_WANTRETURN: u32 = 0x1000;
 
+const SCROLL_VIEWPORT_CLASS: PCWSTR = windows::core::w!("RightTypeScrollViewport");
+const SCROLL_CANVAS_CLASS: PCWSTR = windows::core::w!("RightTypeScrollCanvas");
+
+fn find_surface(hwnd: HWND) -> Option<Rc<Surface>> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    SURFACES.with(|v| {
+        v.borrow()
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .find(|s| s.hwnd == hwnd)
+    })
+}
+
+fn ensure_scroll_classes() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        let vp = WNDCLASSW {
+            lpfnWndProc: Some(scroll_viewport_proc),
+            hInstance: hinst.into(),
+            hCursor: cursor,
+            lpszClassName: SCROLL_VIEWPORT_CLASS,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&vp);
+        let cv = WNDCLASSW {
+            lpfnWndProc: Some(scroll_canvas_proc),
+            hInstance: hinst.into(),
+            hCursor: cursor,
+            lpszClassName: SCROLL_CANVAS_CLASS,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&cv);
+    });
+}
+
+unsafe extern "system" fn scroll_viewport_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_invalid() {
+                fill(hdc, ps.rcPaint, pal().surface);
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_PRINTCLIENT => {
+            let hdc = HDC(w.0 as *mut c_void);
+            let dc_hwnd = WindowFromDC(hdc);
+            let mut org = POINT::default();
+            let _ = GetViewportOrgEx(hdc, &mut org);
+            if (dc_hwnd != hwnd && !dc_hwnd.0.is_null()) || org.x != 0 || org.y != 0 {
+                return LRESULT(0);
+            }
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            fill(hdc, rc, pal().surface);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let owner = HWND(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut c_void);
+            if let Some(s) = find_surface(owner) {
+                s.close_popover();
+            }
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+unsafe extern "system" fn scroll_canvas_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> LRESULT {
+    let owner = HWND(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut c_void);
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_invalid() {
+                if let Some(s) = find_surface(owner) {
+                    s.paint_canvas_dc(hwnd, hdc, Some(ps.rcPaint));
+                }
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_PRINTCLIENT => {
+            let hdc = HDC(w.0 as *mut c_void);
+            let dc_hwnd = WindowFromDC(hdc);
+            let mut org = POINT::default();
+            let _ = GetViewportOrgEx(hdc, &mut org);
+            if (dc_hwnd != hwnd && !dc_hwnd.0.is_null()) || org.x != 0 || org.y != 0 {
+                return LRESULT(0);
+            }
+            if let Some(s) = find_surface(owner) {
+                s.paint_canvas_dc(hwnd, hdc, None);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND | WM_DRAWITEM | WM_NOTIFY | WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC
+        | WM_CTLCOLORBTN => {
+            if !owner.0.is_null() {
+                SendMessageW(owner, msg, w, l)
+            } else {
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+        }
+        WM_LBUTTONDOWN => {
+            if let Some(s) = find_surface(owner) {
+                s.close_popover();
+            }
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
 impl Surface {
     /// Take over painting of `window` (its client area, children and text).
     pub fn attach(window: &nwg::Window, handler_id: usize, painter: Painter) -> Rc<Surface> {
@@ -2076,7 +2240,7 @@ impl Surface {
             .unwrap_or_default();
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+            SetWindowLongPtrW(
                 hwnd,
                 GWL_STYLE,
                 (style | WS_CLIPCHILDREN) as isize,
@@ -2103,11 +2267,14 @@ impl Surface {
             in_relayout: std::cell::Cell::new(false),
             anims: RefCell::new(HashMap::new()),
             scroll_pane_x: std::cell::Cell::new(0),
-            scroll: std::cell::Cell::new(0),
+            scroll_viewport: std::cell::Cell::new(HWND::default()),
+            scroll_canvas: std::cell::Cell::new(HWND::default()),
+            scroll_dev: std::cell::Cell::new(0),
             scroll_pos: std::cell::Cell::new(0.0),
             scroll_target: std::cell::Cell::new(0.0),
             scroll_last_tick: std::cell::Cell::new(None),
             scroll_drag: std::cell::Cell::new(None),
+            backbuf: std::cell::Cell::new((HDC::default(), HBITMAP::default(), HGDIOBJ::default(), 0, 0)),
             last_menu_dismiss: std::cell::Cell::new((0, None)),
             page_heights: RefCell::new(HashMap::new()),
             faded: RefCell::new(HashMap::new()),
@@ -2144,6 +2311,7 @@ impl Surface {
         self.anims.borrow_mut().clear();
         self.stop_scroll_anim();
         self.scroll_drag.set(None);
+        self.free_backbuf();
         unsafe {
             let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
             let _ = KillTimer(self.hwnd, SCROLL_TIMER_ID);
@@ -2184,22 +2352,159 @@ impl Surface {
         *self.on_menu_pick.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// Enable OS-level double-buffered compositing (`WS_EX_COMPOSITED`) for smooth
-    /// flicker-free child moves and scrolling.
-    pub fn enable_composited(&self) {
+    /// Current scroll offset of the active page in device pixels.
+    pub fn scroll_dev(&self) -> i32 {
+        self.scroll_dev.get()
+    }
+
+    /// Release the cached off-screen backbuffer, if allocated.
+    fn free_backbuf(&self) {
+        let (mem, bmp, old, _, _) =
+            self.backbuf
+                .replace((HDC::default(), HBITMAP::default(), HGDIOBJ::default(), 0, 0));
         unsafe {
-            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
-            windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
-                self.hwnd,
-                GWL_EXSTYLE,
-                (ex | WS_EX_COMPOSITED) as isize,
+            if !mem.is_invalid() {
+                if !old.is_invalid() {
+                    SelectObject(mem, old);
+                }
+                if !bmp.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                }
+                let _ = DeleteDC(mem);
+            } else if !bmp.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+        }
+    }
+
+    fn canvas_hwnd(&self) -> Option<HWND> {
+        let h = self.scroll_canvas.get();
+        (!h.0.is_null()).then_some(h)
+    }
+
+    fn scroll_pane_left_dev(&self) -> i32 {
+        px_at(self.scroll_pane_x.get(), self.dpi.get().max(1)).max(0)
+    }
+
+    fn sync_scroll_pane(&self) {
+        let viewport = self.scroll_viewport.get();
+        let canvas = self.scroll_canvas.get();
+        if viewport.0.is_null() || canvas.0.is_null() {
+            return;
+        }
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let cw = client.right - client.left;
+        let ch = client.bottom - client.top;
+        if cw <= 0 || ch <= 0 {
+            return;
+        }
+        let dpi = self.dpi.get().max(1);
+        let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, cw);
+        let bar_strip_w = px_at(12, dpi).max(10);
+        let bar_left = (cw - bar_strip_w).max(pane_left);
+        let vp_w = (bar_left - pane_left).max(1);
+        let vp_h = ch.max(1);
+        let content_h96 = self
+            .page_heights
+            .borrow()
+            .get(&self.page.get())
+            .copied()
+            .unwrap_or(0);
+        let canvas_h = px_at(content_h96, dpi).max(vp_h);
+        unsafe {
+            let _ = SetWindowPos(
+                viewport,
+                None,
+                pane_left,
+                0,
+                vp_w,
+                vp_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                canvas,
+                None,
+                0,
+                -self.scroll_dev.get(),
+                vp_w,
+                canvas_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
     }
 
+    /// Put `page != 0` controls inside a clipped single-HWND scroll canvas so scrolling
+    /// moves one container instead of dozens of sibling child windows per tick.
+    pub fn enable_scroll_pane(&self) {
+        if self.canvas_hwnd().is_some() {
+            return;
+        }
+        ensure_scroll_classes();
+        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        let vp = unsafe {
+            CreateWindowExW(
+                WS_EX_CONTROLPARENT,
+                SCROLL_VIEWPORT_CLASS,
+                windows::core::w!(""),
+                WINDOW_STYLE(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS),
+                0,
+                0,
+                1,
+                1,
+                self.hwnd,
+                None,
+                hinst,
+                None,
+            )
+        }
+        .unwrap_or_default();
+        if vp.0.is_null() {
+            return;
+        }
+        unsafe {
+            SetWindowLongPtrW(vp, GWLP_USERDATA, self.hwnd.0 as isize);
+        }
+        let cv = unsafe {
+            CreateWindowExW(
+                WS_EX_CONTROLPARENT,
+                SCROLL_CANVAS_CLASS,
+                windows::core::w!(""),
+                WINDOW_STYLE(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS),
+                0,
+                0,
+                1,
+                1,
+                vp,
+                None,
+                hinst,
+                None,
+            )
+        }
+        .unwrap_or_default();
+        if cv.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(vp);
+            }
+            return;
+        }
+        unsafe {
+            SetWindowLongPtrW(cv, GWLP_USERDATA, self.hwnd.0 as isize);
+        }
+        self.scroll_viewport.set(vp);
+        self.scroll_canvas.set(cv);
+        self.sync_scroll_pane();
+    }
+
     /// Set the X coordinate (in 96-DPI units) where the scrollable pane starts.
     pub fn set_scroll_pane_x(&self, x96: i32) {
-        self.scroll_pane_x.set(x96.max(0));
+        let next = x96.max(0);
+        let changed = self.scroll_pane_x.replace(next) != next;
+        if changed {
+            self.sync_scroll_pane();
+        }
     }
 
     /// Allow resizing/maximizing this window down to `(min_w_96, min_h_96)` client units.
@@ -2374,81 +2679,166 @@ impl Surface {
             .map(|c| (c.kind.clone(), c.bg))
     }
 
+    unsafe fn ensure_backbuf(&self, screen: HDC, cw: i32, ch: i32) -> HDC {
+        let (mut mem, mut bmp, _, cached_w, cached_h) = self.backbuf.get();
+        if cached_w != cw || cached_h != ch || mem.is_invalid() || bmp.is_invalid() {
+            self.free_backbuf();
+            mem = CreateCompatibleDC(screen);
+            bmp = CreateCompatibleBitmap(screen, cw.max(1), ch.max(1));
+            if !mem.is_invalid() && !bmp.is_invalid() {
+                let old = SelectObject(mem, HGDIOBJ(bmp.0));
+                self.backbuf.set((mem, bmp, old, cw, ch));
+            } else {
+                if !bmp.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                }
+                if !mem.is_invalid() {
+                    let _ = DeleteDC(mem);
+                }
+                return HDC::default();
+            }
+        }
+        mem
+    }
+
+    unsafe fn paint_canvas_dc(&self, canvas: HWND, screen: HDC, clip_rc: Option<RECT>) {
+        let mut client = RECT::default();
+        let _ = GetClientRect(self.hwnd, &mut client);
+        let (cw, ch) = (client.right - client.left, client.bottom - client.top);
+        if cw <= 0 || ch <= 0 {
+            return;
+        }
+        let mut canvas_rc = RECT::default();
+        let _ = GetClientRect(canvas, &mut canvas_rc);
+        let (can_w, can_h) = (
+            canvas_rc.right - canvas_rc.left,
+            canvas_rc.bottom - canvas_rc.top,
+        );
+        if can_w <= 0 || can_h <= 0 {
+            return;
+        }
+        let dpi = self.dpi.get().max(1);
+        DPI.store(dpi, Ordering::Relaxed);
+        let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, cw);
+        let scroll_dev = self.scroll_dev.get();
+        let vis_top_min = scroll_dev.clamp(0, can_h);
+        let vis_bot_max = (scroll_dev + ch).min(can_h).max(vis_top_min);
+        let c_blit = match clip_rc {
+            Some(cr) => RECT {
+                left: cr.left.clamp(0, can_w),
+                top: cr.top.clamp(vis_top_min, vis_bot_max),
+                right: cr.right.clamp(0, can_w),
+                bottom: cr.bottom.clamp(vis_top_min, vis_bot_max),
+            },
+            None => RECT {
+                left: 0,
+                top: vis_top_min,
+                right: can_w,
+                bottom: vis_bot_max,
+            },
+        };
+        if c_blit.right <= c_blit.left || c_blit.bottom <= c_blit.top {
+            return;
+        }
+        let vis_blit = RECT {
+            left: (pane_left + c_blit.left).clamp(0, cw),
+            top: (c_blit.top - scroll_dev).clamp(0, ch),
+            right: (pane_left + c_blit.right).clamp(0, cw),
+            bottom: (c_blit.bottom - scroll_dev).clamp(0, ch),
+        };
+        let bw = vis_blit.right - vis_blit.left;
+        let bh = vis_blit.bottom - vis_blit.top;
+        if bw <= 0 || bh <= 0 {
+            return;
+        }
+        let mem = self.ensure_backbuf(screen, cw, ch);
+        if mem.is_invalid() {
+            return;
+        }
+        let _ = SelectClipRgn(mem, None);
+        let _ = IntersectClipRect(mem, vis_blit.left, vis_blit.top, vis_blit.right, vis_blit.bottom);
+        fill(mem, vis_blit, pal().surface);
+        if let Some(g) = Gfx::new(mem) {
+            let _paint_guard = PaintGuard::enter(self.hwnd, scroll_dev, vis_blit);
+            (self.painter)(&g, mem, client, self.page.get());
+        }
+        let _ = SelectClipRgn(mem, None);
+        let _ = BitBlt(
+            screen,
+            vis_blit.left - pane_left,
+            vis_blit.top + scroll_dev,
+            bw,
+            bh,
+            mem,
+            vis_blit.left,
+            vis_blit.top,
+            SRCCOPY,
+        );
+    }
+
     unsafe fn paint_surface_dc(&self, screen: HDC, clip_rc: Option<RECT>) {
-        // Drawn off screen, then copied at once: a window repainted often
-        // (practice, smooth scrolling) never shows half a frame.
+        // Drawn into a persistent off-screen backbuffer, clipped to `clip_rc`,
+        // then blitted in one copy: no flicker, no per-frame bitmap allocs.
         let mut rc = RECT::default();
         let _ = GetClientRect(self.hwnd, &mut rc);
         let (cw, ch) = (rc.right - rc.left, rc.bottom - rc.top);
         if cw <= 0 || ch <= 0 {
             return;
         }
+        let blit = match clip_rc {
+            Some(cr) => RECT {
+                left: cr.left.clamp(0, cw),
+                top: cr.top.clamp(0, ch),
+                right: cr.right.clamp(0, cw),
+                bottom: cr.bottom.clamp(0, ch),
+            },
+            None => RECT {
+                left: 0,
+                top: 0,
+                right: cw,
+                bottom: ch,
+            },
+        };
+        let bw = blit.right - blit.left;
+        let bh = blit.bottom - blit.top;
+        if bw <= 0 || bh <= 0 {
+            return;
+        }
         let own = WindowFromDC(screen) == self.hwnd;
-        let (mem, bmp) = if own {
-            (
-                CreateCompatibleDC(screen),
-                CreateCompatibleBitmap(screen, cw.max(1), ch.max(1)),
-            )
-        } else {
-            (
-                HDC::default(),
-                windows::Win32::Graphics::Gdi::HBITMAP::default(),
-            )
-        };
-        let (hdc, old) = if mem.is_invalid() || bmp.is_invalid() {
-            if !bmp.is_invalid() {
-                let _ = DeleteObject(HGDIOBJ(bmp.0));
+        let hdc = if own {
+            let mem = self.ensure_backbuf(screen, cw, ch);
+            if mem.is_invalid() {
+                screen
+            } else {
+                mem
             }
-            if !mem.is_invalid() {
-                let _ = DeleteDC(mem);
-            }
-            (screen, None)
         } else {
-            (mem, Some(SelectObject(mem, HGDIOBJ(bmp.0))))
+            screen
         };
-        fill(hdc, rc, pal().bg);
+        let used_mem = hdc != screen;
+        if used_mem {
+            let _ = SelectClipRgn(hdc, None);
+            let _ = IntersectClipRect(hdc, blit.left, blit.top, blit.right, blit.bottom);
+        }
+        fill(hdc, blit, pal().bg);
         if let Some(g) = Gfx::new(hdc) {
-            let _paint_guard = PaintGuard::enter(self.hwnd, self.scroll.get());
+            let _paint_guard = PaintGuard::enter(self.hwnd, self.scroll_dev.get(), blit);
             (self.painter)(&g, hdc, rc, self.page.get());
             self.paint_scroll_thumb(&g, rc);
         }
-        if let Some(old) = old {
-            let blit = match clip_rc {
-                Some(cr) => RECT {
-                    left: cr.left.clamp(0, cw),
-                    top: cr.top.clamp(0, ch),
-                    right: cr.right.clamp(0, cw),
-                    bottom: cr.bottom.clamp(0, ch),
-                },
-                None => RECT {
-                    left: 0,
-                    top: 0,
-                    right: cw,
-                    bottom: ch,
-                },
-            };
-            let bw = blit.right - blit.left;
-            let bh = blit.bottom - blit.top;
-            if bw > 0 && bh > 0 {
-                let _ = BitBlt(
-                    screen,
-                    blit.left,
-                    blit.top,
-                    bw,
-                    bh,
-                    mem,
-                    blit.left,
-                    blit.top,
-                    SRCCOPY,
-                );
-            }
-            SelectObject(mem, old);
-        }
-        if !bmp.is_invalid() {
-            let _ = DeleteObject(HGDIOBJ(bmp.0));
-        }
-        if !mem.is_invalid() {
-            let _ = DeleteDC(mem);
+        if used_mem {
+            let _ = SelectClipRgn(hdc, None);
+            let _ = BitBlt(
+                screen,
+                blit.left,
+                blit.top,
+                bw,
+                bh,
+                hdc,
+                blit.left,
+                blit.top,
+                SRCCOPY,
+            );
         }
     }
 
@@ -2480,8 +2870,8 @@ impl Surface {
             WM_SIZE => {
                 // SIZE_MINIMIZED = 1
                 if w != 1 && self.on_relayout.borrow().is_some() {
-                    let clamped = self.scroll.get().clamp(0, self.max_scroll());
-                    self.scroll.set(clamped);
+                    let clamped = self.scroll_dev.get().clamp(0, self.max_scroll_dev());
+                    self.scroll_dev.set(clamped);
                     self.scroll_pos.set(clamped as f32);
                     self.scroll_target.set(clamped as f32);
                     self.trigger_relayout();
@@ -2579,15 +2969,7 @@ impl Surface {
                 }
                 Some(LRESULT(0))
             }
-            WM_ERASEBKGND => {
-                let screen = HDC(w as *mut c_void);
-                let dc_hwnd = WindowFromDC(screen);
-                if dc_hwnd != self.hwnd && !dc_hwnd.0.is_null() {
-                    // Child asking parent to paint behind it (`DrawThemeParentBackground`).
-                    self.paint_surface_dc(screen, None);
-                }
-                Some(LRESULT(1))
-            }
+            WM_ERASEBKGND => Some(LRESULT(1)),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(self.hwnd, &mut ps);
@@ -2598,10 +2980,19 @@ impl Surface {
                 Some(LRESULT(0))
             }
             WM_PRINTCLIENT => {
-                self.paint_surface_dc(HDC(w as *mut c_void), None);
+                let hdc = HDC(w as *mut c_void);
+                let dc_hwnd = WindowFromDC(hdc);
+                let mut org = POINT::default();
+                let _ = GetViewportOrgEx(hdc, &mut org);
+                // Ignore child `DrawThemeParentBackground` probes; genuine top-level
+                // `PrintWindow`/DWM captures arrive un-shifted for the window itself.
+                if (dc_hwnd != self.hwnd && !dc_hwnd.0.is_null()) || org.x != 0 || org.y != 0 {
+                    return Some(LRESULT(0));
+                }
+                self.paint_surface_dc(hdc, None);
                 Some(LRESULT(0))
             }
-            WM_MOUSEWHEEL if self.max_scroll() > 0 => {
+            WM_MOUSEWHEEL if self.max_scroll_dev() > 0 => {
                 let delta = ((w >> 16) & 0xFFFF) as u16 as i16 as i32;
                 self.on_wheel(delta);
                 Some(LRESULT(0))
@@ -2615,14 +3006,14 @@ impl Surface {
                 if mx >= client.right - px(16) && mx <= client.right {
                     if let Some((thumb, max, travel)) = self.scroll_thumb_rect(client) {
                         if my >= thumb.top && my <= thumb.bottom {
-                            self.scroll_drag.set(Some((my, self.scroll.get())));
+                            self.scroll_drag.set(Some((my, self.scroll_dev.get())));
                         } else {
                             let target_top =
                                 (my - client.top - px(4) - (thumb.bottom - thumb.top) / 2)
                                     .clamp(0, travel);
                             let new_scroll = target_top * max / travel.max(1);
                             self.scroll_to(new_scroll);
-                            self.scroll_drag.set(Some((my, self.scroll.get())));
+                            self.scroll_drag.set(Some((my, self.scroll_dev.get())));
                         }
                         SetCapture(self.hwnd);
                         let strip = RECT {
@@ -2916,8 +3307,14 @@ impl Surface {
     /// Re-lay the window out for a new DPI: fonts, every control, and the
     /// window itself at the size Windows suggests (or triggers `on_relayout`).
     unsafe fn rescale(&self, dpi: u32, suggested: &RECT) {
+        let prev_dpi = self.dpi.get().max(1);
         self.dpi.set(dpi);
         DPI.store(dpi, Ordering::Relaxed);
+        let scaled_scroll = (self.scroll_dev.get() as i64 * dpi as i64 / prev_dpi as i64) as i32;
+        self.scroll_dev.set(scaled_scroll);
+        self.scroll_pos.set(scaled_scroll as f32);
+        self.scroll_target.set(scaled_scroll as f32);
+        self.free_backbuf();
         // The controls keep using the old fonts until each is given a new
         // one, so the old set is freed only after the loop.
         let old_fonts = self.fonts.replace(Fonts::new());
@@ -2942,12 +3339,16 @@ impl Surface {
         if has_relayout {
             self.trigger_relayout();
         }
+        let clamped = self.scroll_dev.get().clamp(0, self.max_scroll_dev());
+        self.scroll_dev.set(clamped);
+        self.scroll_pos.set(clamped as f32);
+        self.scroll_target.set(clamped as f32);
+        self.sync_scroll_pane();
         let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
             self.hwnd,
             None,
             None,
-            windows::Win32::Graphics::Gdi::RDW_ERASE
-                | windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+            windows::Win32::Graphics::Gdi::RDW_INVALIDATE
                 | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
         );
     }
@@ -2955,16 +3356,22 @@ impl Surface {
     /// Put a control where it belongs, the shown page's scroll taken off.
     unsafe fn place(&self, c: &Control) {
         let (x, y, w, h) = c.rc96;
-        let dy = if c.page != 0 && c.page == self.page.get() {
-            self.scroll.get()
+        let has_canvas = self.canvas_hwnd().is_some();
+        let x_dev = if c.page != 0 && has_canvas {
+            px(x) - self.scroll_pane_left_dev()
+        } else {
+            px(x)
+        };
+        let dy_dev = if c.page != 0 && c.page == self.page.get() && !has_canvas {
+            self.scroll_dev.get()
         } else {
             0
         };
         let _ = SetWindowPos(
             c.hwnd,
             None,
-            px(x),
-            px(y - dy),
+            x_dev,
+            px(y) - dy_dev,
             px(w),
             px(h),
             SWP_NOZORDER | SWP_NOACTIVATE,
@@ -2973,18 +3380,29 @@ impl Surface {
 
     /// Update control coordinates in one `DeferWindowPos` batch (with scroll offset preserved).
     pub fn move_controls(&self, updates: &[ControlRect96]) {
+        let has_canvas = self.canvas_hwnd().is_some();
+        let pane_left = if has_canvas {
+            self.scroll_pane_left_dev()
+        } else {
+            0
+        };
         let mut to_move = Vec::with_capacity(updates.len());
         {
             let mut controls = self.controls.borrow_mut();
             for &(id, rc96) in updates {
                 if let Some(c) = controls.iter_mut().find(|c| c.id == id) {
                     c.rc96 = rc96;
-                    let dy = if c.page != 0 && c.page == self.page.get() {
-                        self.scroll.get()
+                    let x_dev = if c.page != 0 && has_canvas {
+                        px(rc96.0) - pane_left
+                    } else {
+                        px(rc96.0)
+                    };
+                    let dy_dev = if c.page != 0 && c.page == self.page.get() && !has_canvas {
+                        self.scroll_dev.get()
                     } else {
                         0
                     };
-                    to_move.push((c.hwnd, px(rc96.0), px(rc96.1 - dy), px(rc96.2), px(rc96.3)));
+                    to_move.push((c.hwnd, x_dev, px(rc96.1) - dy_dev, px(rc96.2), px(rc96.3)));
                 }
             }
         }
@@ -2996,15 +3414,22 @@ impl Surface {
     /// controls cleanly in one `DeferWindowPos` batch.
     pub fn apply_layout(&self, result: &LayoutResult, page: u8) {
         self.set_page_height(page, result.height);
+        let has_canvas = self.canvas_hwnd().is_some();
+        let pane_left = if has_canvas {
+            self.scroll_pane_left_dev()
+        } else {
+            0
+        };
         let active = page == 0 || page == self.page.get();
         if active {
-            let clamped = self.scroll.get().clamp(0, self.max_scroll());
-            self.scroll.set(clamped);
+            let clamped = self.scroll_dev.get().clamp(0, self.max_scroll_dev());
+            self.scroll_dev.set(clamped);
             self.scroll_pos.set(clamped as f32);
             self.scroll_target.set(clamped as f32);
+            self.sync_scroll_pane();
         }
-        let dy = if active && page != 0 {
-            self.scroll.get()
+        let dy_dev = if active && page != 0 && !has_canvas {
+            self.scroll_dev.get()
         } else {
             0
         };
@@ -3022,10 +3447,20 @@ impl Surface {
                     } else {
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS
                     };
+                    let x_dev = if c.page != 0 && has_canvas {
+                        px(p.rc.0) - pane_left
+                    } else {
+                        px(p.rc.0)
+                    };
+                    let y_dev = if c.page != 0 && !has_canvas {
+                        px(p.rc.1) - dy_dev
+                    } else {
+                        px(p.rc.1)
+                    };
                     ops.push((
                         c.hwnd,
-                        px(p.rc.0),
-                        px(p.rc.1 - dy),
+                        x_dev,
+                        y_dev,
                         px(p.rc.2),
                         px(p.rc.3),
                         flags,
@@ -3265,17 +3700,18 @@ impl Surface {
         self.page_heights.borrow_mut().insert(page, height);
     }
 
-    /// How far the shown page can scroll (96-DPI units; 0 if it fits).
-    fn max_scroll(&self) -> i32 {
-        let Some(&height) = self.page_heights.borrow().get(&self.page.get()) else {
+    /// How far the shown page can scroll in device pixels (0 if it fits).
+    fn max_scroll_dev(&self) -> i32 {
+        let Some(&height_96) = self.page_heights.borrow().get(&self.page.get()) else {
             return 0;
         };
         let mut rc = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rc);
         }
-        let shown = (rc.bottom - rc.top) * 96 / self.dpi.get().max(1) as i32;
-        (height - shown).max(0)
+        let shown_dev = (rc.bottom - rc.top).max(0);
+        let dpi = self.dpi.get().max(1);
+        (px_at(height_96, dpi) - shown_dev).max(0)
     }
 
     fn stop_scroll_anim(&self) {
@@ -3285,79 +3721,130 @@ impl Surface {
         }
     }
 
-    /// Move all visible controls of the current scrollable page to `y` in one
-    /// flicker-free `DeferWindowPos` batch, redrawing only the right pane.
-    fn apply_scroll_position(&self, y: i32) {
-        let y = y.clamp(0, self.max_scroll());
-        if y == self.scroll.get() {
+    /// Scroll the right pane to `new_dev` device pixels via a single `SetWindowPos`
+    /// move on the scroll canvas (or fallback child move when no canvas is enabled).
+    fn apply_scroll_position(&self, new_dev: i32) {
+        let new_dev = new_dev.clamp(0, self.max_scroll_dev());
+        if new_dev == self.scroll_dev.get() {
             return;
         }
         self.close_popover();
-        self.scroll.set(y);
+        self.scroll_dev.set(new_dev);
         let page = self.page.get();
         let dpi = self.dpi.get().max(1);
-        let ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = {
-            let controls = self.controls.borrow();
-            controls
-                .iter()
-                .filter(|c| !c.hidden && c.page != 0 && c.page == page)
-                .map(|c| {
-                    (
-                        c.hwnd,
-                        px_at(c.rc96.0, dpi),
-                        px_at(c.rc96.1 - y, dpi),
-                        0,
-                        0,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOCOPYBITS | SWP_NOREDRAW,
-                    )
-                })
-                .collect()
-        };
-        Self::defer_ops(&ops);
         let mut client = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut client);
-            let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, client.right);
+        }
+        let cw = client.right - client.left;
+        let ch = client.bottom - client.top;
+        if cw <= 0 || ch <= 0 {
+            return;
+        }
+        let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, cw);
+        let bar_strip_w = px_at(12, dpi).max(10);
+        let bar_left = (cw - bar_strip_w).max(pane_left);
+        let bar_rc = RECT {
+            left: bar_left,
+            top: 0,
+            right: cw,
+            bottom: ch,
+        };
+
+        if let Some(canvas) = self.canvas_hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    canvas,
+                    None,
+                    0,
+                    -new_dev,
+                    0,
+                    0,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+                );
+                // Pass 1: flush only the thin newly-exposed edge of `canvas`.
+                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                    canvas,
+                    None,
+                    None,
+                    windows::Win32::Graphics::Gdi::RDW_UPDATENOW
+                        | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
+                );
+                // Pass 2: repaint strictly the 12 px right-edge scrollbar strip.
+                let _ = InvalidateRect(self.hwnd, Some(&bar_rc), false);
+                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                    self.hwnd,
+                    None,
+                    None,
+                    windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                );
+            }
+        } else {
+            let ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = {
+                let controls = self.controls.borrow();
+                controls
+                    .iter()
+                    .filter(|c| !c.hidden && c.page != 0 && c.page == page)
+                    .map(|c| {
+                        (
+                            c.hwnd,
+                            px_at(c.rc96.0, dpi),
+                            px_at(c.rc96.1, dpi) - new_dev,
+                            0,
+                            0,
+                            SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_NOSIZE
+                                | SWP_NOCOPYBITS
+                                | SWP_NOREDRAW,
+                        )
+                    })
+                    .collect()
+            };
+            Self::defer_ops(&ops);
             let pane_rc = RECT {
                 left: pane_left,
-                top: client.top,
-                right: client.right,
-                bottom: client.bottom,
+                top: 0,
+                right: cw,
+                bottom: ch,
             };
-            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
-                self.hwnd,
-                Some(&pane_rc),
-                None,
-                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
-                    | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN
-                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
-            );
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                    self.hwnd,
+                    Some(&pane_rc),
+                    None,
+                    windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                        | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN
+                        | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                );
+            }
         }
     }
 
-    /// Scroll the shown page to `y` immediately (used for focus-into-view and scrollbar drag).
-    fn scroll_to(&self, y: i32) {
+    /// Scroll the shown page to `y_dev` device pixels immediately (focus-into-view / drag).
+    fn scroll_to(&self, y_dev: i32) {
         self.stop_scroll_anim();
-        let clamped = y.clamp(0, self.max_scroll());
+        let clamped = y_dev.clamp(0, self.max_scroll_dev());
         self.scroll_pos.set(clamped as f32);
         self.scroll_target.set(clamped as f32);
         self.apply_scroll_position(clamped);
     }
 
     /// Handle a `WM_MOUSEWHEEL` delta with precision-touchpad pass-through and
-    /// smooth exponential ease-out for mouse wheel notches.
+    /// smooth sub-pixel ease-out in device pixels.
     fn on_wheel(&self, delta: i32) {
-        let max = self.max_scroll();
+        let max = self.max_scroll_dev();
         if max <= 0 {
             return;
         }
-        let step = -(delta as f32 / 120.0) * (WHEEL_STEP as f32);
+        let dpi = self.dpi.get().max(1);
+        let step_dev = -(delta as f32 / 120.0) * (px_at(WHEEL_STEP, dpi) as f32);
         let base = if self.scroll_last_tick.get().is_some() {
             self.scroll_target.get()
         } else {
-            self.scroll.get() as f32
+            self.scroll_dev.get() as f32
         };
-        let next = (base + step).clamp(0.0, max as f32);
+        let next = (base + step_dev).clamp(0.0, max as f32);
         self.scroll_target.set(next);
         if !animations_on() || delta.abs() < 40 {
             self.stop_scroll_anim();
@@ -3366,16 +3853,16 @@ impl Surface {
             return;
         }
         if self.scroll_last_tick.get().is_none() {
-            self.scroll_pos.set(self.scroll.get() as f32);
+            self.scroll_pos.set(self.scroll_dev.get() as f32);
             unsafe {
-                let _ = SetTimer(self.hwnd, SCROLL_TIMER_ID, 16, None);
+                let _ = SetTimer(self.hwnd, SCROLL_TIMER_ID, 12, None);
             }
         }
         self.tick_scroll();
     }
 
     fn tick_scroll(&self) {
-        let max = self.max_scroll() as f32;
+        let max = self.max_scroll_dev() as f32;
         if max <= 0.0 {
             self.stop_scroll_anim();
             return;
@@ -3389,9 +3876,9 @@ impl Surface {
             .replace(Some(now))
             .map_or(0.016_f32, |prev| prev.elapsed().as_secs_f32())
             .clamp(0.008, 0.050);
-        let alpha = 1.0 - (-dt / 0.055_f32).exp();
+        let alpha = 1.0 - (-dt / 0.065_f32).exp();
         let next = cur + (target - cur) * alpha;
-        if (target - next).abs() < 0.6 {
+        if (target - next).abs() < 0.5 {
             self.scroll_pos.set(target);
             self.stop_scroll_anim();
             self.apply_scroll_position(target.round() as i32);
@@ -3404,7 +3891,7 @@ impl Surface {
     /// Bring a control of the shown page into view (keyboard focus moved to
     /// it): scroll as little as needed.
     pub fn scroll_into_view(&self, hwnd: HWND) {
-        let Some((y, h)) = self
+        let Some((y96, h96)) = self
             .controls
             .borrow()
             .iter()
@@ -3417,26 +3904,29 @@ impl Surface {
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rc);
         }
-        let shown = (rc.bottom - rc.top) * 96 / self.dpi.get().max(1) as i32;
-        let top = self.scroll.get();
-        const MARGIN: i32 = 16;
-        if y - MARGIN < top {
-            self.scroll_to(y - MARGIN);
-        } else if y + h + MARGIN > top + shown {
-            self.scroll_to(y + h + MARGIN - shown);
+        let dpi = self.dpi.get().max(1);
+        let y_dev = px_at(y96, dpi);
+        let h_dev = px_at(h96, dpi);
+        let shown_dev = rc.bottom - rc.top;
+        let top_dev = self.scroll_dev.get();
+        let margin_dev = px_at(16, dpi);
+        if y_dev - margin_dev < top_dev {
+            self.scroll_to(y_dev - margin_dev);
+        } else if y_dev + h_dev + margin_dev > top_dev + shown_dev {
+            self.scroll_to(y_dev + h_dev + margin_dev - shown_dev);
         }
     }
 
     fn scroll_thumb_rect(&self, rc: RECT) -> Option<(RECT, i32, i32)> {
-        let max = self.max_scroll();
-        if max <= 0 {
+        let max_dev = self.max_scroll_dev();
+        if max_dev <= 0 {
             return None;
         }
         let shown = (rc.bottom - rc.top).max(1);
-        let total = shown + px(max);
-        let thumb_h = (shown * shown / total).max(px(32)).min(shown);
+        let total = shown + max_dev;
+        let thumb_h = (shown * shown / total.max(1)).max(px(32)).min(shown);
         let travel = (shown - thumb_h - px(8)).max(1);
-        let top = rc.top + px(4) + travel * self.scroll.get() / max.max(1);
+        let top = rc.top + px(4) + (travel as i64 * self.scroll_dev.get() as i64 / max_dev.max(1) as i64) as i32;
         let w = if self.scroll_drag.get().is_some() {
             px(6)
         } else {
@@ -3449,7 +3939,7 @@ impl Surface {
             right: x + w,
             bottom: top + thumb_h,
         };
-        Some((bar, max, travel))
+        Some((bar, max_dev, travel))
     }
 
     /// A slim bar at the right edge while the shown page is scrolled or can
@@ -3545,21 +4035,29 @@ impl Surface {
             return;
         }
         let anchor = {
-            let controls = self.controls.borrow();
-            let Some(c) = controls.iter().find(|c| c.id == id) else {
+            let hwnd = self.hwnd_of(id);
+            if hwnd.0.is_null() {
                 return;
-            };
-            let (x, y, w, h) = c.rc96;
-            let dy = if c.page != 0 && c.page == self.page.get() {
-                self.scroll.get()
-            } else {
-                0
-            };
-            RECT {
-                left: px(x),
-                top: px(y - dy),
-                right: px(x + w),
-                bottom: px(y - dy + h),
+            }
+            let mut wrc = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(hwnd, &mut wrc);
+                let mut tl = POINT {
+                    x: wrc.left,
+                    y: wrc.top,
+                };
+                let mut br = POINT {
+                    x: wrc.right,
+                    y: wrc.bottom,
+                };
+                let _ = ScreenToClient(self.hwnd, &mut tl);
+                let _ = ScreenToClient(self.hwnd, &mut br);
+                RECT {
+                    left: tl.x,
+                    top: tl.y,
+                    right: br.x,
+                    bottom: br.y,
+                }
             }
         };
         let mut client = RECT::default();
@@ -3643,7 +4141,7 @@ impl Surface {
         if w <= 0 || h <= 0 {
             return;
         }
-        // Under WS_EX_COMPOSITED Windows already gives us an offscreen memory DC.
+        // Skip extra buffering when already painting into an offscreen memory DC.
         if WindowFromDC(hdc).0.is_null() {
             f(hdc, rc);
             return;
@@ -4572,17 +5070,28 @@ impl Surface {
         } else {
             0
         };
+        let in_canvas = page != 0 && self.canvas_hwnd().is_some();
+        let parent = if in_canvas {
+            self.canvas_hwnd().unwrap()
+        } else {
+            self.hwnd
+        };
+        let x_dev = if in_canvas {
+            px(rc.0) - self.scroll_pane_left_dev()
+        } else {
+            px(rc.0)
+        };
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 PCWSTR(class_w.as_ptr()),
                 PCWSTR(text_w.as_ptr()),
-                WINDOW_STYLE(WS_CHILD | visible | style),
-                px(rc.0),
+                WINDOW_STYLE(WS_CHILD | WS_CLIPSIBLINGS | visible | style),
+                x_dev,
                 px(rc.1),
                 px(rc.2),
                 px(rc.3),
-                self.hwnd,
+                parent,
                 HMENU(id as usize as *mut c_void),
                 GetModuleHandleW(None).unwrap_or_default(),
                 None,
@@ -5429,9 +5938,13 @@ impl Surface {
         self.close_popover();
         self.stop_scroll_anim();
         self.page.set(page);
-        let scrolled = self.scroll.replace(0) != 0;
+        let scrolled = self.scroll_dev.replace(0) != 0;
         self.scroll_pos.set(0.0);
         self.scroll_target.set(0.0);
+        let has_canvas = self.canvas_hwnd().is_some();
+        if has_canvas {
+            self.sync_scroll_pane();
+        }
         let mut ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = Vec::new();
         let dpi = self.dpi.get().max(1);
         for c in self.controls.borrow().iter() {
@@ -5444,7 +5957,7 @@ impl Surface {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOREDRAW,
                 ));
-            } else if scrolled {
+            } else if scrolled && !has_canvas {
                 ops.push((
                     c.hwnd,
                     px_at(c.rc96.0, dpi),
@@ -5466,9 +5979,13 @@ impl Surface {
         // Each page opens at its top.
         self.scroll_pos.set(0.0);
         self.scroll_target.set(0.0);
-        if self.scroll.replace(0) != 0 {
-            for c in self.controls.borrow().iter() {
-                unsafe { self.place(c) };
+        if self.scroll_dev.replace(0) != 0 {
+            if self.canvas_hwnd().is_some() {
+                self.sync_scroll_pane();
+            } else {
+                for c in self.controls.borrow().iter() {
+                    unsafe { self.place(c) };
+                }
             }
         }
         // Swap the pages' controls with drawing off, then paint once: showing
@@ -5520,6 +6037,7 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        self.free_backbuf();
         for (_, brush) in self.brushes.borrow_mut().drain() {
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(brush.0));
@@ -5771,17 +6289,32 @@ pub fn track(g: &Gfx, rc: RECT) {
 }
 
 /// Draw decorative structural bands and hairline dividers emitted by [`righttype::ui_layout::layout`].
-pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine], scroll: i32) {
+pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine], scroll_dev: i32) {
     let p = pal();
+    let clip = paint_clip();
+    let has_clip = clip.right > clip.left && clip.bottom > clip.top;
+    let in_clip = |rc: RECT| {
+        !has_clip
+            || (rc.bottom > clip.top
+                && rc.top < clip.bottom
+                && rc.right > clip.left
+                && rc.left < clip.right)
+    };
     let rule_h = px(1).max(1);
     for r in rules {
-        fill(hdc, rect(r.x, r.y - scroll, r.w, 0).with_height(rule_h), p.hairline);
+        let rc = rect_scrolled(r.x, r.y, r.w, 0, scroll_dev).with_height(rule_h);
+        if in_clip(rc) {
+            fill(hdc, rc, p.hairline);
+        }
     }
     let hc = is_high_contrast();
     let surf_r = pxf(theme::radii::SURFACE as f32);
     let ctl_r = pxf(theme::radii::CONTROL as f32);
     for b in bands {
-        let rc = rect(b.rc.0, b.rc.1 - scroll, b.rc.2, b.rc.3);
+        let rc = rect_scrolled(b.rc.0, b.rc.1, b.rc.2, b.rc.3, scroll_dev);
+        if !in_clip(rc) {
+            continue;
+        }
         match b.kind {
             BandKind::MoreBar => {
                 let bar = RECT {
