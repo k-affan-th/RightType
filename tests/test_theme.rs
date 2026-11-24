@@ -131,10 +131,28 @@ fn capsule_neutral_fill_keeps_contrast_over_light_and_dark_apps() {
 }
 
 #[test]
+fn capsule_keycap_keeps_wcag_aa_contrast_over_light_and_dark_apps() {
+    use righttype::offer_pill::{palette_for, OfferStyle};
+    let to_u32 = |(r, g, b): (u8, u8, u8)| ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
+    for style in [OfferStyle::Glow, OfferStyle::Glass] {
+        let pal = palette_for(style, true, (0xC9, 0xD1, 0xFF), None);
+        for bg_app in [0xFFFFFFu32, 0x1E1E1Eu32] {
+            let capsule_bg = composite_over(to_u32(pal.fill.0), pal.fill.1 as f64, bg_app);
+            let cap_bg = composite_over(to_u32(pal.cap_fill.0), pal.cap_fill.1 as f64, capsule_bg);
+            let ratio = contrast_ratio(to_u32(pal.cap_ink), cap_bg);
+            assert!(
+                ratio >= 4.5,
+                "{style:?} keycap over {bg_app:#08X}: {ratio:.2} < 4.5"
+            );
+        }
+    }
+}
+
+#[test]
 fn concentric_radii_and_template_parsing_invariants() {
     assert_eq!(radii::CAPSULE - radii::CAPSULE_KEYCAP_PAD, radii::CAPSULE_KEYCAP);
     assert_eq!(radii::CONTROL - radii::CONTROL_INNER_PAD, radii::CONTROL_INNER);
-    assert!(radii::TAG < radii::CAPSULE);
+    const _: () = assert!(radii::TAG < radii::CAPSULE);
     assert_eq!(radii::SURFACE, 8);
     assert_eq!(radii::concentric(10, 5), 5);
     assert_eq!(radii::concentric(6, 2), 4);

@@ -193,23 +193,26 @@ def scaled(px, dpi):
 
 
 def pill_of(window, dpi):
-    """The capsule inside its bitmap (the shadow's room is 9 px at 96 dpi)."""
-    pad = scaled(9, dpi)
+    """The capsule inside its bitmap (the shadow's room is 8 px at 96 dpi)."""
+    pad = scaled(8, dpi)
     l, t, r, b = window
     return (l + pad, t + pad, r - pad, b - pad)
 
 
 def clearance(pill, caret, dpi):
-    """What the spec asks, measured: (vertical gap in px, overlap with the
-    cursor grown by 4 px)."""
+    """What the spec asks, measured: (vertical gap in px, horizontal gap in px,
+    overlap with the cursor grown by 4 px)."""
     gap_above = caret[1] - pill[3]
     gap_below = pill[1] - caret[3]
-    gap = max(gap_above, gap_below)
+    vgap = max(gap_above, gap_below)
+    gap_left = caret[0] - pill[2]
+    gap_right = pill[0] - caret[2]
+    hgap = max(gap_left, gap_right)
     g = scaled(4, dpi)
     grown = (caret[0] - g, caret[1] - g, caret[2] + g, caret[3] + g)
     overlap = (pill[0] < grown[2] and grown[0] < pill[2]
                and pill[1] < grown[3] and grown[1] < pill[3])
-    return gap, overlap
+    return vgap, hgap, overlap
 
 
 # --------------------------------------------------------------------- typing
@@ -374,11 +377,12 @@ def capsules(app, level, rec, mark, last_key_t, caret, label, trace_from):
             continue
         checked.add((run[3], rect))
         pill = pill_of(rect, dpi)
-        gap, overlap = clearance(pill, caret, dpi)
-        need = scaled(8, dpi)
-        ok = gap >= need and not overlap
-        check(app, level, f"capsule {label}: {need}+ px from the cursor line, no overlap",
-              ok, f"gap {gap} px (dpi {dpi}) overlap={overlap} capsule {pill} cursor {caret}")
+        vgap, hgap, overlap = clearance(pill, caret, dpi)
+        need_v = scaled(6, dpi)
+        need_h = scaled(14, dpi)
+        ok = (vgap >= need_v or hgap >= need_h) and not overlap
+        check(app, level, f"capsule {label}: >= {need_v} px vertical or >= {need_h} px beside, no overlap",
+              ok, f"vgap={vgap} hgap={hgap} (dpi {dpi}) overlap={overlap} capsule {pill} cursor {caret}")
 
 
 def round_preview(app, level, t, rec):

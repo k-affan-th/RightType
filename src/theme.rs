@@ -327,6 +327,9 @@ pub fn tokens(template: AccentTemplate, dark: bool, system_accent: Option<Rgb>) 
 /// Derive a complete accent ramp for any OKLCH `hue_deg` with WCAG 2.2 >= 4.5:1
 /// contrast guaranteed across every interactive and text pairing.
 pub fn derive_accent_for_hue(hue_deg: f64, dark: bool) -> AccentRamp {
+    if !hue_deg.is_finite() {
+        return derive_accent_for_hue(262.0, dark);
+    }
     let hue = hue_deg.rem_euclid(360.0);
     let offer_edge = oklch_to_srgb_clamped(0.86, 0.085, hue);
 

@@ -43,9 +43,9 @@ thread_local! {
 /// CapsLock on (`caps`); `None` when nothing is worth saying.
 pub fn tag(thai: bool, caps: bool) -> Option<&'static str> {
     match (thai, caps) {
-        (true, true) => Some("TH · CAPS"),
-        (true, false) => Some("TH"),
-        (false, true) => Some("CAPS"),
+        (true, true) => Some("ไทย · CAPS"),
+        (true, false) => Some("ไทย"),
+        (false, true) => Some("EN · CAPS"),
         (false, false) => None,
     }
 }
@@ -118,9 +118,9 @@ mod tests {
 
     #[test]
     fn the_tag_says_what_would_spoil_a_password() {
-        assert_eq!(tag(true, false), Some("TH"));
-        assert_eq!(tag(false, true), Some("CAPS"));
-        assert_eq!(tag(true, true), Some("TH · CAPS"));
+        assert_eq!(tag(true, false), Some("ไทย"));
+        assert_eq!(tag(false, true), Some("EN · CAPS"));
+        assert_eq!(tag(true, true), Some("ไทย · CAPS"));
         assert_eq!(tag(false, false), None);
     }
 }

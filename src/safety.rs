@@ -129,7 +129,7 @@ unsafe fn refresh_full_screen() -> bool {
         .lock()
         .ok()
         .and_then(|g| *g)
-        .map_or(false, |f| f());
+        .is_some_and(|f| f());
     let now = match state {
         Some(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE => !typing_text,
         Some(s) if s == QUNS_BUSY => {
@@ -177,6 +177,11 @@ pub fn is_blacklisted_name(exe: &str) -> bool {
 /// Is the currently focused control a password / concealed-text field? Cheap
 /// enough to check every keystroke (focus can move between fields inside one
 /// window without the foreground window changing).
+/// Returns `true` if the focused control has `ES_PASSWORD` (fail-closed when
+/// focus cannot be read).
+///
+/// # Safety
+/// Must be called on a thread with Win32 GUI/foreground access.
 #[cfg(feature = "winos")]
 pub unsafe fn is_password_field() -> bool {
     let mut gui = GUITHREADINFO {
@@ -187,6 +192,23 @@ pub unsafe fn is_password_field() -> bool {
     if GetGUIThreadInfo(0, &mut gui).is_err() || gui.hwndFocus.0.is_null() {
         // Fail closed when Windows cannot identify the focused control.
         return true;
+    }
+    (GetWindowLongPtrW(gui.hwndFocus, GWL_STYLE) & ES_PASSWORD) != 0
+}
+
+/// Returns `true` only when Windows positively identifies a native `ES_PASSWORD`
+/// control (never when focus is merely null or unavailable).
+///
+/// # Safety
+/// Must be called on a thread with Win32 GUI/foreground access.
+#[cfg(feature = "winos")]
+pub unsafe fn is_confirmed_password_field() -> bool {
+    let mut gui = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if GetGUIThreadInfo(0, &mut gui).is_err() || gui.hwndFocus.0.is_null() {
+        return false;
     }
     (GetWindowLongPtrW(gui.hwndFocus, GWL_STYLE) & ES_PASSWORD) != 0
 }

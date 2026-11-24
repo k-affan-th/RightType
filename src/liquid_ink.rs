@@ -272,9 +272,10 @@ impl InkStyle {
 
     /// The style a settings file names; anything else is the default (`Underline`).
     pub fn parse(name: &str) -> InkStyle {
+        let normalized = name.trim().to_ascii_lowercase();
         Self::ALL
             .into_iter()
-            .find(|style| style.name() == name)
+            .find(|style| style.name() == normalized)
             .unwrap_or(InkStyle::Underline)
     }
 
@@ -373,16 +374,18 @@ pub const INK_ACCENT: (u8, u8, u8) = (0x2F, 0x45, 0xB5);
 /// The ink for a text box of colour `background`: active template's dark-box
 /// ink on a dark box, light-box ink on a light one.
 pub fn accent_for(background: Option<(u8, u8, u8)>) -> (u8, u8, u8) {
-    match background {
-        None => unpack_rgb(ACCENT_LIGHT.load(Ordering::Relaxed)),
-        Some((r, g, b)) => {
-            let luminance = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
-            if luminance < 128 {
-                unpack_rgb(ACCENT_DARK.load(Ordering::Relaxed))
-            } else {
-                unpack_rgb(ACCENT_LIGHT.load(Ordering::Relaxed))
-            }
-        }
+    accent_for_tone(background, None)
+}
+
+fn accent_for_tone(background: Option<(u8, u8, u8)>, dark_surface: Option<bool>) -> (u8, u8, u8) {
+    let dark = dark_surface.unwrap_or_else(|| match background {
+        None => false,
+        Some((r, g, b)) => (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 128,
+    });
+    if dark {
+        unpack_rgb(ACCENT_DARK.load(Ordering::Relaxed))
+    } else {
+        unpack_rgb(ACCENT_LIGHT.load(Ordering::Relaxed))
     }
 }
 
@@ -624,6 +627,7 @@ struct Veil {
     style: InkStyle,
     /// Where the cursor was when the effect started (x, y).
     anchor: (i32, i32),
+    still_presented: bool,
 }
 
 /// For this long after an effect starts, it grows with a cursor that is
@@ -706,6 +710,8 @@ struct ControllerInner {
     d2d_supported: bool,
     /// The overlay window while a morph is shown, else 0.
     hwnd: AtomicIsize,
+    creator_tid: AtomicU32,
+    window_lock: Mutex<()>,
     /// Windows has "Show animations" off: an effect is one still frame that
     /// appears and disappears.
     still: StillFlag,
@@ -714,16 +720,35 @@ struct ControllerInner {
 impl ControllerInner {
     /// The overlay window, created if there is none.
     fn ensure_window(&self) -> isize {
-        let mut hwnd = self.hwnd.load(Ordering::Acquire);
-        if hwnd == 0 {
-            hwnd = platform::create_overlay_window();
-            self.hwnd.store(hwnd, Ordering::Release);
+        let hwnd = self.hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            return hwnd;
         }
-        hwnd
+        let _guard = self.window_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = self.hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            return hwnd;
+        }
+        let created = platform::create_overlay_window();
+        if created != 0 {
+            self.creator_tid
+                .store(platform::current_thread_id(), Ordering::Release);
+            self.hwnd.store(created, Ordering::Release);
+        }
+        created
     }
 
     fn close_window(&self) {
-        platform::destroy_overlay_window(self.hwnd.swap(0, Ordering::AcqRel));
+        let _guard = self.window_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = self.hwnd.swap(0, Ordering::AcqRel);
+        if hwnd != 0 {
+            let creator = self.creator_tid.swap(0, Ordering::AcqRel);
+            if creator != 0 && creator != platform::current_thread_id() {
+                platform::close_overlay_window_async(hwnd);
+            } else {
+                platform::destroy_overlay_window(hwnd);
+            }
+        }
     }
 }
 
@@ -761,6 +786,8 @@ impl LiquidInkController {
             dwrite_supported,
             d2d_supported,
             hwnd: AtomicIsize::new(0),
+            creator_tid: AtomicU32::new(0),
+            window_lock: Mutex::new(()),
             still: StillFlag::new(false),
         };
 
@@ -905,7 +932,7 @@ impl LiquidInkController {
     /// Show the correction of `new_text`, which ends at the cursor
     /// (`metrics`, read after the correction landed), in `style`, on the
     /// word itself. A style that hides the word falls back to
-    /// [`InkStyle::Shine`] where the text box's colour cannot be read.
+    /// [`InkStyle::Underline`] where the text box's colour cannot be read.
     /// `false` for the chip, which [`Self::trigger_morph`] draws.
     pub fn trigger_effect(&self, style: InkStyle, new_text: &str, metrics: MorphMetrics) -> bool {
         if style == InkStyle::Chip {
@@ -946,19 +973,44 @@ impl LiquidInkController {
     /// height): how Settings shows what a style looks like. The chip is
     /// shown above the rectangle's right end.
     pub fn trigger_effect_in(&self, style: InkStyle, rect: (i32, i32, i32, i32)) {
+        self.trigger_effect_in_tone(style, rect, None);
+    }
+
+    /// Variant of [`Self::trigger_effect_in`] with an explicit light/dark
+    /// surface tone override (`Some(true)` = dark surface, `Some(false)` = light).
+    pub fn trigger_effect_in_tone(
+        &self,
+        style: InkStyle,
+        rect: (i32, i32, i32, i32),
+        dark_surface: Option<bool>,
+    ) {
         let (x, y, width, height) = rect;
+        if width < 1 || height < 1 {
+            return;
+        }
         let metrics = self.clamp_metrics(MorphMetrics::new(x + width, y, height as f32));
         if style == InkStyle::Chip {
             self.trigger_morph("l;ylfu", "สวัสดี", metrics);
         } else {
             // The colour is read just inside the rectangle's right end.
-            let inside = MorphMetrics::new(x + width - 8, y, height as f32);
-            self.start_effect(style, rect, inside);
+            let caret_x = (x + width - 8).clamp(x, x + width - 1);
+            let inside = MorphMetrics::new(caret_x, y, height as f32);
+            self.start_effect_with_tone(style, rect, inside, dark_surface);
         }
     }
 
     /// Start `style` over `rect`, with the colours found beside `beside`.
     fn start_effect(&self, style: InkStyle, rect: (i32, i32, i32, i32), beside: MorphMetrics) {
+        self.start_effect_with_tone(style, rect, beside, None);
+    }
+
+    fn start_effect_with_tone(
+        &self,
+        style: InkStyle,
+        rect: (i32, i32, i32, i32),
+        beside: MorphMetrics,
+        dark_surface: Option<bool>,
+    ) {
         let background = platform::background_beside(beside);
         let style = if style.hides_the_word() && background.is_none() {
             InkStyle::Underline
@@ -969,9 +1021,10 @@ impl LiquidInkController {
             started: std::time::Instant::now(),
             rect,
             colour: background.unwrap_or((0, 0, 0)),
-            accent: accent_for(background),
+            accent: accent_for_tone(background, dark_surface),
             style,
             anchor: (beside.caret_x, beside.caret_y),
+            still_presented: false,
         });
     }
 
@@ -995,6 +1048,7 @@ impl LiquidInkController {
             accent: accent_for(Some(colour)),
             style,
             anchor: (metrics.caret_x, metrics.caret_y),
+            still_presented: false,
         });
     }
 
@@ -1009,7 +1063,13 @@ impl LiquidInkController {
         // With animation off the first frame is the static marker, not t=0.
         let still = self.inner.still.load(Ordering::Relaxed);
         if let Some(ms) = frame_time(veil.style, 0, still) {
-            self.show_veil(hwnd, veil, ms, still);
+            if self.show_veil(hwnd, veil, ms, still) && still && veil.style != InkStyle::Chip {
+                if let Ok(mut state) = self.inner.state.lock() {
+                    if let Some(cur) = state.veil.as_mut() {
+                        cur.still_presented = true;
+                    }
+                }
+            }
         }
     }
 
@@ -1098,7 +1158,18 @@ impl LiquidInkController {
             let elapsed = veil.started.elapsed().as_millis() as u64;
             let still = self.inner.still.load(Ordering::Relaxed);
             if let Some(ms) = frame_time(veil.style, elapsed, still) {
+                if still && veil.style != InkStyle::Chip && veil.still_presented {
+                    platform::flush_dwm();
+                    return true;
+                }
                 if self.show_veil(hwnd, veil, ms, still) {
+                    if still && veil.style != InkStyle::Chip && !veil.still_presented {
+                        if let Ok(mut state) = self.inner.state.lock() {
+                            if let Some(cur) = state.veil.as_mut() {
+                                cur.still_presented = true;
+                            }
+                        }
+                    }
                     return true;
                 }
             }
@@ -1136,6 +1207,7 @@ impl LiquidInkController {
         if left_ms < FADE_OUT_MS && !self.inner.still.load(Ordering::Relaxed) {
             platform::set_window_alpha(hwnd, (left_ms * 255 / FADE_OUT_MS) as u8);
         }
+        platform::flush_dwm();
         true
     }
 
@@ -1255,7 +1327,7 @@ impl LiquidInkController {
 mod platform {
     use super::*;
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     type HWND = *mut c_void;
     type HINSTANCE = *mut c_void;
@@ -1321,6 +1393,7 @@ mod platform {
         ) -> i32;
         fn PeekMessageW(msg: *mut MSG, h_wnd: HWND, min: u32, max: u32, remove: u32) -> i32;
         fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+        fn PostMessageW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> i32;
         fn SetWindowDisplayAffinity(h_wnd: HWND, dw_affinity: u32) -> i32;
     }
 
@@ -1431,7 +1504,10 @@ mod platform {
         fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
         fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
+        fn GetCurrentThreadId() -> u32;
     }
+
+    const WM_CLOSE: u32 = 0x0010;
 
     const WS_POPUP: u32 = 0x8000_0000;
     const SW_SHOWNOACTIVATE: i32 = 4;
@@ -1455,15 +1531,16 @@ mod platform {
         0,
     ];
 
-    static DWM_FLUSH_FN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-    static DWM_INIT: AtomicBool = AtomicBool::new(false);
-
     unsafe extern "system" fn overlay_wnd_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if msg == WM_CLOSE {
+            DestroyWindow(hwnd);
+            return 0;
+        }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
@@ -1603,6 +1680,18 @@ mod platform {
         }
     }
 
+    pub fn current_thread_id() -> u32 {
+        unsafe { GetCurrentThreadId() }
+    }
+
+    pub fn close_overlay_window_async(hwnd: isize) {
+        if hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+
     pub fn compute_text_layout_bounds(text: &str, font_size: f32) -> TextLayoutBounds {
         if text.is_empty() {
             return TextLayoutBounds::new(0.0, 0.0);
@@ -1629,30 +1718,37 @@ mod platform {
         TextLayoutBounds::new(width, height)
     }
 
-    fn flush_dwm() {
-        if !DWM_INIT.swap(true, Ordering::SeqCst) {
+    pub fn flush_dwm() {
+        static DWM_FLUSH: std::sync::OnceLock<Option<unsafe extern "system" fn() -> i32>> =
+            std::sync::OnceLock::new();
+        let pfn = *DWM_FLUSH.get_or_init(|| {
             let dwmapi_dll: [u16; 11] = [
                 b'd' as u16, b'w' as u16, b'm' as u16, b'a' as u16, b'p' as u16, b'i' as u16,
                 b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
             ];
             unsafe {
                 let hmod = LoadLibraryW(dwmapi_dll.as_ptr());
-                if !hmod.is_null() {
-                    let proc_name = b"DwmFlush\0";
-                    let pfn = GetProcAddress(hmod, proc_name.as_ptr());
-                    if !pfn.is_null() {
-                        DWM_FLUSH_FN.store(pfn, Ordering::SeqCst);
-                    }
+                if hmod.is_null() {
+                    return None;
+                }
+                let proc_name = b"DwmFlush\0";
+                let sym = GetProcAddress(hmod, proc_name.as_ptr());
+                if sym.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "system" fn() -> i32,
+                    >(sym))
                 }
             }
-        }
-
-        let pfn = DWM_FLUSH_FN.load(Ordering::Relaxed);
-        if !pfn.is_null() {
-            unsafe {
-                let dwm_flush: unsafe extern "system" fn() -> i32 = std::mem::transmute(pfn);
-                let _ = dwm_flush();
-            }
+        });
+        let flushed = match pfn {
+            Some(dwm_flush) => unsafe { dwm_flush() == 0 },
+            None => false,
+        };
+        if !flushed {
+            std::thread::sleep(std::time::Duration::from_millis(16));
         }
     }
 
@@ -2098,6 +2194,14 @@ mod platform {
     }
 
     pub fn destroy_overlay_window(_hwnd: isize) {}
+
+    pub fn current_thread_id() -> u32 {
+        0
+    }
+
+    pub fn close_overlay_window_async(_hwnd: isize) {}
+
+    pub fn flush_dwm() {}
 
     pub fn background_beside(_metrics: MorphMetrics) -> Option<(u8, u8, u8)> {
         None

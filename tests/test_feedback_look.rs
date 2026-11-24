@@ -5,9 +5,9 @@ use righttype::liquid_ink::{
     compose_still_frame, frame_time, InkStyle, LINGER_MS, MORPH_DURATION_MS, STILL_HOLD_MS,
 };
 use righttype::offer_pill::{
-    capsule_layout, clearance_ok, cursor_approaches, enter_direction_sign, is_stale, keeps_pending,
-    overlay_priority, place_pill, place_pill_in, quiet_check, scaled, waits_for_quiet, CapsuleSize,
-    FeedbackLevel, OverlayKind, PillKind, Quiet, Rect,
+    capsule_layout, clearance_ok, cursor_approaches, cursor_approaches_from, enter_direction_sign,
+    is_stale, keeps_pending, overlay_priority, place_pill, place_pill_in, quiet_check, scaled,
+    waits_for_quiet, CapsuleSize, FeedbackLevel, OverlayKind, PillKind, Quiet, Rect,
 };
 use righttype::offers::OfferKind;
 
@@ -108,6 +108,54 @@ fn cursor_approaches_within_eight_pixels_triggers_fast_exit() {
 }
 
 #[test]
+fn typing_along_anchor_line_at_resting_gap_does_not_dismiss_capsule() {
+    let anchor = caret(400, 400, 24);
+    let under_pill = place_pill(400, anchor, (90, 24), work(), 96);
+    assert_eq!(under_pill.top, anchor.bottom + 6);
+
+    // Typing horizontally along the same line stays at the 6 px resting gap -> keep open.
+    assert!(!cursor_approaches_from(under_pill, anchor, caret(420, 400, 24), 96));
+    // Moving onto the next line within 8 px -> exit quickly.
+    assert!(cursor_approaches_from(under_pill, anchor, caret(420, 423, 24), 96));
+
+    // Capsule placed beside the cursor exits when approached horizontally within 8 px.
+    let corner_anchor = caret(500, 1005, 24);
+    let beside = place_pill(460, corner_anchor, (90, 30), work(), 96);
+    assert_eq!(enter_direction_sign(beside, corner_anchor), 0);
+    assert!(cursor_approaches_from(
+        beside,
+        corner_anchor,
+        caret(beside.left - 5, 1005, 24),
+        96,
+    ));
+}
+
+#[test]
+fn place_pill_in_clamps_all_four_edges_on_negative_multimonitor_coords() {
+    let left_mon = Rect {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1040,
+    };
+    for c in [
+        caret(-1935, -30, 20),
+        caret(-10, -25, 20),
+        caret(-50, 1025, 20),
+        caret(-1915, 1020, 20),
+    ] {
+        let rc = place_pill_in(c.left - 80, c, (120, 30), left_mon, 96, None);
+        assert!(
+            rc.left >= left_mon.left
+                && rc.right <= left_mon.right
+                && rc.top >= left_mon.top
+                && rc.bottom <= left_mon.bottom,
+            "off-work-area caret {c:?} produced outside rect {rc:?}"
+        );
+    }
+}
+
+#[test]
 fn a_line_at_the_top_of_the_field_gets_the_capsule_under_not_over_the_toolbar() {
     let c = caret(194, 131, 28);
     let field = Rect {
@@ -160,7 +208,11 @@ fn key_cap_keeps_concentric_padding_and_radii() {
         assert!(g.cap.left - t.right >= scaled(4, dpi), "text to cap, dpi {dpi}");
         assert_eq!(g.cap.right - g.cap.left, cap_w);
         assert_eq!(g.pill_radius, scaled(10, dpi));
-        assert_eq!(g.cap_radius, scaled(5, dpi));
+        assert_eq!(
+            g.cap_radius,
+            (g.pill_radius - (g.cap.top - g.pill.top)).max(scaled(2, dpi)),
+            "concentric inner radius, dpi {dpi}"
+        );
         // The text is inside the capsule, and the bitmap holds the capsule.
         assert!(t.left >= g.pill.left && t.right <= g.cap.left);
         assert!(g.pill.left >= 0 && g.pill.right <= g.w && g.pill.bottom <= g.h);

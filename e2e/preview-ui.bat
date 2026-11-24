@@ -12,13 +12,13 @@ echo ============================================================
 echo  ดูหน้าตา RightType (ไม่ต้องรันทดสอบ) / Preview a window
 echo ============================================================
 echo.
-echo   1  Palette (Ctrl+Shift+Space)
+echo   1  Palette (Ctrl+Alt+Space)
 echo   2  Settings - แอป / Apps
 echo   3  Settings - ข้อความสำเร็จรูป / Snippets
-echo   4  Settings - ทั่วไป / General
+echo   4  Settings - การแก้คำ / Fixing words
 echo   5  ซ่อมข้อความ / Fix text
 echo   6  แผนผังแป้นพิมพ์ / Keyboard map
-echo   7  Settings - แป้นพิมพ์ / Keyboard
+echo   7  Settings - แป้นและปุ่มลัด / Keyboard and shortcuts
 echo.
 echo  RightType ที่เปิดอยู่จะถูกปิดระหว่างดู ปิดหน้าต่างนี้แล้วเปิดใหม่ได้เลย
 echo.

@@ -7,7 +7,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicU8, Ordering};
+use std::sync::Mutex;
 
 use native_windows_gui as nwg;
 use righttype::hotkeys::{Action, Hotkeys, Refusal};
@@ -18,10 +19,11 @@ use righttype::theme::{self, AccentTemplate};
 use righttype::ui_layout::{
     self, Band, BandKind, LayoutConfig, RowControl, RowSpec, RuleLine, StackItem,
 };
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, HDC};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    GetWindowRect, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
 };
 use zeroize::Zeroize;
 
@@ -33,12 +35,36 @@ use crate::{config, hook, icons, learn, overlay, safety, startup};
 
 /// The open settings window, if any.
 static OPEN: AtomicIsize = AtomicIsize::new(0);
+const WM_NAVIGATE_PAGE: u32 = 0x0400 + 70;
+static PREVIEW_GEN: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_PREVIEW: Mutex<Option<righttype::liquid_ink::LiquidInkController>> = Mutex::new(None);
 
-/// Default client dimensions in 96-DPI units (resizable down to 580x500).
+#[derive(Clone, Default)]
+struct RebuildState {
+    rect: Option<RECT>,
+    words_tab: usize,
+    adv_open: [bool; 8],
+    more_open: [bool; MORE_COUNT],
+}
+
+thread_local! {
+    static REBUILD_STATE: RefCell<Option<RebuildState>> = const { RefCell::new(None) };
+}
+
+fn cancel_preview() {
+    PREVIEW_GEN.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut guard) = ACTIVE_PREVIEW.lock() {
+        if let Some(ink) = guard.take() {
+            ink.cancel();
+        }
+    }
+}
+
+/// Default client dimensions in 96-DPI units (resizable down to 580x560).
 const DEFAULT_W: i32 = 840;
 const DEFAULT_H: i32 = 700;
 const MIN_W: i32 = 580;
-const MIN_H: i32 = 500;
+const MIN_H: i32 = 560;
 
 /// Rev 3 eight-page hierarchy (1..=8).
 const PAGE_FIXING: u8 = 1;
@@ -386,7 +412,8 @@ struct Ids {
     kb_detected: u16,
     kb_note: u16,
     sec_shortcuts: u16,
-    key_labels: Vec<u16>,
+    key_titles: Vec<u16>,
+    key_caps: Vec<u16>,
     key_buttons: Vec<u16>,
     keys_status: u16,
     keys_reset: u16,
@@ -631,6 +658,8 @@ struct SettingsWindow {
     preview_flipped: Cell<bool>,
     last_switch_warn: Cell<bool>,
     last_swatch_dark: Cell<Option<bool>>,
+    last_sys_accent: Cell<Option<ui::Rgb>>,
+    last_hc: Cell<bool>,
     last_accent: Cell<AccentTemplate>,
     handler: RefCell<Option<nwg::EventHandler>>,
     raw: RefCell<Option<nwg::RawEventHandler>>,
@@ -638,18 +667,24 @@ struct SettingsWindow {
 
 /// Open the settings window, or bring the open one forward.
 pub fn open() {
-    open_on(PAGE_FIXING);
+    open_on(PAGE_FIXING, None);
 }
 
 /// Open on a given page (1..=8); debug harness use.
 #[cfg(debug_assertions)]
 pub fn open_page(page: u8) {
-    open_on(page.clamp(PAGE_FIXING, PAGE_HELP));
+    open_on(page.clamp(PAGE_FIXING, PAGE_HELP), None);
+}
+
+/// Open on a given page and sub-tab (for example Words tab 1=Snippets, 2=Apps).
+#[cfg(debug_assertions)]
+pub fn open_page_tab(page: u8, tab: usize) {
+    open_on(page.clamp(PAGE_FIXING, PAGE_HELP), Some(tab.min(WORDS_TAB_APPS)));
 }
 
 /// Open on the Help and messages page (a click on a pill).
 pub fn open_activity() {
-    open_on(PAGE_HELP);
+    open_on(PAGE_HELP, None);
 }
 
 fn adv_header_label(count: usize) -> String {
@@ -772,11 +807,17 @@ fn build_switch_row(
     build_more_row(s, title, Some(short_sub), long_sub, sw, page)
 }
 
-fn open_on(page: u8) {
+fn open_on(page: u8, tab: Option<usize>) {
     let existing = OPEN.load(Ordering::Acquire);
     if existing != 0 {
         unsafe {
             let hwnd = HWND(existing as *mut _);
+            let _ = PostMessageW(
+                hwnd,
+                WM_NAVIGATE_PAGE,
+                WPARAM(page as usize),
+                LPARAM(tab.map_or(0, |t| (t + 1) as isize)),
+            );
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = SetForegroundWindow(hwnd);
         }
@@ -887,7 +928,7 @@ fn open_on(page: u8) {
         Some(T::SubAddresses),
         g,
     );
-    let auto_bracket = build_switch_row(s, T::RowAutoBracket, T::SubAutoBracket, None, g);
+    let auto_bracket = build_switch_row(s, T::RowCloseBrackets, T::SubCloseBrackets, None, g);
     let learn = build_switch_row(s, T::RowLearn, T::SubLearnShort, Some(T::SubLearn), g);
     let instant_rev_title = s.label(
         tr(T::RowFixSentence),
@@ -1042,16 +1083,12 @@ fn open_on(page: u8) {
     let kb_detected = s.label(&detected_keyboards_line(), TextStyle::State, (0, 0, 400, 24), pane_bg, k);
     let kb_note = s.label(tr(T::NoteKeyboards), TextStyle::Small, (0, 0, 500, 36), pane_bg, k);
     let sec_shortcuts = s.label(tr(T::HeadShortcuts), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, k);
-    let mut key_labels = Vec::new();
+    let mut key_titles = Vec::new();
+    let mut key_caps = Vec::new();
     let mut key_buttons = Vec::new();
     for (label, keys) in hotkey_rows() {
-        key_labels.push(s.label(
-            &format!("{}\t{keys}", tr(label)),
-            TextStyle::Keys,
-            (0, 0, 400, 26),
-            pane_bg,
-            k,
-        ));
+        key_titles.push(s.label(tr(label), TextStyle::Body, (0, 0, 260, 22), pane_bg, k));
+        key_caps.push(s.label(&keys, TextStyle::Keys, (0, 0, 220, 26), pane_bg, k));
         key_buttons.push(s.button(tr(T::BtnChange), false, (0, 0, 88, 30), pane_bg, k));
     }
     let keys_status = s.label(tr(T::NoteHotkeys), TextStyle::Small, (0, 0, 400, 24), pane_bg, k);
@@ -1414,7 +1451,8 @@ fn open_on(page: u8) {
         kb_detected,
         kb_note,
         sec_shortcuts,
-        key_labels,
+        key_titles,
+        key_caps,
         key_buttons,
         keys_status,
         keys_reset,
@@ -1565,8 +1603,38 @@ fn open_on(page: u8) {
 
     ui::size_and_center(surface.hwnd, DEFAULT_W, DEFAULT_H);
     let hwnd_isize = surface.hwnd.0 as isize;
+    let init_sys_accent = (initial_accent == AccentTemplate::System)
+        .then(ui::windows_accent_rgb)
+        .flatten();
+    let init_hc = ui::is_high_contrast();
+    let saved_rebuild = REBUILD_STATE.with(|r| r.borrow_mut().take());
+    if let Some(ref saved) = saved_rebuild {
+        if let Some(rc) = saved.rect {
+            unsafe {
+                let _ = SetWindowPos(
+                    surface.hwnd,
+                    None,
+                    rc.left,
+                    rc.top,
+                    (rc.right - rc.left).max(ui::px(MIN_W)),
+                    (rc.bottom - rc.top).max(ui::px(MIN_H)),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
     let mut adv_init = [false; 8];
     adv_init[(PAGE_SWITCHING - 1) as usize] = initial_warn;
+    let mut more_init = [false; MORE_COUNT];
+    let mut init_words_tab = WORDS_TAB_LEARNED;
+    if let Some(ref saved) = saved_rebuild {
+        adv_init = saved.adv_open;
+        more_init = saved.more_open;
+        init_words_tab = saved.words_tab.min(WORDS_TAB_APPS);
+    }
+    if let Some(t) = tab {
+        init_words_tab = t.min(WORDS_TAB_APPS);
+    }
     HEALTH.with(|h| *h.borrow_mut() = init_checks);
 
     let win = Rc::new(SettingsWindow {
@@ -1575,16 +1643,41 @@ fn open_on(page: u8) {
         ids,
         apps: RefCell::new(Vec::new()),
         paths: RefCell::new(crate::apps::running().into_iter().collect()),
-        words_tab: Cell::new(WORDS_TAB_LEARNED),
-        more_open: RefCell::new([false; MORE_COUNT]),
+        words_tab: Cell::new(init_words_tab),
+        more_open: RefCell::new(more_init),
         adv_open: RefCell::new(adv_init),
         preview_flipped: Cell::new(false),
         last_switch_warn: Cell::new(initial_warn),
         last_swatch_dark: Cell::new(Some(initial_dark)),
+        last_sys_accent: Cell::new(init_sys_accent),
+        last_hc: Cell::new(init_hc),
         last_accent: Cell::new(initial_accent),
         handler: RefCell::new(None),
         raw: RefCell::new(None),
     });
+
+    for (idx, open) in adv_init.iter().enumerate() {
+        if *open {
+            let btn = match idx + 1 {
+                x if x == PAGE_FIXING as usize => Some(win.ids.adv_fixing),
+                x if x == PAGE_CURSOR as usize => Some(win.ids.adv_cursor),
+                x if x == PAGE_KEYBOARD as usize => Some(win.ids.adv_keyboard),
+                x if x == PAGE_SWITCHING as usize => Some(win.ids.adv_switching),
+                x if x == PAGE_PRIVACY as usize => Some(win.ids.adv_privacy),
+                _ => None,
+            };
+            if let Some(b) = btn {
+                win.surface.set_fold_open(b, true);
+            }
+        }
+    }
+    for (idx, row) in win.ids.all_more_rows() {
+        if more_init[idx] {
+            if let Some(btn) = row.btn {
+                win.surface.set_text(btn, tr(T::BtnLess));
+            }
+        }
+    }
 
     fill_apps(&win, None);
     fill_snippets(&win, None);
@@ -1603,7 +1696,7 @@ fn open_on(page: u8) {
         }
     });
 
-    win.surface.show_page(page);
+    win.surface.prepare_page(page);
     relayout(&win);
 
     let weak = Rc::downgrade(&win);
@@ -1664,12 +1757,26 @@ fn open_on(page: u8) {
     *win.handler.borrow_mut() = Some(handler);
     let weak = Rc::downgrade(&win);
     let raw =
-        nwg::bind_raw_event_handler(&win.window.handle, 0x5254_0016, move |_h, msg, _w, _l| {
+        nwg::bind_raw_event_handler(&win.window.handle, 0x5254_0016, move |_h, msg, w, l| {
+            const WM_MOVE: u32 = 0x0003;
+            const WM_SIZE: u32 = 0x0005;
+            const WM_MOUSEWHEEL: u32 = 0x020A;
             if msg == hook::WM_HOTKEY_CAPTURED {
                 if let Some(win) = weak.upgrade() {
                     captured(&win);
                 }
                 return Some(0);
+            } else if msg == WM_NAVIGATE_PAGE {
+                if let Some(win) = weak.upgrade() {
+                    let target = (w as u8).clamp(PAGE_FIXING, PAGE_HELP);
+                    if target == PAGE_WORDS && l > 0 {
+                        win.words_tab.set(((l - 1) as usize).min(WORDS_TAB_APPS));
+                    }
+                    go_to(&win, target);
+                }
+                return Some(0);
+            } else if matches!(msg, WM_MOVE | WM_SIZE | WM_MOUSEWHEEL) {
+                cancel_preview();
             }
             None
         })
@@ -1690,7 +1797,17 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     let ts = ui::text_scale_pct();
 
     let now_dark = ui::is_dark();
-    if win.last_swatch_dark.get() != Some(now_dark) {
+    let now_hc = ui::is_high_contrast();
+    let now_sys_accent = (ui::accent_template() == AccentTemplate::System)
+        .then(ui::windows_accent_rgb)
+        .flatten();
+    if now_hc && !win.last_hc.get() {
+        win.preview_flipped.set(false);
+        s.set_hold_active(ids.preview_hold, false);
+    }
+    win.last_hc.set(now_hc);
+    if win.last_swatch_dark.get() != Some(now_dark) || win.last_sys_accent.get() != now_sys_accent
+    {
         let accent_idx = AccentTemplate::ALL
             .iter()
             .position(|&t| t == ui::accent_template())
@@ -1703,6 +1820,7 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
         win.preview_flipped.set(false);
         s.set_hold_active(ids.preview_hold, false);
         win.last_swatch_dark.set(Some(now_dark));
+        win.last_sys_accent.set(now_sys_accent);
     }
 
     // 1. Dynamic left navigation rail (216..=300 in 96-DPI units).
@@ -1722,32 +1840,80 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     let mut sb_moves: Vec<(u16, (i32, i32, i32, i32))> = Vec::with_capacity(20);
 
     let brand_h = s.measure_control(ids.brand_title, inner_w).1.max(24);
-    sb_moves.push((ids.brand_title, (20, 16, inner_w, brand_h)));
-    let tag_y = 16 + brand_h + 2;
     let tag_h = s.measure_control(ids.brand_tag, inner_w).1.max(18);
+    let gh_heights: Vec<i32> = ids
+        .nav_groups
+        .iter()
+        .map(|&gid| s.measure_control(gid, inner_w).1.max(16))
+        .collect();
+    let gh_sum: i32 = gh_heights.iter().sum();
+
+    let seg_h = ui_layout::scale_text(28, ts).max(24);
+    let track_h = seg_h + 4;
+    let ver_h = s.measure_control(ids.version_lbl, inner_w).1.max(18);
+    let footer_h = track_h + 8 + ver_h + 12;
+
+    let mut brand_top = 14;
+    let mut tag_gap = 2;
+    let mut nav_start_gap = 10;
+    let mut group_gap = 10;
+    let mut gh_gap = 3;
+    let mut item_gap = 2;
+    let mut nav_h = ui_layout::scale_text(32, ts).max(26);
+    let nav_count = ids.nav.len() as i32;
+    let natural_total = brand_top
+        + brand_h
+        + tag_gap
+        + tag_h
+        + nav_start_gap
+        + gh_sum
+        + 3 * group_gap
+        + 4 * gh_gap
+        + nav_count * nav_h
+        + 7 * item_gap
+        + 8
+        + footer_h;
+    if natural_total > h96 {
+        brand_top = 8;
+        tag_gap = 1;
+        nav_start_gap = 6;
+        group_gap = 4;
+        gh_gap = 1;
+        item_gap = 1;
+        let fixed_h = brand_top
+            + brand_h
+            + tag_gap
+            + tag_h
+            + nav_start_gap
+            + gh_sum
+            + 3 * group_gap
+            + 4 * gh_gap
+            + 7 * item_gap
+            + 6
+            + footer_h;
+        nav_h = ((h96 - fixed_h) / nav_count).clamp(18, nav_h);
+    }
+
+    sb_moves.push((ids.brand_title, (20, brand_top, inner_w, brand_h)));
+    let tag_y = brand_top + brand_h + tag_gap;
     sb_moves.push((ids.brand_tag, (20, tag_y, inner_w, tag_h)));
 
-    let mut ny = tag_y + tag_h + 12;
-    let nav_h = ui_layout::scale_text(32, ts).max(28);
+    let mut ny = tag_y + tag_h + nav_start_gap;
     for (g_idx, (_, range)) in NAV_GROUPS.iter().enumerate() {
         if g_idx > 0 {
-            ny += 10;
+            ny += group_gap;
         }
         let gid = ids.nav_groups[g_idx];
-        let gh = s.measure_control(gid, inner_w).1.max(16);
+        let gh = gh_heights[g_idx];
         sb_moves.push((gid, (20, ny, inner_w, gh)));
-        ny += gh + 3;
+        ny += gh + gh_gap;
         for idx in range.clone() {
             sb_moves.push((ids.nav[idx], (12, ny, rail_w - 24, nav_h)));
-            ny += nav_h + 2;
+            ny += nav_h + item_gap;
         }
     }
 
-    let seg_h = ui_layout::scale_text(28, ts).max(26);
-    let track_h = seg_h + 4;
-    let ver_h = s.measure_control(ids.version_lbl, inner_w).1.max(18);
-    let footer_h = track_h + 8 + ver_h + 14;
-    let footer_y = (h96 - footer_h).max(ny + 12);
+    let footer_y = (h96 - footer_h).clamp(ny + 6, (h96 - footer_h).max(ny + 6));
     let lang_track = (12, footer_y, rail_w - 24, track_h);
     let half = (rail_w - 28) / 2;
     sb_moves.push((ids.lang_en, (14, footer_y + 2, half, seg_h)));
@@ -1768,7 +1934,7 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     let mut edit_frames = Vec::new();
     for pl in &mut res.placed {
         if pl.id == ids.learned_word {
-            let fw = pl.rc.2.min(300).max(160);
+            let fw = pl.rc.2.clamp(160, 300);
             let frame = (pl.rc.0, pl.rc.1, fw, pl.rc.3);
             edit_frames.push(frame);
             pl.rc = (
@@ -1778,7 +1944,7 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
                 (frame.3 - 8).max(18),
             );
         } else if pl.id == ids.snip_trigger {
-            let fw = pl.rc.2.min(260).max(140);
+            let fw = pl.rc.2.clamp(140, 260);
             let frame = (pl.rc.0, pl.rc.1, fw, pl.rc.3);
             edit_frames.push(frame);
             pl.rc = (
@@ -1797,14 +1963,13 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
                 (frame.3 - 8).max(36),
             );
         } else if pl.id == ids.tip_address {
-            let fh = pl.rc.3.max(ui_layout::scale_text(34, ts));
-            let frame = (res.content_x, pl.rc.1 - 3, (pl.rc.0 - res.content_x + pl.rc.2).max(140), fh + 6);
+            let frame = pl.rc;
             edit_frames.push(frame);
             pl.rc = (
                 frame.0 + 8,
                 frame.1 + 3,
                 (frame.2 - 16).max(60),
-                fh,
+                (frame.3 - 6).max(20),
             );
         }
     }
@@ -1827,7 +1992,7 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
                 let c1 = (res.content_w - 110 - 110 - 20).max(120);
                 s.set_table_col_widths(ids.snip_table, &[110, c1, 110]);
             }
-            WORDS_TAB_APPS | _ => {
+            _ => {
                 let c4 = (res.content_w - 130 - 96 - 104 - 114 - 20).max(96);
                 s.set_table_col_widths(ids.apps_table, &[130, 96, 104, 114, c4]);
             }
@@ -1874,7 +2039,7 @@ fn build_page_stack(
     ts: u32,
 ) -> (Vec<StackItem>, Vec<u16>, Vec<(u16, FigureSpec)>) {
     let ids = &win.ids;
-    let more = win.more_open.borrow().clone();
+    let more = *win.more_open.borrow();
     let adv_open = win.adv_open.borrow()[(page.saturating_sub(1) as usize).min(7)];
     let mut items = Vec::new();
     let mut extra_hidden = Vec::new();
@@ -2079,10 +2244,18 @@ fn build_page_stack(
             items.push(StackItem::Lead(ids.kb_note));
 
             items.push(StackItem::Section(ids.sec_shortcuts));
-            for (&lbl, &btn) in ids.key_labels.iter().zip(&ids.key_buttons) {
-                items.push(StackItem::Row(
-                    RowSpec::new(lbl).control(RowControl::Single(btn)),
-                ));
+            for ((&title_id, &cap_id), &btn) in ids
+                .key_titles
+                .iter()
+                .zip(&ids.key_caps)
+                .zip(&ids.key_buttons)
+            {
+                items.push(StackItem::Row(RowSpec::new(title_id).control(
+                    RowControl::InlineGroup {
+                        ids: vec![cap_id, btn],
+                        gap: 10,
+                    },
+                )));
             }
             items.push(StackItem::Row(
                 RowSpec::new(ids.keys_status)
@@ -2363,7 +2536,7 @@ fn build_page_stack(
                     });
                     items.push(StackItem::Lead(ids.snip_note));
                 }
-                WORDS_TAB_APPS | _ => {
+                _ => {
                     extra_hidden.extend_from_slice(&learned_ids);
                     extra_hidden.extend_from_slice(&snip_ids);
                     items.push(StackItem::Custom {
@@ -2563,11 +2736,18 @@ fn build_page_stack(
                 height: 152,
                 control_id: None,
             }));
-            items.push(StackItem::Row(
-                RowSpec::new(ids.tip_address)
-                    .control(RowControl::Single(ids.tip_copy))
-                    .divider(false),
-            ));
+            let addr_h = ui_layout::scale_text(42, ts).max(40);
+            items.push(StackItem::Custom {
+                id: ids.tip_address,
+                height: addr_h,
+                gap_after: 8,
+            });
+            items.push(StackItem::InlineActions {
+                ids: vec![ids.tip_copy],
+                gap: 8,
+                min_h: 30,
+                gap_after: 12,
+            });
             items.push(StackItem::Lead(ids.tip_qr_note));
         }
 
@@ -2618,7 +2798,7 @@ fn mode_figure() -> FigureSpec {
         }
         hook::Mode::Manual | hook::Mode::Code => {
             parts.push(FigurePart::Arrow {
-                via_key: Some("Shift+Backspace".into()),
+                via_key: Some(hook::hotkeys().chord(Action::Flip).format()),
             });
             parts.push(FigurePart::Cell(FigureCell {
                 label: tr(T::FigYouGet).to_string(),
@@ -2883,18 +3063,26 @@ fn sync(win: &SettingsWindow) {
 
     let now_dark = ui::is_dark();
     let now_accent = ui::accent_template();
+    let now_sys_accent = (now_accent == AccentTemplate::System)
+        .then(ui::windows_accent_rgb)
+        .flatten();
     let accent_idx = AccentTemplate::ALL
         .iter()
         .position(|&t| t == now_accent)
         .unwrap_or(0);
-    if win.last_swatch_dark.get() != Some(now_dark) || win.last_accent.get() != now_accent {
+    if win.last_swatch_dark.get() != Some(now_dark)
+        || win.last_accent.get() != now_accent
+        || win.last_sys_accent.get() != now_sys_accent
+    {
         s.set_menu_items(ids.accent_menu, build_accent_items(now_dark), accent_idx);
         win.last_swatch_dark.set(Some(now_dark));
+        win.last_sys_accent.set(now_sys_accent);
         win.last_accent.set(now_accent);
     } else {
         s.set_menu_selected(ids.accent_menu, accent_idx);
     }
     s.set_menu_selected(ids.effect_menu, effect_menu_index());
+    s.set_enabled(ids.preview_replay, righttype::feedback::liquid_ink());
     let ostyle = overlay::offer_style();
     s.set_checked(ids.offer_solid, ostyle == overlay::OfferStyle::Glow);
     s.set_checked(ids.offer_sheer, ostyle == overlay::OfferStyle::Glass);
@@ -2940,11 +3128,14 @@ fn sync(win: &SettingsWindow) {
         tr(match tab {
             WORDS_TAB_LEARNED => T::LearnedIntro,
             WORDS_TAB_SNIPPETS => T::SnippetsIntro,
-            WORDS_TAB_APPS | _ => T::AppsIntro,
+            _ => T::AppsIntro,
         }),
     );
     sync_words_summary(win);
     sync_app_choice(win);
+
+    // Page 6: Tools
+    sync_tools_state(win);
 
     // Page 7: Privacy
     s.set_text(
@@ -3015,7 +3206,7 @@ fn sync_tools_state(win: &SettingsWindow) {
     }
 }
 
-fn fill_health(win: &SettingsWindow) {
+fn refresh_health(win: &SettingsWindow) {
     let s = &win.surface;
     let checks = crate::health::run();
     for (i, check) in checks.iter().enumerate().take(crate::health::COUNT) {
@@ -3029,7 +3220,11 @@ fn fill_health(win: &SettingsWindow) {
     }
     HEALTH.with(|h| *h.borrow_mut() = checks);
     sync_tools_state(win);
-    if s.page() == PAGE_TOOLS {
+}
+
+fn fill_health(win: &SettingsWindow) {
+    refresh_health(win);
+    if win.surface.page() == PAGE_TOOLS {
         relayout(win);
     }
 }
@@ -3059,6 +3254,7 @@ fn menu_picked(win: &SettingsWindow, id: u16, chosen: usize) {
                     preview_ink_in_stage(win, st);
                 }
                 None => {
+                    cancel_preview();
                     hook::set_wave1_feedback(false, audio);
                     config::persist();
                     sync(win);
@@ -3083,12 +3279,17 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     // Navigation rail
     if let Some(i) = ids.nav.iter().position(|&n| n == id) {
         let target = NAV[i].1;
+        cancel_preview();
+        if s.page() == PAGE_KEYBOARD && target != PAGE_KEYBOARD {
+            hook::cancel_capture();
+            s.set_text(ids.keys_status, tr(T::NoteHotkeys));
+        }
         for (idx, &btn) in ids.nav.iter().enumerate() {
             s.set_checked(btn, idx == i);
         }
-        s.show_page(target);
+        s.prepare_page(target);
         if target == PAGE_TOOLS {
-            fill_health(win);
+            refresh_health(win);
         } else if target == PAGE_WORDS {
             fill_learned(win, None);
             fill_phrases(win);
@@ -3145,8 +3346,18 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
             config::set_language(Some(lang));
             config::persist();
             let page = s.page();
+            let mut rc = RECT::default();
+            let has_rc = unsafe { GetWindowRect(s.hwnd, &mut rc).is_ok() };
+            REBUILD_STATE.with(|st| {
+                *st.borrow_mut() = Some(RebuildState {
+                    rect: has_rc.then_some(rc),
+                    words_tab: win.words_tab.get(),
+                    adv_open: *win.adv_open.borrow(),
+                    more_open: *win.more_open.borrow(),
+                });
+            });
             finish(win);
-            open_on(page);
+            open_on(page, None);
         }
         return;
     }
@@ -3361,6 +3572,9 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         fill_learned(win, None);
         s.set_text(ids.learned_status, "");
         overlay::show(tr(T::ToastLearnedCleared));
+        sync(win);
+        relayout(win);
+        return;
     } else if id == ids.import_learned {
         import_learned(win);
     } else if id == ids.export_learned {
@@ -3372,6 +3586,9 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         fill_phrases(win);
         s.set_text(ids.phrases_status, "");
         overlay::show(tr(T::ToastPhrasesCleared));
+        sync(win);
+        relayout(win);
+        return;
     } else if id == ids.snip_date {
         insert_date_field(win);
         return;
@@ -3451,11 +3668,15 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
             }
             None => s.set_text(ids.privacy_status, tr(T::ErrFile)),
         }
+        sync(win);
+        relayout(win);
+        return;
     } else if id == ids.sync_settings.ctl {
         let on = s.checked(id);
         if on && learn::folder().is_none() {
             s.set_checked(id, false);
             s.set_text(ids.privacy_status, tr(T::SyncNeedsFolder));
+            relayout(win);
             return;
         }
         config::set_sync_settings(on);
@@ -3471,10 +3692,16 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         righttype::notice::clear();
         fill_activity(win);
         s.set_text(ids.activity_status, tr(T::ActivityCleared));
+        sync(win);
+        relayout(win);
+        return;
     } else if id == ids.activity_keep.ctl {
         righttype::notice::set_keeping(s.checked(id));
         config::persist();
         fill_activity(win);
+        sync(win);
+        relayout(win);
+        return;
     } else if id == ids.help_tour {
         crate::tour::start(crate::tour::Chapter::ALL[0]);
         return;
@@ -3583,6 +3810,7 @@ fn save_snippet(win: &SettingsWindow) {
                     Problem::MacroStep => T::SnipMacroStep,
                 }),
             );
+            relayout(win);
             return;
         }
     };
@@ -3592,6 +3820,7 @@ fn save_snippet(win: &SettingsWindow) {
         Some(i) => list[i] = snippet,
         None if list.len() >= MAX_SNIPPETS => {
             s.set_text(win.ids.snip_status, tr(T::SnipTooMany));
+            relayout(win);
             return;
         }
         None => list.push(snippet),
@@ -3600,12 +3829,14 @@ fn save_snippet(win: &SettingsWindow) {
     config::persist();
     fill_snippets(win, Some(&trigger));
     s.set_text(win.ids.snip_status, tr(T::AppsSaved));
+    relayout(win);
 }
 
 fn remove_snippet(win: &SettingsWindow) {
     let s = &win.surface;
     let Some(i) = s.selected_row(win.ids.snip_table) else {
         s.set_text(win.ids.snip_status, tr(T::AppsPickFirst));
+        relayout(win);
         return;
     };
     let mut list = hook::snippets();
@@ -3618,6 +3849,7 @@ fn remove_snippet(win: &SettingsWindow) {
     s.set_text(win.ids.snip_trigger, "");
     s.set_text(win.ids.snip_text, "");
     s.set_text(win.ids.snip_status, tr(T::SnipRemoved));
+    relayout(win);
 }
 
 // ------------------------------------------------- Recent messages / Help
@@ -3706,6 +3938,7 @@ fn add_learned(win: &SettingsWindow) {
         }
         Err(_) => s.set_text(win.ids.learned_status, tr(T::ToastWordInvalid)),
     }
+    relayout(win);
 }
 
 fn remove_learned(win: &SettingsWindow) {
@@ -3716,12 +3949,14 @@ fn remove_learned(win: &SettingsWindow) {
         .filter(|&i| i < words.len())
     else {
         s.set_text(win.ids.learned_status, tr(T::LearnedPickFirst));
+        relayout(win);
         return;
     };
     words.remove(i);
     learn::replace(&words);
     fill_learned(win, None);
     s.set_text(win.ids.learned_status, tr(T::SnipRemoved));
+    relayout(win);
 }
 
 fn fill_phrases(win: &SettingsWindow) {
@@ -3744,11 +3979,13 @@ fn remove_phrase(win: &SettingsWindow) {
         .filter(|&i| i < lines.len())
     else {
         s.set_text(win.ids.phrases_status, tr(T::PhrasesPickFirst));
+        relayout(win);
         return;
     };
     hook::phrases_remove(i);
     fill_phrases(win);
     s.set_text(win.ids.phrases_status, tr(T::SnipRemoved));
+    relayout(win);
 }
 
 // ------------------------------------------------------------- Apps tab
@@ -3948,12 +4185,14 @@ fn set_app_mode(win: &SettingsWindow, mode: AppMode) {
         win.surface
             .set_text(win.ids.apps_status, tr(T::AppsPickFirst));
         sync_app_choice(win);
+        relayout(win);
         return;
     };
     if row.source == RowSource::Safety {
         win.surface
             .set_text(win.ids.apps_status, tr(T::AppsBuiltIn));
         sync_app_choice(win);
+        relayout(win);
         return;
     }
     if row.source == RowSource::Blocked {
@@ -3976,18 +4215,21 @@ fn set_app_mode(win: &SettingsWindow, mode: AppMode) {
             ],
         ),
     );
+    relayout(win);
 }
 
 fn remove_app(win: &SettingsWindow) {
     let Some(row) = selected_app(win) else {
         win.surface
             .set_text(win.ids.apps_status, tr(T::AppsPickFirst));
+        relayout(win);
         return;
     };
     match row.source {
         RowSource::Safety | RowSource::Default => {
             win.surface
                 .set_text(win.ids.apps_status, tr(T::AppsBuiltIn));
+            relayout(win);
             return;
         }
         RowSource::ForNow => crate::apps::clear_for_now(&row.exe),
@@ -4008,18 +4250,21 @@ fn remove_app(win: &SettingsWindow) {
         win.ids.apps_status,
         &trf(T::AppsRemoved, &[("app", &row.exe)]),
     );
+    relayout(win);
 }
 
 fn keep_app(win: &SettingsWindow) {
     let Some(row) = selected_app(win).filter(|r| r.source == RowSource::ForNow) else {
         win.surface
             .set_text(win.ids.apps_status, tr(T::AppsKeepWhat));
+        relayout(win);
         return;
     };
     crate::apps::keep(&row.exe);
     config::persist();
     fill_apps(win, Some(&row.exe));
     win.surface.set_text(win.ids.apps_status, tr(T::AppsSaved));
+    relayout(win);
 }
 
 fn add_app(win: &SettingsWindow) {
@@ -4037,6 +4282,7 @@ fn add_app(win: &SettingsWindow) {
     if running.is_empty() {
         win.surface
             .set_text(win.ids.apps_status, tr(T::AppsNoneRunning));
+        relayout(win);
         return;
     }
     let labels: Vec<String> = running.iter().map(|(exe, _)| exe.clone()).collect();
@@ -4054,6 +4300,7 @@ fn add_app(win: &SettingsWindow) {
     fill_apps(win, Some(exe));
     win.surface
         .set_text(win.ids.apps_status, &trf(T::AppsAdded, &[("app", exe)]));
+    relayout(win);
 }
 
 fn app_menu(win: &Rc<SettingsWindow>, x: i32, y: i32) {
@@ -4313,6 +4560,7 @@ fn import_learned(win: &SettingsWindow) {
     let s = &win.surface;
     let Some(mut text) = text else {
         s.set_text(win.ids.learned_status, tr(T::ErrFile));
+        relayout(win);
         return;
     };
     let before = learn::count();
@@ -4335,6 +4583,7 @@ fn import_learned(win: &SettingsWindow) {
         },
     );
     overlay::show(tr(T::ToastSaved));
+    relayout(win);
 }
 
 fn export_learned(win: &SettingsWindow) {
@@ -4354,12 +4603,12 @@ fn export_learned(win: &SettingsWindow) {
             tr(T::ErrFile).to_string()
         },
     );
+    relayout(win);
 }
 
 fn show_hotkeys(win: &SettingsWindow) {
-    for ((action, keys), label) in hotkey_rows().iter().zip(&win.ids.key_labels) {
-        win.surface
-            .set_text(*label, &format!("{}\t{keys}", tr(*action)));
+    for ((_, keys), cap) in hotkey_rows().iter().zip(&win.ids.key_caps) {
+        win.surface.set_text(*cap, keys);
     }
 }
 
@@ -4421,10 +4670,25 @@ fn registered_elsewhere(chord: righttype::hotkeys::Chord) -> bool {
 }
 
 fn go_to(win: &SettingsWindow, page: u8) {
+    cancel_preview();
+    if win.surface.page() == PAGE_KEYBOARD && page != PAGE_KEYBOARD {
+        hook::cancel_capture();
+        win.surface.set_text(win.ids.keys_status, tr(T::NoteHotkeys));
+    }
     for (i, nav) in win.ids.nav.iter().enumerate() {
         win.surface.set_checked(*nav, NAV[i].1 == page);
     }
-    win.surface.show_page(page);
+    win.surface.prepare_page(page);
+    if page == PAGE_TOOLS {
+        refresh_health(win);
+    } else if page == PAGE_WORDS {
+        fill_learned(win, None);
+        fill_phrases(win);
+        fill_snippets(win, None);
+        fill_apps(win, None);
+    } else if page == PAGE_HELP {
+        fill_activity(win);
+    }
     sync(win);
     relayout(win);
 }
@@ -4432,6 +4696,7 @@ fn go_to(win: &SettingsWindow, page: u8) {
 fn finish(win: &Rc<SettingsWindow>) {
     let my = win.surface.hwnd.0 as isize;
     let _ = OPEN.compare_exchange(my, 0, Ordering::AcqRel, Ordering::Acquire);
+    cancel_preview();
     hook::cancel_capture();
     PAINT_CACHE.with(|c| *c.borrow_mut() = PaintCache::default());
     PREVIEW_WORD_DEV.with(|c| c.set(None));
@@ -4510,7 +4775,7 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
         }
         let rc = rect(band.rc.0, band.rc.1 - scroll, band.rc.2, band.rc.3);
         if band.tag == FIG_PREVIEW {
-            paint_preview_stage(g, hdc, rc, cache.preview_flipped);
+            paint_preview_stage(g, hdc, rc, client, cache.preview_flipped);
         } else if band.tag == FIG_QR {
             let sz = px(136).min((rc.right - rc.left) - px(16)).min((rc.bottom - rc.top) - px(12));
             if sz > 16 {
@@ -4538,7 +4803,7 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
     }
 }
 
-fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, flipped: bool) {
+fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, client: RECT, flipped: bool) {
     use windows::Win32::Graphics::Gdi::{
         DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
     };
@@ -4653,12 +4918,18 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, flipped: bool) {
             bottom: wy + wh,
         };
         PREVIEW_WORD_DEV.with(|c| {
-            c.set(Some((
-                word_rc.left,
-                word_rc.top,
-                (word_rc.right - word_rc.left).max(1),
-                (word_rc.bottom - word_rc.top).max(1),
-            )));
+            let visible = word_rc.top >= client.top
+                && word_rc.bottom <= client.bottom
+                && word_rc.left >= client.left
+                && word_rc.right <= client.right;
+            c.set(visible.then(|| {
+                (
+                    word_rc.left,
+                    word_rc.top,
+                    (word_rc.right - word_rc.left).max(1),
+                    (word_rc.bottom - word_rc.top).max(1),
+                )
+            }));
         });
 
         let fx_on = righttype::feedback::liquid_ink();
@@ -4771,8 +5042,21 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, flipped: bool) {
                     bottom: tag_y + tag_h,
                 };
                 let tag_r = ui::pxf(theme::radii::TAG as f32);
-                let tag_fill = if hc { host_p.accent } else { 0x5C_5B63 };
-                let tag_border = if hc { host_p.text } else { stage_offer_edge };
+                let tag_sheer = overlay::offer_style() == overlay::OfferStyle::Glass;
+                let tag_fill = if hc {
+                    host_p.accent
+                } else if tag_sheer {
+                    ui::blend(stage_surf, 0x5C_5B63, 86)
+                } else {
+                    0x5C_5B63
+                };
+                let tag_border = if hc {
+                    host_p.text
+                } else if tag_sheer {
+                    0xB0_B0B5
+                } else {
+                    0x8B_8A91
+                };
                 let tag_fg = if hc { host_p.on_accent } else { 0xFF_FFFF };
                 g.fill_round(tag_rc, tag_r, tag_fill);
                 g.stroke_round(tag_rc, tag_r, ui::pxf(1.0).max(1.0), tag_border);
@@ -4917,11 +5201,8 @@ fn next_offer_style(style: overlay::OfferStyle) -> overlay::OfferStyle {
     }
 }
 
-/// Replay `style` inside the live preview stage's `"สวัสดี"` sample word when not flipped.
+/// Replay `style` inside the live preview stage's `"สวัสดี"` sample word.
 fn preview_ink_in_stage(win: &SettingsWindow, style: InkStyle) {
-    if win.preview_flipped.get() {
-        return;
-    }
     let Some((lx, ly, lw, lh)) = PREVIEW_WORD_DEV.with(|c| c.get()) else {
         return;
     };
@@ -4929,15 +5210,41 @@ fn preview_ink_in_stage(win: &SettingsWindow, style: InkStyle) {
     if !unsafe { ClientToScreen(win.surface.hwnd, &mut pt) }.as_bool() {
         return;
     }
+    cancel_preview();
+    let gen = PREVIEW_GEN.load(Ordering::Acquire);
+    let stage_dark = if ui::is_high_contrast() {
+        ui::is_dark()
+    } else {
+        ui::is_dark() ^ win.preview_flipped.get()
+    };
+    let win_hwnd = win.surface.hwnd.0 as isize;
     let rect = (pt.x - 4, pt.y - 2, lw + 8, lh + 4);
     let _ = std::thread::Builder::new()
         .name("righttype-ink-preview".into())
         .spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(60));
+            if PREVIEW_GEN.load(Ordering::Acquire) != gen
+                || !unsafe { IsWindowVisible(HWND(win_hwnd as _)).as_bool() }
+            {
+                return;
+            }
             if let Some(ink) = righttype::liquid_ink::LiquidInkController::new() {
                 ink.set_still(!crate::overlay::client_animation_on());
-                ink.trigger_effect_in(style, rect);
-                while ink.drive() {}
+                ink.trigger_effect_in_tone(style, rect, Some(stage_dark));
+                if let Ok(mut guard) = ACTIVE_PREVIEW.lock() {
+                    *guard = Some(ink.clone());
+                }
+                while ink.drive() {
+                    if PREVIEW_GEN.load(Ordering::Acquire) != gen
+                        || !unsafe { IsWindowVisible(HWND(win_hwnd as _)).as_bool() }
+                    {
+                        ink.cancel();
+                        break;
+                    }
+                }
+                if let Ok(mut guard) = ACTIVE_PREVIEW.lock() {
+                    *guard = None;
+                }
             }
         });
 }

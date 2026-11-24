@@ -23,7 +23,7 @@ use native_windows_gui as nwg;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FillRect, FrameRect, GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode,
+    DrawTextW, EndPaint, FillRect, GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode,
     SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, HMONITOR, PAINTSTRUCT, TRANSPARENT,
@@ -79,9 +79,11 @@ static PREVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Bumped when the field-review list is replaced or taken down.
 static REVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+type PendingToast = (String, Option<String>, Anchor, Style, Stamp);
+
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
-static PENDING: Mutex<Option<(String, Option<String>, Anchor, Style, Stamp)>> = Mutex::new(None);
+static PENDING: Mutex<Option<PendingToast>> = Mutex::new(None);
 
 /// Bumped by every key and every full dismissal: a preview asked for
 /// before is out of date (see [`offer_pill::is_stale`]).
@@ -480,7 +482,17 @@ pub fn guarded_badge_at(text: &str, anchor: RECT) {
 
 /// Moment 08 guarded-field status with leading lock glyph at the text cursor.
 pub fn guarded_notice_at_caret(text: &str) {
-    show_styled_with_cap(text, None, Anchor::Caret, Style::GuardedBadge, true);
+    if let Some(field) = crate::focus::password_box() {
+        let at = RECT {
+            left: field.right - 4,
+            top: field.top,
+            right: field.right - 2,
+            bottom: field.bottom,
+        };
+        guarded_badge_at(text, at);
+    } else {
+        show_styled_with_cap(text, None, Anchor::Caret, Style::GuardedBadge, true);
+    }
 }
 
 /// Show the preview of the word being typed at the text cursor (the normal
@@ -539,14 +551,6 @@ fn show_styled_with_cap(
     }
     let raw = TOAST_HWND.load(Ordering::Acquire);
     SHOW_SEQ.fetch_add(1, Ordering::AcqRel);
-    // Read out what is shown, but not the preview of a word still being
-    // typed (a tag next to it, on every key) or the multi-line review list.
-    if style != Style::Preview
-        && style != Style::ReviewList
-        && (style != Style::Badge || !matches!(anchor, Anchor::Near(_)))
-    {
-        crate::announce::say(raw, text);
-    }
     if matches!(anchor, Anchor::Caret) {
         // The cursor is looked up on a worker (UI Automation can take a
         // while, and this may be the keyboard hook), then shown.
@@ -617,13 +621,26 @@ fn dispatch(
     if !defer && unsafe { GetCurrentThreadId() } == UI_THREAD_ID.load(Ordering::Acquire) {
         unsafe { show_on_ui(hwnd, text, cap, anchor, style) };
     } else {
+        let mut guard = PENDING.lock().unwrap();
+        if let Some((_, _, _, old_style, old_stamp)) = guard.as_ref() {
+            if !old_stamp.stale() {
+                if let (Some(old_k), Some(new_k)) = (pill_kind(*old_style), pill_kind(style)) {
+                    if old_k != new_k
+                        && righttype::offer_pill::overlay_priority(&[old_k, new_k]) == Some(0)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
         let pending = (text.to_string(), cap.map(str::to_string), anchor, style, stamp);
-        if let Some((mut old, mut old_cap, _, _, _)) = PENDING.lock().unwrap().replace(pending) {
+        if let Some((mut old, mut old_cap, _, _, _)) = guard.replace(pending) {
             old.zeroize();
             if let Some(mut c) = old_cap.take() {
                 c.zeroize();
             }
         }
+        drop(guard);
         unsafe {
             let _ = PostMessageW(hwnd, WM_SHOW_TOAST, WPARAM(0), LPARAM(0));
         }
@@ -793,7 +810,9 @@ unsafe fn tick(hwnd: HWND) {
         if let (Some(pill_rc), Some(init_c)) = (a.pill_screen_rc, a.anchor_caret) {
             if a.kind.is_some() {
                 if let Some(c) = crate::caret::caret_rect() {
-                    if c != init_c && offer_pill::cursor_approaches(pill_rc, area(c), a.dpi) {
+                    if c != init_c
+                        && offer_pill::cursor_approaches_from(pill_rc, area(init_c), area(c), a.dpi)
+                    {
                         a.phase = motion::Phase::Exit;
                         a.since = std::time::Instant::now();
                         a.exit_ms = motion::DUR_INSTANT_MS;
@@ -853,6 +872,7 @@ unsafe fn show_on_ui(
     }
     // An offer draws its own `Tab` key cap: drop the words "· Tab" a hint
     // may still carry at its end.
+    let announce_raw = text;
     let text = if style == Style::Offer {
         offer_label(text)
     } else {
@@ -1013,12 +1033,26 @@ unsafe fn show_on_ui(
     } else {
         0
     };
-    let surface = build_surface(w, h, corner);
+    let Some(surface) = build_surface(w, h, corner) else {
+        return;
+    };
+    if !matches!(style, Style::Preview | Style::ReviewList | Style::Badge) {
+        if style == Style::UndoTip {
+            if let Some(c) = cap {
+                let msg = format!("{announce_raw} ({c})");
+                crate::announce::say(hwnd.0 as isize, &msg);
+            } else {
+                crate::announce::say(hwnd.0 as isize, announce_raw);
+            }
+        } else {
+            crate::announce::say(hwnd.0 as isize, announce_raw);
+        }
+    }
     SURFACE.with(|s| {
         if let Some(old) = s.borrow_mut().take() {
             old.free();
         }
-        *s.borrow_mut() = surface;
+        *s.borrow_mut() = Some(surface);
     });
     present(hwnd, x + slide, y + drop, first.alpha);
     let _ = SetWindowPos(
@@ -1279,11 +1313,13 @@ unsafe fn offer_layout(
         }
         Anchor::Corner | Anchor::Caret => {
             let m = px_at(MARGIN, dpi);
+            let left = (wa.right - pill_w - m).max(wa.left);
+            let top = (wa.bottom - pill_h - m).max(wa.top);
             let p = Area {
-                left: wa.right - pill_w - m,
-                top: wa.bottom - pill_h - m,
-                right: wa.right - m,
-                bottom: wa.bottom - m,
+                left,
+                top,
+                right: left + pill_w,
+                bottom: top + pill_h,
             };
             (Some(p), 0)
         }
@@ -1370,7 +1406,7 @@ unsafe fn render(hdc: HDC, w: i32, h: i32, _bits: *mut u8) {
         bottom: h,
     };
 
-    let (fill, edge, ink) = if crate::ui::high_contrast() {
+    let (fill, _edge, ink) = if crate::ui::high_contrast() {
         contrast_colours(STYLE.load(Ordering::Relaxed))
     } else if RICH.with(|r| r.borrow().is_some()) {
         // Spec Section 11: neutral #5C5B63 corner message with white text (COLORREF 0x00BBGGRR).
@@ -1382,18 +1418,6 @@ unsafe fn render(hdc: HDC, w: i32, h: i32, _bits: *mut u8) {
     let brush = CreateSolidBrush(COLORREF(fill));
     FillRect(hdc, &rc, brush);
     let _ = DeleteObject(HGDIOBJ(brush.0));
-    if crate::ui::high_contrast() {
-        let border = CreateSolidBrush(COLORREF(edge));
-        FrameRect(hdc, &rc, border);
-        let inner = RECT {
-            left: rc.left + 1,
-            top: rc.top + 1,
-            right: (rc.right - 1).max(rc.left),
-            bottom: (rc.bottom - 1).max(rc.top),
-        };
-        FrameRect(hdc, &inner, border);
-        let _ = DeleteObject(HGDIOBJ(border.0));
-    }
 
     // White text in the interface typeface (Spec 6.4: 16 px icon glyph coloured by kind, no disc).
     SetBkMode(hdc, TRANSPARENT);
@@ -1497,15 +1521,57 @@ fn blend_disc(px: &mut [u8], w: i32, h: i32, icon: RECT, colour: u32) {
     }
 }
 
+fn inner_box_coverage(x: i32, y: i32, w: i32, h: i32, r: f32, bw: f32) -> f32 {
+    let iw = (w as f32 - 2.0 * bw).max(0.0);
+    let ih = (h as f32 - 2.0 * bw).max(0.0);
+    if iw <= 0.0 || ih <= 0.0 {
+        return 0.0;
+    }
+    let ir = (r - bw).max(0.0).min(iw * 0.5).min(ih * 0.5);
+    let fx = (x as f32 + 0.5 - w as f32 * 0.5).abs();
+    let fy = (y as f32 + 0.5 - h as f32 * 0.5).abs();
+    let hx = iw * 0.5 - ir;
+    let hy = ih * 0.5 - ir;
+    let qx = fx - hx;
+    let qy = fy - hy;
+    let sdf = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - ir;
+    (0.5 - sdf).clamp(0.0, 1.0)
+}
+
 /// Give every pixel of `px` (BGRA, `w`×`h`, drawn opaque) its alpha from
-/// [`coverage`] scaled by `opacity` (0..=255) and premultiply its colour by it.
-fn round_corners_alpha(px: &mut [u8], w: i32, h: i32, corner: i32, opacity: u8) {
+/// [`coverage`] scaled by `opacity` (0..=255), optionally painting an
+/// anti-aliased inner border (`(r, g, b, width)`), and premultiply its colour.
+fn round_corners_alpha_bordered(
+    px: &mut [u8],
+    w: i32,
+    h: i32,
+    corner: i32,
+    opacity: u8,
+    border: Option<(u8, u8, u8, i32)>,
+) {
     let r = corner as f32 / 2.0;
     let op = opacity as u32;
     for y in 0..h {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
             let cov = (coverage(x, y, w, h, r) * 255.0).round() as u32;
+            if let Some((br, bg, bb, bw)) = border {
+                if cov > 0 && bw > 0 {
+                    let inner = inner_box_coverage(x, y, w, h, r, bw as f32);
+                    let edge_t = 1.0 - inner;
+                    if edge_t > 0.0 {
+                        px[i] = (px[i] as f32 + (bb as f32 - px[i] as f32) * edge_t)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        px[i + 1] = (px[i + 1] as f32 + (bg as f32 - px[i + 1] as f32) * edge_t)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        px[i + 2] = (px[i + 2] as f32 + (br as f32 - px[i + 2] as f32) * edge_t)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
             let a = (cov * op + 127) / 255;
             for c in &mut px[i..i + 3] {
                 *c = (*c as u32 * a / 255) as u8;
@@ -1513,6 +1579,11 @@ fn round_corners_alpha(px: &mut [u8], w: i32, h: i32, corner: i32, opacity: u8) 
             px[i + 3] = a as u8;
         }
     }
+}
+
+#[cfg(test)]
+fn round_corners_alpha(px: &mut [u8], w: i32, h: i32, corner: i32, opacity: u8) {
+    round_corners_alpha_bordered(px, w, h, corner, opacity, None);
 }
 
 #[cfg(test)]
@@ -1550,17 +1621,30 @@ unsafe fn build_surface(w: i32, h: i32, corner: i32) -> Option<Surface> {
         render_offer(dc, &layout, bits as *mut u8);
     } else {
         render(dc, w, h, bits as *mut u8);
-        let opacity = if !crate::ui::high_contrast() && RICH.with(|r| r.borrow().is_some()) {
+        let _ = GdiFlush();
+        let hc = crate::ui::high_contrast();
+        let opacity = if !hc && RICH.with(|r| r.borrow().is_some()) {
             (255.0 * righttype::theme::capsule::TOAST_ALPHA).round() as u8
         } else {
             255
         };
-        round_corners_alpha(
+        let hc_border = hc.then(|| {
+            let (_, edge, _) = contrast_colours(STYLE.load(Ordering::Relaxed));
+            let bw = px_at(2, DPI.load(Ordering::Relaxed)).max(2);
+            (
+                (edge & 0xFF) as u8,
+                ((edge >> 8) & 0xFF) as u8,
+                ((edge >> 16) & 0xFF) as u8,
+                bw,
+            )
+        });
+        round_corners_alpha_bordered(
             std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize),
             w,
             h,
             corner,
             opacity,
+            hc_border,
         );
     }
     Some(Surface { dc, bmp, old, w, h })
@@ -1610,7 +1694,7 @@ fn kind_glyph_colour(kind: Kind) -> u32 {
         Kind::Done | Kind::Info => crate::ui::colorref(crate::ui::pal().offer_edge).0,
         Kind::Undo => 0x00E8_E4E4,
         Kind::Attention => 0x005B_B9F0,
-        Kind::Problem => 0x008F_9CFF,
+        Kind::Problem => 0x0099_A6FF,
     }
 }
 

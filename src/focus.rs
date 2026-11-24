@@ -147,6 +147,12 @@ pub fn is_password_field() -> bool {
     status_is_protected(FIELD_STATUS.load(Ordering::Relaxed))
 }
 
+/// Is the currently focused element confirmed to be `FIELD_PASSWORD` (not
+/// merely `FIELD_UNKNOWN`)?
+pub fn is_confirmed_password_field() -> bool {
+    FIELD_STATUS.load(Ordering::Relaxed) == FIELD_PASSWORD
+}
+
 fn status_is_protected(status: u8) -> bool {
     status != FIELD_SAFE
 }
@@ -1278,6 +1284,9 @@ fn edit_selected_text() -> Option<zeroize::Zeroizing<String>> {
     text
 }
 
+type VerifiedBoxItem = (Vec<(usize, usize)>, zeroize::Zeroizing<String>);
+type VerifiedBoxesReply = Vec<Option<windows::Win32::Foundation::RECT>>;
+
 /// A question for the context worker: how many characters, and where to
 /// answer.
 enum ContextAsk {
@@ -1290,8 +1299,8 @@ enum ContextAsk {
         std::sync::mpsc::SyncSender<Vec<Option<windows::Win32::Foundation::RECT>>>,
     ),
     VerifiedBoxes(
-        Vec<(Vec<(usize, usize)>, zeroize::Zeroizing<String>)>,
-        std::sync::mpsc::SyncSender<Vec<Option<windows::Win32::Foundation::RECT>>>,
+        Vec<VerifiedBoxItem>,
+        std::sync::mpsc::SyncSender<VerifiedBoxesReply>,
     ),
     /// Is text selected in the focused field?
     Selected(std::sync::mpsc::SyncSender<bool>),
@@ -1537,9 +1546,9 @@ fn boxes_before_caret(spans: &[(usize, usize)]) -> Vec<Option<windows::Win32::Fo
 /// Chrome/Word, then Rust `char` counts for RichEdit/Notepad) and returns
 /// `None` when none matches, so a wrong span is never tinted.
 pub fn verified_boxes_before_caret_within(
-    items: Vec<(Vec<(usize, usize)>, zeroize::Zeroizing<String>)>,
+    items: Vec<VerifiedBoxItem>,
     max: std::time::Duration,
-) -> Vec<Option<windows::Win32::Foundation::RECT>> {
+) -> VerifiedBoxesReply {
     let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
     if context_worker()
         .try_send(ContextAsk::VerifiedBoxes(items, reply_tx))
@@ -1551,8 +1560,8 @@ pub fn verified_boxes_before_caret_within(
 }
 
 fn verified_boxes_before_caret(
-    items: &[(Vec<(usize, usize)>, zeroize::Zeroizing<String>)],
-) -> Vec<Option<windows::Win32::Foundation::RECT>> {
+    items: &[VerifiedBoxItem],
+) -> VerifiedBoxesReply {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
         TextUnit_Character, UIA_TextPatternId,

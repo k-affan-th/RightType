@@ -95,6 +95,17 @@ fn rev3_accent_and_nav_have_english_and_thai_labels() {
         (T::NavTools, "Tools", "เครื่องมือ"),
         (T::NavAbout, "Privacy", "ความเป็นส่วนตัว"),
         (T::NavHelpMessages, "Help and messages", "ช่วยเหลือและข้อความ"),
+        (
+            T::RowEffectOnWord,
+            "Effect on the fixed word",
+            "เอฟเฟกต์บนคำที่แก้",
+        ),
+        (T::RowSoftClick, "Soft click sound", "เสียงคลิกเบา ๆ"),
+        (
+            T::RowCloseBrackets,
+            "Close brackets and quotes",
+            "ปิดวงเล็บและเครื่องหมายคำพูดให้",
+        ),
     ] {
         assert_eq!(key.get(Lang::En), en);
         assert_eq!(key.get(Lang::Th), th);

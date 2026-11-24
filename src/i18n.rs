@@ -706,7 +706,7 @@ texts! {
     Privacy2 => "Keeps no typed text", "ไม่เก็บข้อความที่พิมพ์";
     SubPrivacy2 => "Password fields and protected apps are bypassed.", "ช่องรหัสผ่านและแอปที่อยู่ในรายการป้องกันจะถูกข้าม";
     Privacy3 => "Clear remembered data anytime", "ล้างข้อมูลที่จำไว้ได้ทุกเมื่อ";
-    SubPrivacy3 => "View and manage in the “Learned words” page.", "ดูและลบได้ที่หน้า “คำที่จำไว้”";
+    SubPrivacy3 => "View and manage in the “Your words and apps” page.", "ดูและลบได้ที่หน้า “คำและแอปของคุณ”";
     HeadUpdates => "Updates", "อัปเดต";
     AboutUpdates => "Open download page in browser (app never connects).", "เปิดหน้าดาวน์โหลดบนเว็บเบราว์เซอร์ (ตัวแอปไม่ต่อเน็ต)";
     BtnCheckUpdates => "Check for updates", "ตรวจสอบอัปเดต";
@@ -845,7 +845,7 @@ texts! {
     RowCloseBrackets => "Close brackets and quotes", "ปิดวงเล็บและเครื่องหมายคำพูดให้";
     SubCloseBrackets => "Pairs ( ) [ ] { } \" \" ' ' in everyday apps. Not in code editors.", "ใส่คู่ ( ) [ ] { } \" \" ' ' ในแอปทั่วไป ไม่ทำในโปรแกรมเขียนโค้ด";
     RowFixSentence => "Fix a whole sentence typed on the wrong keyboard", "แก้ทั้งประโยคที่พิมพ์ผิดแป้น";
-    SubFixSentence => "For when you notice late. Always there; change the keys under Keyboard and shortcuts.", "สำหรับตอนที่เพิ่งรู้ตัวว่าพิมพ์ผิดมาทั้งประโยค ใช้ได้เสมอ เปลี่ยนปุ่มได้ที่หน้า แป้นและปุ่มลัด";
+    SubFixSentence => "For when you notice late. Always ready with Ctrl+Alt+Backspace.", "สำหรับตอนที่เพิ่งรู้ตัวว่าพิมพ์ผิดมาทั้งประโยค กด Ctrl+Alt+Backspace ได้ทุกเมื่อ";
     RowWhenFixed => "When a word is fixed", "เมื่อคำถูกแก้";
     SubWhenFixed => "What appears next to the word, and whether you hear it.", "สิ่งที่ขึ้นข้างคำ และจะมีเสียงหรือไม่";
     RowSoftClick => "Soft click sound", "เสียงคลิกเบา ๆ";
@@ -989,14 +989,31 @@ mod tests {
 
     #[test]
     fn placeholders_match_between_languages() {
-        for key in T::ALL {
-            for name in ["{n}", "{k}", "{v}", "{mode}", "{app}", "{m}"] {
-                assert_eq!(
-                    key.get(Lang::En).contains(name),
-                    key.get(Lang::Th).contains(name),
-                    "{key:?} {name}"
-                );
+        fn extract_placeholders(s: &str) -> std::collections::BTreeSet<String> {
+            let mut out = std::collections::BTreeSet::new();
+            let mut rest = s;
+            while let Some(start) = rest.find('{') {
+                let after = &rest[start + 1..];
+                if let Some(end) = after.find('}') {
+                    let inner = &after[..end];
+                    if !inner.is_empty() && !inner.contains('{') {
+                        out.insert(inner.to_string());
+                    }
+                    rest = &after[end + 1..];
+                } else {
+                    break;
+                }
             }
+            out
+        }
+
+        for key in T::ALL {
+            if matches!(key, T::SnipMacroStep) {
+                continue;
+            }
+            let en = extract_placeholders(key.get(Lang::En));
+            let th = extract_placeholders(key.get(Lang::Th));
+            assert_eq!(en, th, "{key:?}");
         }
     }
 

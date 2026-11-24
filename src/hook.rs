@@ -4834,30 +4834,27 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
 
     // Never run where secrets are typed: blacklisted apps, or password fields
     // (native ES_PASSWORD, or UIA-detected ones in browsers/Electron/UWP).
-    if STATE.with(|s| s.borrow().sensitive_app)
-        || safety::is_full_screen()
-        || safety::is_password_field()
-        || crate::focus::is_password_field()
-    {
+    let sensitive = STATE.with(|s| s.borrow().sensitive_app);
+    let fullscreen = safety::is_full_screen();
+    let native_pw = safety::is_password_field();
+    let uia_pw = crate::focus::is_password_field();
+    if sensitive || fullscreen || native_pw || uia_pw {
         cancel_layout_sync();
         if !repeat
-            && !STATE.with(|s| s.borrow().sensitive_app)
-            && !safety::is_full_screen()
+            && !sensitive
+            && !fullscreen
             && matches!(
                 action,
                 Some(Action::Flip | Action::Selection | Action::Undo | Action::Accept)
             )
-            && (safety::is_password_field() || crate::focus::is_password_field())
+            && (safety::is_confirmed_password_field() || crate::focus::is_confirmed_password_field())
         {
             crate::overlay::guarded_notice_at_caret(righttype::i18n::tr(
                 righttype::i18n::T::NoticePasswordOffHere,
             ));
         }
         e2e_trace(format!(
-            "key passed through: sensitive_app={} native_password={} uia_protected={}",
-            STATE.with(|s| s.borrow().sensitive_app),
-            safety::is_password_field(),
-            crate::focus::is_password_field()
+            "key passed through: sensitive_app={sensitive} native_password={native_pw} uia_protected={uia_pw}"
         ));
         STATE.with(|s| {
             let mut st = s.borrow_mut();
@@ -6119,7 +6116,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                     .is_ok();
                 if tip_due {
-                    let keys = hotkeys().chord(Action::Undo).format();
+                    let keys = hotkeys().chord(Action::Flip).format();
                     crate::overlay::undo_tip_at_caret(
                         righttype::i18n::tr(righttype::i18n::T::TipShiftBackspace),
                         &keys,

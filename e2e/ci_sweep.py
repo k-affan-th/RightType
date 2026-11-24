@@ -51,9 +51,9 @@ ENTER = 0x0D
 KNOWN_FAILING: set[str] = set()
 EDGE_ROUNDS = 4
 CURRENT = [None]  # the running RightType process
-# The debug build writes its problem report here every 1.5 s (tray → "Save a
-# problem report…" in a release build), so the sweep can prove it holds no
-# typed text.
+# The debug build writes its problem report here every 1.5 s (tray → More →
+# "Save a problem report…" in a release build), so the sweep can prove it
+# holds no typed text.
 PROBLEM_REPORT = Path(os.environ.get("TEMP", ".")) / "rt-e2e-problem-report.txt"
 os.environ["RIGHTTYPE_E2E_REPORT"] = str(PROBLEM_REPORT)
 
@@ -278,7 +278,7 @@ def password_tag(t):
         time.sleep(0.3)
         t.layout(HKL_TH)
         time.sleep(0.8)
-    fs.check(t.name, "TH tag at a password field", traced(steps, "password tag: TH"), "yes")
+    fs.check(t.name, "TH tag at a password field", traced(steps, "password tag: ไทย"), "yes")
     t.layout(HKL_EN)
     t.focus()
 
@@ -395,7 +395,8 @@ def keyboard_health(t):
         time.sleep(0.8)
         def fix_caps():
             buttons = [b for b in win.descendants(control_type="Button")
-                       if b.window_text() in ("Turn off", "ปิด") and b.is_visible()]
+                       if b.window_text() in ("Turn off", "ปิด")
+                       and bool(user32.IsWindowVisible(b.handle))]
             # CapsLock is the last check on the page.
             buttons[-1].invoke()
         result = traced(fix_caps, "health: fix CapsOff")

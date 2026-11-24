@@ -451,10 +451,10 @@ def ui_sweep():
             learn.click()
             time.sleep(1.0)
         check("ui", "toggling learning saves it", config_value("learn"), "true")
-        radios["Hotkeys"].click()
+        w.child_window(title_re="Keyboard and shortcuts|แป้นและปุ่มลัด", control_type="RadioButton").click()
         time.sleep(0.5)
         keys = [t.window_text() for t in w.descendants(control_type="Text")]
-        check("ui", "hotkeys page lists Ctrl + CapsLock", str("Ctrl + CapsLock" in keys), "True")
+        check("ui", "hotkeys page lists Ctrl + CapsLock", str(any("Ctrl + CapsLock" in k for k in keys)), "True")
         w.close()
         time.sleep(1.0)
         check("ui", "closing keeps the saved mode", config_value("mode"), "suggest")

@@ -44,9 +44,9 @@ struct Layout {
 fn layout(first_run: bool) -> Layout {
     if first_run {
         // Language switch row, headline, sub, keyboards line, then the example.
-        let example_y = 190;
+        let example_y = 196;
         // Room for the practice box and its live result under the example.
-        let keys_y = example_y + 72 + 70 + 44 + 28;
+        let keys_y = example_y + 72 + 74 + 44 + 34;
         let rows = 4;
         Layout {
             example_y: Some(example_y),
@@ -115,7 +115,7 @@ pub fn show(first_run: bool) {
             p.bg,
             0,
         );
-        s.label(tr(T::WelcomeSub), TextStyle::Dim, (X, 104, CW, 44), p.bg, 0);
+        s.label(tr(T::WelcomeSub), TextStyle::Dim, (X, 102, CW, 48), p.bg, 0);
         let (thai, english) = crate::health::keyboard_counts();
         let kb = format!(
             "{} {thai} · {} {english}",
@@ -127,7 +127,7 @@ pub fn show(first_run: bool) {
         } else {
             trf(T::WelcomeKeyboards, &[("kb", &kb)])
         };
-        s.label(&kb_line, TextStyle::Dim, (X, 148, CW, 36), p.bg, 0);
+        s.label(&kb_line, TextStyle::Dim, (X, 152, CW, 36), p.bg, 0);
         s.label(
             tr(T::WelcomeExample),
             TextStyle::Subtitle,
@@ -145,17 +145,17 @@ pub fn show(first_run: bool) {
                 T::WelcomeTryManual
             }),
             TextStyle::Dim,
-            (X, example_y + 84, CW, 20),
+            (X, example_y + 84, CW, 24),
             p.bg,
             0,
         );
-        try_edit = Some(s.edit("", (X, example_y + 106, CW, 34), 0));
+        try_edit = Some(s.edit("", (X, example_y + 110, CW, 34), 0));
         // Filled in by the timer below once the word has (or has not) changed.
-        try_result = Some(s.label("", TextStyle::State, (X, example_y + 146, CW, 36), p.bg, 0));
+        try_result = Some(s.label("", TextStyle::State, (X, example_y + 150, CW, 36), p.bg, 0));
         s.label(
             tr(T::HeadHotkeys),
             TextStyle::Section(icons::HOTKEYS),
-            (X, lay.keys_y - 30, CW, 20),
+            (X, lay.keys_y - 32, CW, 24),
             p.bg,
             0,
         );

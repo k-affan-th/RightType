@@ -434,9 +434,9 @@ pub fn run() {
             "settings-cursor" => settings::open_page(2),
             "settings-keyboard" | "settings-hotkeys" => settings::open_page(3),
             "settings-switching" => settings::open_page(4),
-            "settings-words" | "settings-learned" | "settings-snippets" | "settings-blocked" => {
-                settings::open_page(5)
-            }
+            "settings-words" | "settings-learned" => settings::open_page(5),
+            "settings-snippets" => settings::open_page_tab(5, 1),
+            "settings-blocked" => settings::open_page_tab(5, 2),
             "settings-tools" => settings::open_page(6),
             "settings-privacy" | "settings-about" => settings::open_page(7),
             "settings-help" | "settings-activity" | "settings-sponsor" => settings::open_page(8),
@@ -833,13 +833,31 @@ fn set_menu_text(item: &nwg::MenuItem, text: &str) {
     set_item_text(hmenu as _, id, text);
 }
 
-/// Relabel a submenu's entry in its parent menu. A popup entry's command id is
-/// its submenu handle.
+/// Relabel a submenu's entry in its parent menu by position (avoids 64-bit
+/// `HMENU` pointer truncation).
 fn set_submenu_text(menu: &nwg::Menu, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetSubMenu, SetMenuItemInfoW, HMENU, MENUITEMINFOW, MIIM_STRING,
+    };
     let Some((parent, sub)) = menu.handle.hmenu() else {
         return;
     };
-    set_item_text(parent as _, sub as usize as u32, text);
+    unsafe {
+        let count = GetMenuItemCount(HMENU(parent as _));
+        for pos in 0..count {
+            if GetSubMenu(HMENU(parent as _), pos).0 as *mut _ == sub {
+                let mut wide: Vec<u16> = format!("{text}\0").encode_utf16().collect();
+                let info = MENUITEMINFOW {
+                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_STRING,
+                    dwTypeData: windows::core::PWSTR(wide.as_mut_ptr()),
+                    ..Default::default()
+                };
+                let _ = SetMenuItemInfoW(HMENU(parent as _), pos as u32, true, &info);
+                break;
+            }
+        }
+    }
 }
 
 fn set_item_text(hmenu: *mut core::ffi::c_void, id: u32, text: &str) {

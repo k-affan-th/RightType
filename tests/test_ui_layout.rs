@@ -93,7 +93,7 @@ fn whole_page_stacks_below_threshold_width_or_at_large_text_scale() {
     ];
     let measure = |id: u16, _w: i32| match id {
         12 => (100, 30),
-        21 | 22 | 23 => (60, 28),
+        21..=23 => (60, 28),
         _ => (160, 23),
     };
 
@@ -369,4 +369,45 @@ fn rail_width_clamps_to_spec_bounds() {
     assert_eq!(rail_width(180), 244);
     assert_eq!(rail_width(260), RAIL_MAX_W);
     assert_eq!(rail_width(400), RAIL_MAX_W);
+}
+
+#[test]
+fn skewed_segments_zero_figures_and_empty_groups_hold_invariants() {
+    let items = vec![
+        StackItem::Title(1),
+        StackItem::Row(RowSpec::new(2).control(RowControl::Segment {
+            ids: vec![3, 4, 5, 6],
+            min_h: 28,
+            track_tag: 11,
+        })),
+        StackItem::Row(RowSpec::new(7).control(RowControl::InlineGroup {
+            ids: vec![],
+            gap: 8,
+        })),
+        StackItem::InlineActions {
+            ids: vec![],
+            gap: 8,
+            min_h: 30,
+            gap_after: 16,
+        },
+        StackItem::Figure(FigureSlot {
+            tag: 12,
+            height: 0,
+            control_id: Some(8),
+        }),
+        StackItem::Advanced {
+            header_btn: 9,
+            open: true,
+            children: vec![],
+        },
+    ];
+    let cfg = LayoutConfig::for_pane(0, 320, 100);
+    let res = layout(&items, &cfg, &|id, _| match id {
+        3 => (1000, 28),
+        4..=6 => (1, 28),
+        _ => (120, 24),
+    });
+    assert_invariants(&res, &cfg);
+    assert_eq!(find_rc(&res, 8).3, 1);
+    assert!(res.rules.iter().filter(|r| r.y >= find_rc(&res, 9).1).count() <= 1);
 }

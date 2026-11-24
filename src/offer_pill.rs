@@ -320,6 +320,27 @@ pub fn cursor_approaches(pill: Rect, caret: Rect, dpi: u32) -> bool {
     overlaps(grown(pill, scaled(APPROACH_MARGIN_PX, dpi)), caret)
 }
 
+/// Direction-aware variant of [`cursor_approaches`] relative to `anchor_caret`
+/// (where the caret was when the capsule opened). Typing horizontally along
+/// the anchor line at the 6 px resting gap does not dismiss a capsule placed
+/// under or above that line; moving down/up toward it or approaching a beside
+/// capsule within `8 px` does.
+pub fn cursor_approaches_from(pill: Rect, anchor_caret: Rect, caret: Rect, dpi: u32) -> bool {
+    if overlaps(pill, caret) {
+        return true;
+    }
+    if !overlaps(grown(pill, scaled(APPROACH_MARGIN_PX, dpi)), caret) {
+        return false;
+    }
+    if pill.top >= anchor_caret.bottom {
+        caret.bottom > anchor_caret.bottom
+    } else if pill.bottom <= anchor_caret.top {
+        caret.top < anchor_caret.top
+    } else {
+        true
+    }
+}
+
 /// Vertical travel sign during [`motion::Phase::Enter`] so a capsule leaves
 /// the line it is about: `-1` when placed under the line (settles downward),
 /// `+1` when placed above (settles upward), `0` when beside on the same line.
@@ -365,7 +386,7 @@ pub fn place_pill_in(
 
     // 1. Under the line, aligned with word start.
     let below = caret.bottom + vgap;
-    if below + h <= work.bottom {
+    if below >= work.top && below + h <= work.bottom {
         let rc = at(x, below);
         if !overlaps(rc, guard) {
             return rc;
@@ -375,7 +396,7 @@ pub fn place_pill_in(
     // 2. Beside the cursor on the same line (14 px after caret).
     let y_mid = ((caret.top + caret.bottom - h) / 2).clamp(work.top, (work.bottom - h).max(work.top));
     let right_of = caret.right + hgap;
-    if right_of + w <= work.right {
+    if right_of >= work.left && right_of + w <= work.right {
         let rc = at(right_of, y_mid);
         if !overlaps(rc, guard) {
             return rc;
@@ -385,7 +406,7 @@ pub fn place_pill_in(
     // 3. Above the line inside field bounds.
     let above = caret.top - vgap - h;
     let top_limit = field.map_or(work.top, |f| f.top.max(work.top));
-    if above >= top_limit {
+    if above >= top_limit && above + h <= work.bottom {
         let rc = at(x, above);
         if !overlaps(rc, guard) {
             return rc;
@@ -394,14 +415,14 @@ pub fn place_pill_in(
 
     // 4. Fallback: beside on the left before crossing `field.top`.
     let left_of = caret.left - hgap - w;
-    if left_of >= work.left {
+    if left_of >= work.left && left_of + w <= work.right {
         let rc = at(left_of, y_mid);
         if !overlaps(rc, guard) {
             return rc;
         }
     }
 
-    if above >= work.top {
+    if above >= work.top && above + h <= work.bottom {
         let rc = at(x, above);
         if !overlaps(rc, guard) {
             return rc;
@@ -409,10 +430,13 @@ pub fn place_pill_in(
     }
 
     // 5. Degenerate work area fallback: clamp strictly inside work.
-    at(
-        x,
-        below.min(above).clamp(work.top, (work.bottom - h).max(work.top)),
-    )
+    let fallback_y = if below + h <= work.bottom {
+        below
+    } else {
+        above
+    }
+    .clamp(work.top, (work.bottom - h).max(work.top));
+    at(x, fallback_y)
 }
 
 /// The two sizes of the capsule family.
@@ -478,7 +502,7 @@ pub fn capsule_layout(text_w: i32, cap_w: Option<i32>, size: CapsuleSize, dpi: u
             pill_radius,
             cap: cap_area,
             cap_radius: if cap_w.is_some() {
-                s(radii::CAPSULE_KEYCAP)
+                (pill_radius - inset).max(s(2))
             } else {
                 0
             },
@@ -583,7 +607,7 @@ pub fn palette_for(
             },
             edge_width: if actionable { 1.5 } else { 1.0 },
             ink: (0xFF, 0xFF, 0xFF),
-            cap_fill: Tint((0xFF, 0xFF, 0xFF), 0.16),
+            cap_fill: Tint((0x00, 0x00, 0x00), 0.20),
             cap_edge: Tint((0xFF, 0xFF, 0xFF), 0.50),
             cap_ink: (0xFF, 0xFF, 0xFF),
             shadow: 0.22,
@@ -597,7 +621,7 @@ pub fn palette_for(
             },
             edge_width: if actionable { 1.5 } else { 1.0 },
             ink: (0xFF, 0xFF, 0xFF),
-            cap_fill: Tint((0xFF, 0xFF, 0xFF), 0.16),
+            cap_fill: Tint((0x00, 0x00, 0x00), 0.20),
             cap_edge: Tint((0xFF, 0xFF, 0xFF), 0.50),
             cap_ink: (0xFF, 0xFF, 0xFF),
             shadow: 0.0,

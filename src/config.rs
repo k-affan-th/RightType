@@ -104,7 +104,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_liquid_ink: bool,
     /// How Liquid-Ink shows a correction (`righttype::liquid_ink::InkStyle`
-    /// by name); empty is the default, a light running across the word.
+    /// by name); empty is the default (`Underline`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub liquid_ink_style: String,
     /// How an offer for Tab looks (`righttype::offer_pill::OfferStyle` by
@@ -949,8 +949,10 @@ thai_layout = \"pattachote\"
 
     #[test]
     fn auto_bracket_serializes_and_deserializes_when_enabled() {
-        let mut cfg = Config::default();
-        cfg.auto_bracket = true;
+        let cfg = Config {
+            auto_bracket: true,
+            ..Default::default()
+        };
         let encoded = toml::to_string(&cfg).unwrap();
         assert!(encoded.contains("auto_bracket = true"));
         let decoded: Config = toml::from_str(&encoded).unwrap();

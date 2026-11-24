@@ -183,6 +183,7 @@ impl RowSpec {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(mut self, id: u16) -> Self {
         self.sub = Some(id);
         self
@@ -379,6 +380,7 @@ impl<'a> State<'a> {
                     desc_id,
                 } => {
                     self.y += 14;
+                    let expand_equal = seg_ids.len() <= 3;
                     let bottom = self.place_segment(
                         seg_ids,
                         *min_h,
@@ -387,7 +389,7 @@ impl<'a> State<'a> {
                         self.y,
                         self.content_w,
                         false,
-                        true,
+                        expand_equal,
                     );
                     self.y = bottom + 10;
                     let dh = (self.measure)(*desc_id, self.content_w)
@@ -406,8 +408,9 @@ impl<'a> State<'a> {
                 }
                 StackItem::Row(spec) => self.layout_row(spec),
                 StackItem::Figure(slot) => {
+                    let fh = slot.height.max(1);
                     self.y += FIGURE_GAP;
-                    let rc = (self.content_x, self.y, self.content_w, slot.height);
+                    let rc = (self.content_x, self.y, self.content_w, fh);
                     self.bands.push(Band {
                         kind: BandKind::Figure,
                         rc,
@@ -416,7 +419,7 @@ impl<'a> State<'a> {
                     if let Some(cid) = slot.control_id {
                         self.placed.push(Placed { id: cid, rc });
                     }
-                    self.y += slot.height + FIGURE_GAP;
+                    self.y += fh + FIGURE_GAP;
                 }
                 StackItem::Advanced {
                     header_btn,
@@ -440,12 +443,14 @@ impl<'a> State<'a> {
                     });
                     self.y += hh;
                     if *open {
-                        self.rules.push(RuleLine {
-                            x: self.content_x,
-                            y: self.y,
-                            w: self.content_w,
-                        });
-                        self.walk(children);
+                        if !children.is_empty() {
+                            self.rules.push(RuleLine {
+                                x: self.content_x,
+                                y: self.y,
+                                w: self.content_w,
+                            });
+                            self.walk(children);
+                        }
                     } else {
                         collect_hidden(children, &mut self.hidden);
                     }
@@ -472,16 +477,18 @@ impl<'a> State<'a> {
                     min_h,
                     gap_after,
                 } => {
-                    let bottom = self.place_inline_flow(
-                        ids,
-                        *gap,
-                        *min_h,
-                        self.content_x,
-                        self.y,
-                        self.content_w,
-                        false,
-                    );
-                    self.y = bottom + *gap_after;
+                    if !ids.is_empty() {
+                        let bottom = self.place_inline_flow(
+                            ids,
+                            *gap,
+                            *min_h,
+                            self.content_x,
+                            self.y,
+                            self.content_w,
+                            false,
+                        );
+                        self.y = bottom + *gap_after;
+                    }
                 }
                 StackItem::Gap(g) => {
                     self.y += *g;
@@ -579,6 +586,11 @@ impl<'a> State<'a> {
 
         let ctl_bottom = match &spec.control {
             None => text_bottom,
+            Some(RowControl::Segment { ids, .. }) | Some(RowControl::InlineGroup { ids, .. })
+                if ids.is_empty() =>
+            {
+                text_bottom
+            }
             Some(ctl) => {
                 let (ctl_x, ctl_y, ctl_avail_w, align_right) = if row_stacked {
                     (row_x, text_bottom + STACK_CTL_GAP, row_w, false)
@@ -625,8 +637,9 @@ impl<'a> State<'a> {
 
         let body_bottom = text_bottom.max(ctl_bottom);
         let after_fig = if let Some(fig) = &spec.figure {
+            let fh = fig.height.max(1);
             let fy = body_bottom + FIGURE_GAP;
-            let rc = (row_x, fy, row_w, fig.height);
+            let rc = (row_x, fy, row_w, fh);
             self.bands.push(Band {
                 kind: BandKind::Figure,
                 rc,
@@ -635,7 +648,7 @@ impl<'a> State<'a> {
             if let Some(cid) = fig.control_id {
                 self.placed.push(Placed { id: cid, rc });
             }
-            fy + fig.height
+            fy + fh
         } else {
             body_bottom
         };
@@ -702,11 +715,15 @@ impl<'a> State<'a> {
             let sum: i32 = widths.iter().sum();
             if sum > inner_max && sum > 0 {
                 let mut total = 0i32;
+                let n = ids.len();
                 for (i, w) in widths.iter_mut().enumerate() {
-                    if i + 1 == ids.len() {
+                    let remaining_after = (n - 1 - i) as i32;
+                    if i + 1 == n {
                         *w = (inner_max - total).max(1);
                     } else {
-                        let scaled = ((*w as i64 * inner_max as i64) / sum as i64).max(1) as i32;
+                        let max_for_this = (inner_max - total - remaining_after).max(1);
+                        let scaled =
+                            ((*w as i64 * inner_max as i64) / sum as i64).clamp(1, max_for_this as i64) as i32;
                         *w = scaled;
                         total += scaled;
                     }
@@ -761,7 +778,8 @@ impl<'a> State<'a> {
             })
             .collect();
 
-        let mut lines: Vec<(Vec<(u16, i32, i32)>, i32, i32)> = Vec::new();
+        type InlineLine = (Vec<(u16, i32, i32)>, i32, i32);
+        let mut lines: Vec<InlineLine> = Vec::new();
         let mut cur: Vec<(u16, i32, i32)> = Vec::new();
         let mut cur_w = 0i32;
         let mut cur_h = 0i32;
