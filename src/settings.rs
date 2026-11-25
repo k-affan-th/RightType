@@ -7,8 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 
 use native_windows_gui as nwg;
 use righttype::hotkeys::{Action, Hotkeys, Refusal};
@@ -19,25 +18,22 @@ use righttype::theme::{self, AccentTemplate};
 use righttype::ui_layout::{
     self, Band, BandKind, LayoutConfig, RowControl, RowSpec, RuleLine, StackItem,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, HDC};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
+    GetWindowRect, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_RESTORE,
 };
 use zeroize::Zeroize;
 
 use crate::ui::{
-    self, field, measure_width, pal, px, rect, track, FigureCell, FigurePart, FigureSpec,
-    FigureState, Gfx, MenuItemSpec, Surface, TextStyle,
+    self, field, measure_width, pal, px, rect, track, Gfx, MenuItemSpec, Surface, TextStyle,
 };
 use crate::{config, hook, icons, learn, overlay, safety, startup};
 
 /// The open settings window, if any.
 static OPEN: AtomicIsize = AtomicIsize::new(0);
 const WM_NAVIGATE_PAGE: u32 = 0x0400 + 70;
-static PREVIEW_GEN: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_PREVIEW: Mutex<Option<righttype::liquid_ink::LiquidInkController>> = Mutex::new(None);
 
 #[derive(Clone, Default)]
 struct RebuildState {
@@ -52,12 +48,7 @@ thread_local! {
 }
 
 fn cancel_preview() {
-    PREVIEW_GEN.fetch_add(1, Ordering::AcqRel);
-    if let Ok(mut guard) = ACTIVE_PREVIEW.lock() {
-        if let Some(ink) = guard.take() {
-            ink.cancel();
-        }
-    }
+    HERO_STAGE_ANIM.with(|a| *a.borrow_mut() = None);
 }
 
 /// Default client dimensions in 96-DPI units (resizable down to 580x560).
@@ -75,6 +66,7 @@ const PAGE_WORDS: u8 = 5;
 const PAGE_TOOLS: u8 = 6;
 const PAGE_PRIVACY: u8 = 7;
 const PAGE_HELP: u8 = 8;
+const PAGE_SEARCH: u8 = ui::PAGE_SEARCH;
 
 #[allow(dead_code)]
 pub const PAGE_BEHAVIOUR: u8 = PAGE_FIXING;
@@ -84,6 +76,9 @@ pub const PAGE_TYPING: u8 = PAGE_KEYBOARD;
 const WORDS_TAB_LEARNED: usize = 0;
 const WORDS_TAB_SNIPPETS: usize = 1;
 const WORDS_TAB_APPS: usize = 2;
+
+const SEARCH_MAX_RESULTS: usize = 12;
+const STAGE_ANIM_MS: u64 = 1250;
 
 /// Sidebar entries in top-to-bottom order and their group headings.
 const NAV: [(T, u8, char); 8] = [
@@ -104,23 +99,9 @@ const NAV_GROUPS: [(T, std::ops::Range<usize>); 4] = [
     (T::NavGroupAbout, 6..8),
 ];
 
-/// Figure tags for `BandKind::Figure`.
-const FIG_MODE: u16 = 1;
-const FIG_LIVE: u16 = 2;
-const FIG_SENTENCE: u16 = 3;
-const FIG_NUMBERS: u16 = 4;
-const FIG_FEEDBACK: u16 = 5;
+/// Figure tags for `BandKind::Figure` (Hero preview stage + Support QR only).
 const FIG_PREVIEW: u16 = 6;
-const FIG_SHORTCUTS: u16 = 7;
-const FIG_GUARD: u16 = 8;
 const FIG_QR: u16 = 9;
-const FIG_SPELLING: u16 = 10;
-const FIG_ADDRESSES: u16 = 11;
-const FIG_BRACKETS: u16 = 12;
-const FIG_COMPLETE: u16 = 13;
-const FIG_PW_TAG: u16 = 14;
-const FIG_CAPS: u16 = 15;
-const FIG_DETECTED_KB: u16 = 16;
 
 /// Icon tile tags for `BandKind::IconTile`.
 const ICON_LIVE: u16 = 1;
@@ -203,6 +184,8 @@ const TRACK_WORDS_TAB: u16 = 7;
 const TRACK_SNIP_SCOPE: u16 = 8;
 const TRACK_APPS_MODE: u16 = 9;
 const TRACK_TIP_NET: u16 = 10;
+const TRACK_EFFECT_CHIPS: u16 = 11;
+const TRACK_APPS_KB: u16 = 12;
 
 /// Indices into `UiState.more_open` for inline "More" expanders.
 const MORE_LIVE: usize = 0;
@@ -230,7 +213,24 @@ const MORE_SYNC_SETTINGS: usize = 21;
 const MORE_RESTART: usize = 22;
 const MORE_COUNT: usize = 23;
 
-/// Effect picker menu items: 4 Stable (including None) + 4 Lab/Experimental.
+/// 1-click effect chips (Off + primary stable styles + Pill card).
+const CHIP_EFFECT_CHOICES: [Option<InkStyle>; 5] = [
+    None,
+    Some(InkStyle::Underline),
+    Some(InkStyle::Highlight),
+    Some(InkStyle::Shine),
+    Some(InkStyle::Chip),
+];
+
+/// Lab experimental styles housed in the compact `Lab…` menu.
+const LAB_EFFECT_CHOICES: [InkStyle; 3] = [
+    InkStyle::Grain,
+    InkStyle::Fade,
+    InkStyle::Wipe,
+];
+
+/// Full effect catalog (verified by unit tests).
+#[cfg(test)]
 const EFFECT_MENU_CHOICES: [Option<InkStyle>; 8] = [
     Some(InkStyle::Underline),
     Some(InkStyle::Highlight),
@@ -399,31 +399,48 @@ struct MoreRow {
 struct PaintCache {
     rail_w: i32,
     lang_track: (i32, i32, i32, i32),
+    search_frame: Option<(i32, i32, i32, i32)>,
     rules: Vec<RuleLine>,
     bands: Vec<Band>,
-    figures: Vec<(u16, FigureSpec)>,
     icons: Vec<(u16, char, ui::Tone)>,
     badges: Vec<(u16, String, ui::Tone)>,
     edit_frames: Vec<(i32, i32, i32, i32)>,
     preview_flipped: bool,
 }
 
+#[derive(Clone, Copy)]
+struct StageAnim {
+    style: Option<InkStyle>,
+    started: std::time::Instant,
+}
+
 thread_local! {
     static HEALTH: RefCell<Vec<crate::health::Check>> = const { RefCell::new(Vec::new()) };
     static PAINT_CACHE: RefCell<PaintCache> = RefCell::new(PaintCache::default());
-    /// Device-pixel client rectangle of the preview stage's `"สวัสดี"` sample word.
-    static PREVIEW_WORD_DEV: Cell<Option<(i32, i32, i32, i32)>> = const { Cell::new(None) };
+    /// Device-pixel client rectangle of the Hero Preview stage on Page 2.
+    static HERO_STAGE_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
+    /// Active 144 Hz Hero Preview animation state.
+    static HERO_STAGE_ANIM: RefCell<Option<StageAnim>> = const { RefCell::new(None) };
 }
 
 struct Ids {
     // Sidebar (page = 0)
     brand_title: u16,
     brand_tag: u16,
+    search_edit: u16,
     nav_groups: [u16; 4],
     nav: [u16; 8],
     lang_en: u16,
     lang_th: u16,
     version_lbl: u16,
+
+    // Virtual search results (page = PAGE_SEARCH)
+    search_title: u16,
+    search_state: u16,
+    search_empty: u16,
+    search_res_title: [u16; SEARCH_MAX_RESULTS],
+    search_res_sub: [u16; SEARCH_MAX_RESULTS],
+    search_res_btn: [u16; SEARCH_MAX_RESULTS],
 
     // Page 1: Fixing words
     fixing_title: u16,
@@ -432,6 +449,9 @@ struct Ids {
     mode_suggest: u16,
     mode_manual: u16,
     mode_desc: u16,
+    sandbox_fixing_title: u16,
+    sandbox_fixing_sub: u16,
+    sandbox_fixing: u16,
     sec_what_fixes: u16,
     live_typing: MoreRow,
     spelling: MoreRow,
@@ -467,11 +487,15 @@ struct Ids {
     accent_menu: u16,
     effect_title: u16,
     effect_sub: u16,
-    effect_menu: u16,
+    effect_chips: [u16; 5],
+    effect_lab_menu: u16,
     offer_style_title: u16,
     offer_style_sub: u16,
     offer_solid: u16,
     offer_sheer: u16,
+    sandbox_cursor_title: u16,
+    sandbox_cursor_sub: u16,
+    sandbox_cursor: u16,
     preview_replay: u16,
     preview_hold: u16,
     sec_also_cursor: u16,
@@ -557,17 +581,23 @@ struct Ids {
     snip_text: u16,
     snip_scope_lbl: u16,
     snip_scope: [u16; 4],
+    snip_new: u16,
     snip_date: u16,
     snip_save: u16,
     snip_remove: u16,
     snip_status: u16,
     snip_note: u16,
-    // Tab 2: Ignored apps
+    // Tab 2: Apps & rules
+    apps_filter_mine: u16,
+    apps_filter_all: u16,
     apps_table: u16,
     apps_mode_lbl: u16,
     app_seg: [u16; 5],
+    apps_kb_lbl: u16,
+    apps_kb_seg: [u16; 3],
     apps_status: u16,
     apps_add: u16,
+    apps_browse: u16,
     apps_keep: u16,
     apps_remove: u16,
     apps_blocked_note: u16,
@@ -591,6 +621,7 @@ struct Ids {
     sec_health: u16,
     health_summary_title: u16,
     health_summary_sub: u16,
+    health_details_btn: u16,
     health_again: u16,
     health_title: [u16; crate::health::COUNT],
     health_status: [u16; crate::health::COUNT],
@@ -728,13 +759,89 @@ struct AppRow {
     source: RowSource,
 }
 
+#[derive(Clone, Copy)]
+struct SearchEntry {
+    title: T,
+    sub: T,
+    keywords: &'static str,
+    page: u8,
+    words_tab: Option<usize>,
+    adv: bool,
+    target_id: fn(&Ids) -> u16,
+}
+
+const SEARCH_INDEX: &[SearchEntry] = &[
+    SearchEntry { title: T::NavFixing, sub: T::ModeAuto, keywords: "mode auto suggest manual rewrite โหมด อัตโนมัติ แนะนำ กดแก้เอง", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.mode_auto },
+    SearchEntry { title: T::SandboxTryTitle, sub: T::SandboxTryHint, keywords: "sandbox try test live typing ทดลอง พิมพ์ ทดสอบ", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.sandbox_fixing },
+    SearchEntry { title: T::RowLiveTyping, sub: T::SubLiveTypingShort, keywords: "live real time immediate แก้ทันที ระหว่างพิมพ์", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.live_typing.ctl },
+    SearchEntry { title: T::RowSpelling, sub: T::SubSpellingShort, keywords: "spelling typo thai สะกดคำ คำผิด", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.spelling.ctl },
+    SearchEntry { title: T::RowAddresses, sub: T::SubAddressesShort, keywords: "url website address email digits เว็บไซต์ อีเมล ตัวเลข", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.kb_addresses.ctl },
+    SearchEntry { title: T::RowCloseBrackets, sub: T::SubCloseBrackets, keywords: "brackets quotes parens auto close วงเล็บ อัตโนมัติ", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.auto_bracket.ctl },
+    SearchEntry { title: T::RowLearn, sub: T::SubLearnShort, keywords: "learn dictionary words จำคำ พจนานุกรม", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.learn.ctl },
+    SearchEntry { title: T::RowFixSentence, sub: T::SubFixSentence, keywords: "sentence reversal undo flip ctrl alt backspace แก้ทั้งประโยค", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.instant_reversal },
+    SearchEntry { title: T::RowEnabled, sub: T::SubEnabled, keywords: "enable disable pause master switch เปิด ปิด", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.enabled.ctl },
+    SearchEntry { title: T::RowStartup, sub: T::SubStartup, keywords: "startup windows boot autostart เริ่มต้น เปิดพร้อมวินโดวส์", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.startup.ctl },
+    SearchEntry { title: T::RowShortNumbers, sub: T::SubShortNumbersShort, keywords: "numbers thai digits เลขไทย ตัวเลข", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.kb_short_numbers.ctl },
+    SearchEntry { title: T::RowPredict, sub: T::SubPredictShort, keywords: "predict habits เดา คาดเดา", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.predict.ctl },
+    SearchEntry { title: T::RowHyphens, sub: T::SubHyphens, keywords: "hyphen prefix ขีด", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.hyphens.ctl },
+    SearchEntry { title: T::RowEnterGuard, sub: T::SubEnterGuard, keywords: "enter chat send message แชท ส่งข้อความ", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.enter_guard.ctl },
+    SearchEntry { title: T::RowThaiWordDelete, sub: T::SubThaiWordDelete, keywords: "ctrl backspace delete thai word ลบคำ", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.thai_word_delete.ctl },
+    SearchEntry { title: T::RowEffectOnWord, sub: T::SubEffectOnWord, keywords: "effect ink shine underline highlight chip grain fade wipe เอฟเฟกต์ ขีดเส้นใต้ ไฮไลต์ แสงวิ่ง ชิป", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.effect_chips[1] },
+    SearchEntry { title: T::OptAccentTheme, sub: T::SubAccentTheme, keywords: "accent color theme indigo teal crimson plum windows สี ธีม", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.accent_menu },
+    SearchEntry { title: T::RowCapsuleStyle, sub: T::SubOfferStyle, keywords: "offer capsule solid sheer glass glow pill ทึบ โปร่ง ข้อเสนอ", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.offer_solid },
+    SearchEntry { title: T::RowWhenFixed, sub: T::SubWhenFixed, keywords: "feedback minimal normal detailed cursor badge ป้าย ภาษา เคอร์เซอร์", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.fb_segs[1] },
+    SearchEntry { title: T::RowSoftClick, sub: T::SubSoftClick, keywords: "sound click audio chime เสียง คลิก", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.audio_click.ctl },
+    SearchEntry { title: T::OptOfferSound, sub: T::SubOfferSound, keywords: "offer sound ding ching เสียงข้อเสนอ", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.offer_sound.ctl },
+    SearchEntry { title: T::SandboxEffectTitle, sub: T::SandboxEffectHint, keywords: "sandbox effect test auto ลองเอฟเฟกต์", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.sandbox_cursor },
+    SearchEntry { title: T::RowComplete, sub: T::SubCompleteShort, keywords: "complete autocomplete tab long word เติมคำยาว", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.complete_thai.ctl },
+    SearchEntry { title: T::RowRememberLines, sub: T::SubRememberLinesShort, keywords: "remember phrase sentence line จำบรรทัด วลี", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.remember_lines.ctl },
+    SearchEntry { title: T::RowPasswordTag, sub: T::SubPasswordTagShort, keywords: "password pause lock shield รหัสผ่าน", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.kb_password_tag.ctl },
+    SearchEntry { title: T::RowCaretList, sub: T::SubCaretListShort, keywords: "shift twice caret list emoji รายการข้างเคอร์เซอร์", page: PAGE_CURSOR, words_tab: None, adv: true, target_id: |i| i.kb_caret_list.ctl },
+    SearchEntry { title: T::RowGhosts, sub: T::SubGhostsShort, keywords: "ghost symbol dash arrow ตัวช่วยสัญลักษณ์", page: PAGE_CURSOR, words_tab: None, adv: true, target_id: |i| i.kb_ghosts.ctl },
+    SearchEntry { title: T::RowCycleChars, sub: T::SubCycleCharsShort, keywords: "cycle character วนตัวอักษร", page: PAGE_CURSOR, words_tab: None, adv: true, target_id: |i| i.kb_cycle.ctl },
+    SearchEntry { title: T::RowShowKeys, sub: T::SubShowKeysShort, keywords: "onscreen overlay keycap แสดงปุ่มบนจอ", page: PAGE_CURSOR, words_tab: None, adv: true, target_id: |i| i.kb_show_keys.ctl },
+    SearchEntry { title: T::RowRest, sub: T::SubRestShort, keywords: "rest break reminder พักสายตา", page: PAGE_CURSOR, words_tab: None, adv: true, target_id: |i| i.kb_rest.ctl },
+    SearchEntry { title: T::HeadShortcuts, sub: T::NoteHotkeys, keywords: "hotkey shortcut key binding flip undo palette map ปุ่มลัด", page: PAGE_KEYBOARD, words_tab: None, adv: false, target_id: |i| i.keys_reset },
+    SearchEntry { title: T::RowShortcutsEnglish, sub: T::SubShortcutsEnglishShort, keywords: "ctrl c v shortcut in thai คัดลอก วาง ภาษาไทย", page: PAGE_KEYBOARD, words_tab: None, adv: false, target_id: |i| i.kb_shortcuts.ctl },
+    SearchEntry { title: T::RowHoldAccents, sub: T::SubHoldAccentsShort, keywords: "accent hold key popup กดค้าง วรรณยุกต์", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_accents.ctl },
+    SearchEntry { title: T::RowCtrlHold, sub: T::SubCtrlHoldShort, keywords: "ctrl hold cheat sheet กด ctrl ค้าง", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_ctrl_hold.ctl },
+    SearchEntry { title: T::RowNumLock, sub: T::SubNumLock, keywords: "numlock keypad นัมล็อก", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_numlock[0] },
+    SearchEntry { title: T::RowInsertKey, sub: T::SubInsertKey, keywords: "insert key overtype อินเสิร์ต", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_insert[0] },
+    SearchEntry { title: T::RowScanner, sub: T::SubScannerShort, keywords: "barcode scanner บาร์โค้ด", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_scanner.ctl },
+    SearchEntry { title: T::RowFakeKeyboard, sub: T::SubFakeKeyboardShort, keywords: "fake macro injected keyboard คีย์บอร์ดจำลอง", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_fake.ctl },
+    SearchEntry { title: T::RowCapsMode, sub: T::SubCapsMode, keywords: "capslock caps key switch tap แคปส์ล็อก สลับภาษา", page: PAGE_SWITCHING, words_tab: None, adv: false, target_id: |i| i.kb_caps_menu },
+    SearchEntry { title: T::RowGuardSwitch, sub: T::SubGuardSwitchShort, keywords: "stray switch undo ctrl shift alt เผลอกดสลับภาษา", page: PAGE_SWITCHING, words_tab: None, adv: false, target_id: |i| i.kb_guard.ctl },
+    SearchEntry { title: T::RowGrave, sub: T::SubGraveShort, keywords: "grave tilde backtick markdown เปลี่ยนภาษา", page: PAGE_SWITCHING, words_tab: None, adv: true, target_id: |i| i.kb_grave.ctl },
+    SearchEntry { title: T::NavLearned, sub: T::LearnedIntro, keywords: "learned words import export dictionary คำที่จำ", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_LEARNED), adv: false, target_id: |i| i.learned_word },
+    SearchEntry { title: T::HeadRememberedLines, sub: T::SubRememberLinesShort, keywords: "phrases remembered lines วลี บรรทัด", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_LEARNED), adv: false, target_id: |i| i.phrases_table },
+    SearchEntry { title: T::NavSnippets, sub: T::SnippetsIntro, keywords: "snippet template trigger date macro ข้อความด่วน คำย่อ", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_SNIPPETS), adv: false, target_id: |i| i.snip_trigger },
+    SearchEntry { title: T::TabAppsRules, sub: T::AppsIntro, keywords: "apps rules starting keyboard exe exclude ignore built-in แอป โหมด ภาษาเริ่มต้น", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_APPS), adv: false, target_id: |i| i.apps_table },
+    SearchEntry { title: T::RowToolClean, sub: T::SubToolClean, keywords: "clean wipe lock keyboard ทำความสะอาด", page: PAGE_TOOLS, words_tab: None, adv: false, target_id: |i| i.tools_clean },
+    SearchEntry { title: T::RowToolTest, sub: T::SubToolTest, keywords: "test keys hardware ทดสอบปุ่ม", page: PAGE_TOOLS, words_tab: None, adv: false, target_id: |i| i.tools_test },
+    SearchEntry { title: T::RowToolMap, sub: T::SubToolMap, keywords: "keyboard map reference kedmanee pattachote แผนผังแป้นพิมพ์", page: PAGE_TOOLS, words_tab: None, adv: false, target_id: |i| i.tools_map },
+    SearchEntry { title: T::RowToolPractice, sub: T::SubToolPractice, keywords: "typing practice lessons wpm speed game ฝึกพิมพ์", page: PAGE_TOOLS, words_tab: None, adv: false, target_id: |i| i.tools_practice },
+    SearchEntry { title: T::HeadHealth, sub: T::HealthAllOkTitle, keywords: "health diagnostics system check ตรวจสุขภาพระบบ", page: PAGE_TOOLS, words_tab: None, adv: false, target_id: |i| i.health_again },
+    SearchEntry { title: T::RowToolStats, sub: T::SubToolStats, keywords: "statistics metrics chart by app สถิติ", page: PAGE_TOOLS, words_tab: None, adv: false, target_id: |i| i.tools_stats },
+    SearchEntry { title: T::NavAbout, sub: T::StatePrivacy, keywords: "privacy offline zero log local about version update ความเป็นส่วนตัว อัปเดต", page: PAGE_PRIVACY, words_tab: None, adv: false, target_id: |i| i.check_updates },
+    SearchEntry { title: T::RowSyncSettings, sub: T::SubSyncSettingsShort, keywords: "sync folder cloud onedrive dropbox โฟลเดอร์ ซิงก์", page: PAGE_PRIVACY, words_tab: None, adv: true, target_id: |i| i.sync_folder },
+    SearchEntry { title: T::NavActivity, sub: T::SubKeepMessages, keywords: "activity history log messages กิจกรรม ประวัติ ข้อความ", page: PAGE_HELP, words_tab: None, adv: false, target_id: |i| i.activity_table },
+    SearchEntry { title: T::RowHelpTour, sub: T::SubHelpTour, keywords: "tour walkthrough guide แนะนำ ทัวร์", page: PAGE_HELP, words_tab: None, adv: false, target_id: |i| i.help_tour },
+    SearchEntry { title: T::RowHelpReport, sub: T::SubHelpReport, keywords: "problem report bug diagnostic zip รายงานปัญหา", page: PAGE_HELP, words_tab: None, adv: false, target_id: |i| i.help_report },
+    SearchEntry { title: T::HeadSponsor, sub: T::SponsorFreeSub, keywords: "sponsor tip donate promptpay bitcoin lightning สนับสนุน", page: PAGE_HELP, words_tab: None, adv: false, target_id: |i| i.tip_pp },
+];
+
 struct SettingsWindow {
     window: nwg::Window,
     surface: Rc<Surface>,
     ids: Ids,
+    active_page: Cell<u8>,
     apps: RefCell<Vec<AppRow>>,
     paths: RefCell<std::collections::HashMap<String, String>>,
     words_tab: Cell<usize>,
+    show_all_apps: Cell<bool>,
+    health_details_open: Cell<bool>,
+    confirm_clear: Cell<Option<(u16, std::time::Instant)>>,
+    search_hits: RefCell<Vec<SearchEntry>>,
     more_open: RefCell<[bool; MORE_COUNT]>,
     adv_open: RefCell<[bool; 8]>,
     preview_flipped: Cell<bool>,
@@ -751,6 +858,38 @@ struct SettingsWindow {
 /// Open the settings window, or bring the open one forward.
 pub fn open() {
     open_on(PAGE_FIXING, None);
+}
+
+/// Move an open Settings window to `page` (and optional Words sub-tab `tab`),
+/// scroll the target control(s) into view, and return the union screen `RECT`
+/// for Guided Tour highlights.
+pub fn tour_highlight_rect(page: u8, tab: Option<usize>, slot: u8) -> Option<RECT> {
+    let page = page.clamp(PAGE_FIXING, PAGE_HELP);
+    open_on(page, tab);
+    let existing = OPEN.load(Ordering::Acquire);
+    if existing == 0 {
+        return None;
+    }
+    let hwnd = HWND(existing as *mut _);
+    TOUR_TARGET_RECT.with(|r| r.set(None));
+    let tab_enc = tab.map_or(0usize, |t| (t + 1) & 0xF);
+    let encoded = 100isize + ((tab_enc as isize) << 8) + slot as isize;
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            hwnd,
+            WM_NAVIGATE_PAGE,
+            WPARAM(page as usize),
+            LPARAM(encoded),
+        );
+        if let Some(rc) = TOUR_TARGET_RECT.with(|r| r.take()) {
+            return Some(rc);
+        }
+        let mut rc = RECT::default();
+        if GetWindowRect(hwnd, &mut rc).is_ok() {
+            return Some(rc);
+        }
+    }
+    None
 }
 
 /// Open on a given page (1..=8); debug harness use.
@@ -805,6 +944,7 @@ fn build_accent_items(dark: bool) -> Vec<MenuItemSpec> {
         .collect()
 }
 
+#[cfg(test)]
 fn build_effect_items() -> Vec<MenuItemSpec> {
     EFFECT_MENU_CHOICES
         .iter()
@@ -827,15 +967,35 @@ fn build_effect_items() -> Vec<MenuItemSpec> {
         .collect()
 }
 
-fn effect_menu_index() -> usize {
+fn build_lab_effect_items() -> Vec<MenuItemSpec> {
+    LAB_EFFECT_CHOICES
+        .iter()
+        .enumerate()
+        .map(|(i, &st)| {
+            let spec = MenuItemSpec::new(tr(ink_style_label(st)));
+            if i == 0 {
+                spec.group_header(tr(T::FxGroupLab))
+            } else {
+                spec
+            }
+        })
+        .collect()
+}
+
+fn effect_chip_index() -> Option<usize> {
     if !righttype::feedback::liquid_ink() {
-        return 3;
+        return Some(0);
     }
     let st = righttype::liquid_ink::style();
-    EFFECT_MENU_CHOICES
-        .iter()
-        .position(|&x| x == Some(st))
-        .unwrap_or(0)
+    CHIP_EFFECT_CHOICES.iter().position(|&x| x == Some(st))
+}
+
+fn effect_lab_index() -> usize {
+    if !righttype::feedback::liquid_ink() {
+        return 0;
+    }
+    let st = righttype::liquid_ink::style();
+    LAB_EFFECT_CHOICES.iter().position(|&x| x == st).unwrap_or(0)
 }
 
 fn build_caps_items() -> Vec<MenuItemSpec> {
@@ -932,6 +1092,7 @@ fn open_on(page: u8, tab: Option<usize>) {
         p.bg,
         0,
     );
+    let search_edit = s.line_edit("", (16, 70, 184, 24), 0);
     let nav_groups = [
         s.label(tr(T::NavGroupTyping), TextStyle::NavGroup, (20, 74, 180, 18), p.bg, 0),
         s.label(tr(T::NavGroupKeys), TextStyle::NavGroup, (20, 160, 180, 18), p.bg, 0),
@@ -989,6 +1150,9 @@ fn open_on(page: u8, tab: Option<usize>) {
         g,
     );
     let mode_desc = s.label("", TextStyle::Dim, (0, 0, 500, 40), pane_bg, g);
+    let sandbox_fixing_title = s.label(tr(T::SandboxTryTitle), TextStyle::Body, (0, 0, 300, 22), pane_bg, g);
+    let sandbox_fixing_sub = s.label(tr(T::SandboxTryHint), TextStyle::Small, (0, 0, 400, 20), pane_bg, g);
+    let sandbox_fixing = s.line_edit("", (0, 0, 360, 26), g);
 
     let sec_what_fixes = s.label(tr(T::HeadWhatFixes), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, g);
     let live_typing = build_switch_row(
@@ -1102,10 +1266,28 @@ fn open_on(page: u8, tab: Option<usize>) {
     );
     let effect_title = s.label(tr(T::RowEffectOnWord), TextStyle::Body, (0, 0, 300, 22), pane_bg, c);
     let effect_sub = s.label(tr(T::SubEffectOnWord), TextStyle::Small, (0, 0, 300, 20), pane_bg, c);
-    let effect_menu = s.menu_button(
-        build_effect_items(),
-        effect_menu_index(),
-        (0, 0, 190, 30),
+    let chip_labels = [
+        T::FxChipOff,
+        T::FxChipUnderline,
+        T::FxChipHighlight,
+        T::FxChipShine,
+        T::FxChipChip,
+    ];
+    let active_chip = effect_chip_index();
+    let effect_chips = [
+        s.segment(tr(chip_labels[0]), true, (0, 0, 68, 28), p.inset, c),
+        s.segment(tr(chip_labels[1]), false, (0, 0, 88, 28), p.inset, c),
+        s.segment(tr(chip_labels[2]), false, (0, 0, 88, 28), p.inset, c),
+        s.segment(tr(chip_labels[3]), false, (0, 0, 74, 28), p.inset, c),
+        s.segment(tr(chip_labels[4]), false, (0, 0, 84, 28), p.inset, c),
+    ];
+    for (idx, &cid) in effect_chips.iter().enumerate() {
+        s.set_checked(cid, active_chip == Some(idx));
+    }
+    let effect_lab_menu = s.menu_button(
+        build_lab_effect_items(),
+        effect_lab_index(),
+        (0, 0, 128, 30),
         pane_bg,
         c,
     );
@@ -1113,6 +1295,9 @@ fn open_on(page: u8, tab: Option<usize>) {
     let offer_style_sub = s.label(tr(T::SubOfferStyle), TextStyle::Small, (0, 0, 300, 22), pane_bg, c);
     let offer_solid = s.segment(tr(T::OfferStyleGlow), true, (0, 0, 88, 28), p.inset, c);
     let offer_sheer = s.segment(tr(T::OfferStyleGlass), false, (0, 0, 88, 28), p.inset, c);
+    let sandbox_cursor_title = s.label(tr(T::SandboxEffectTitle), TextStyle::Body, (0, 0, 300, 22), pane_bg, c);
+    let sandbox_cursor_sub = s.label(tr(T::SandboxEffectHint), TextStyle::Small, (0, 0, 400, 20), pane_bg, c);
+    let sandbox_cursor = s.line_edit("", (0, 0, 360, 26), c);
     let preview_replay = s.link(tr(T::BtnPlayAgain), (0, 0, 100, 24), pane_bg, c);
     let hold_lbl = tr(if initial_dark {
         T::BtnHoldLight
@@ -1266,7 +1451,7 @@ fn open_on(page: u8, tab: Option<usize>) {
     let words_tabs = [
         s.segment(tr(T::NavLearned), true, (0, 0, 150, 34), p.inset, wp),
         s.segment(tr(T::NavSnippets), false, (0, 0, 150, 34), p.inset, wp),
-        s.segment(tr(T::NavBlocked), false, (0, 0, 150, 34), p.inset, wp),
+        s.segment(tr(T::TabAppsRules), false, (0, 0, 150, 34), p.inset, wp),
     ];
     let words_tab_desc = s.label(tr(T::LearnedIntro), TextStyle::Small, (0, 0, 500, 36), pane_bg, wp);
 
@@ -1307,22 +1492,25 @@ fn open_on(page: u8, tab: Option<usize>) {
         s.segment(tr(T::ScopeEither), false, (0, 0, 64, 28), p.inset, wp),
         s.segment(tr(T::ScopeTypo), false, (0, 0, 74, 28), p.inset, wp),
     ];
+    let snip_new = s.button_icon(tr(T::BtnNewSnippet), icons::ADD, false, (0, 0, 96, 30), pane_bg, wp);
     let snip_date = s.button_icon(tr(T::BtnInsertDate), icons::CALENDAR, false, (0, 0, 120, 30), pane_bg, wp);
-    let snip_save = s.button_icon(tr(T::BtnSaveSnippet), icons::SAVE, true, (0, 0, 126, 30), pane_bg, wp);
+    let snip_save = s.button_icon(tr(T::BtnSaveSnippet), icons::SAVE, true, (0, 0, 112, 30), pane_bg, wp);
     let snip_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 100, 30), pane_bg, wp);
     let snip_status = s.label("", TextStyle::Small, (0, 0, 400, 22), pane_bg, wp);
     let snip_note = s.label(tr(T::SnippetsNote), TextStyle::Small, (0, 0, 500, 44), p.bg, wp);
 
-    // Tab 2: Ignored apps
+    // Tab 2: Apps & rules
+    let apps_filter_mine = s.segment(tr(T::AppsFilterMine), true, (0, 0, 140, 30), p.inset, wp);
+    let apps_filter_all = s.segment(tr(T::AppsFilterAll), false, (0, 0, 140, 30), p.inset, wp);
     let apps_table = s.table(
         &[
-            (tr(T::ColApp), 130),
-            (tr(T::ColMode), 96),
-            (tr(T::ColKeyboard), 104),
-            (tr(T::ColSetBy), 114),
-            (tr(T::ColWhere), 170),
+            (tr(T::ColApp), 124),
+            (tr(T::ColMode), 90),
+            (tr(T::ColKeyboard), 100),
+            (tr(T::ColSetBy), 134),
+            (tr(T::ColWhere), 152),
         ],
-        (0, 0, 500, 220),
+        (0, 0, 500, 200),
         wp,
     );
     let apps_mode_lbl = s.label(tr(T::AppsModeHeading), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, wp);
@@ -1333,10 +1521,17 @@ fn open_on(page: u8, tab: Option<usize>) {
         s.segment_icon(tr(crate::tray::app_mode_name(APP_MODE_CHOICES[3])), icons::MODE_CODE, false, (0, 0, 96, 34), p.inset, wp),
         s.segment_icon(tr(crate::tray::app_mode_name(APP_MODE_CHOICES[4])), icons::MODE_OFF, false, (0, 0, 96, 34), p.inset, wp),
     ];
+    let apps_kb_lbl = s.label(tr(T::AppsStartKbHeading), TextStyle::Body, (0, 0, 220, 22), pane_bg, wp);
+    let apps_kb_seg = [
+        s.segment(tr(T::KbDefault), true, (0, 0, 108, 28), p.inset, wp),
+        s.segment(tr(T::KbEnglish), false, (0, 0, 86, 28), p.inset, wp),
+        s.segment(tr(T::KbThai), false, (0, 0, 82, 28), p.inset, wp),
+    ];
     let apps_status = s.label("", TextStyle::Small, (0, 0, 500, 22), pane_bg, wp);
-    let apps_add = s.button_icon(tr(T::BtnAddApp), icons::ADD, false, (0, 0, 200, 30), pane_bg, wp);
-    let apps_keep = s.button_icon(tr(T::BtnKeepMode), icons::PIN, false, (0, 0, 140, 30), pane_bg, wp);
-    let apps_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 110, 30), pane_bg, wp);
+    let apps_add = s.button_icon(tr(T::BtnAddApp), icons::ADD, false, (0, 0, 176, 30), pane_bg, wp);
+    let apps_browse = s.button_icon(tr(T::BtnBrowseExe), icons::FOLDER, false, (0, 0, 134, 30), pane_bg, wp);
+    let apps_keep = s.button_icon(tr(T::BtnKeepMode), icons::PIN, false, (0, 0, 132, 30), pane_bg, wp);
+    let apps_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 108, 30), pane_bg, wp);
     let apps_blocked_note = s.label(tr(T::BlockedAlways), TextStyle::Small, (0, 0, 500, 36), p.bg, wp);
 
     // --- Page 6: Tools -----------------------------------------------------
@@ -1360,6 +1555,7 @@ fn open_on(page: u8, tab: Option<usize>) {
     let sec_health = s.label(tr(T::HeadHealth), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, tp);
     let health_summary_title = s.label(tr(T::HealthAllOkTitle), TextStyle::BodyStrong, (0, 0, 300, 22), p.bg, tp);
     let health_summary_sub = s.label("", TextStyle::Small, (0, 0, 300, 20), p.bg, tp);
+    let health_details_btn = s.button(tr(T::HealthShowDetails), false, (0, 0, 112, 30), p.bg, tp);
     let health_again = s.button_icon(tr(T::BtnCheckAgain), icons::REFRESH, false, (0, 0, 136, 30), p.bg, tp);
     let init_checks = crate::health::run();
     let mut health_title = [0u16; crate::health::COUNT];
@@ -1469,20 +1665,44 @@ fn open_on(page: u8, tab: Option<usize>) {
     let tip_copy = s.button_icon(tr(T::BtnCopy), icons::COPY, false, (0, 0, 92, 30), pane_bg, hp);
     let tip_qr_note = s.label(tr(T::SponsorQrNote), TextStyle::Small, (0, 0, 480, 30), p.bg, hp);
 
+    // --- Virtual Search Results Page (PAGE_SEARCH) ------------------------
+    let sp = PAGE_SEARCH;
+    let search_title = s.label(tr(T::SearchHeading), TextStyle::Title, (0, 0, 400, 36), pane_bg, sp);
+    let search_state = s.label("", TextStyle::State, (0, 0, 400, 24), pane_bg, sp);
+    let search_empty = s.label(tr(T::SearchEmpty), TextStyle::Dim, (0, 0, 480, 36), pane_bg, sp);
+    let mut search_res_title = [0u16; SEARCH_MAX_RESULTS];
+    let mut search_res_sub = [0u16; SEARCH_MAX_RESULTS];
+    let mut search_res_btn = [0u16; SEARCH_MAX_RESULTS];
+    for idx in 0..SEARCH_MAX_RESULTS {
+        search_res_title[idx] = s.label("", TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, sp);
+        search_res_sub[idx] = s.label("", TextStyle::Small, (0, 0, 320, 20), pane_bg, sp);
+        search_res_btn[idx] = s.button(tr(T::BtnOpen), false, (0, 0, 140, 30), pane_bg, sp);
+    }
+
     let ids = Ids {
         brand_title,
         brand_tag,
+        search_edit,
         nav_groups,
         nav,
         lang_en,
         lang_th,
         version_lbl,
+        search_title,
+        search_state,
+        search_empty,
+        search_res_title,
+        search_res_sub,
+        search_res_btn,
         fixing_title,
         fixing_state,
         mode_auto,
         mode_suggest,
         mode_manual,
         mode_desc,
+        sandbox_fixing_title,
+        sandbox_fixing_sub,
+        sandbox_fixing,
         sec_what_fixes,
         live_typing,
         spelling,
@@ -1516,11 +1736,15 @@ fn open_on(page: u8, tab: Option<usize>) {
         accent_menu,
         effect_title,
         effect_sub,
-        effect_menu,
+        effect_chips,
+        effect_lab_menu,
         offer_style_title,
         offer_style_sub,
         offer_solid,
         offer_sheer,
+        sandbox_cursor_title,
+        sandbox_cursor_sub,
+        sandbox_cursor,
         preview_replay,
         preview_hold,
         sec_also_cursor,
@@ -1598,16 +1822,22 @@ fn open_on(page: u8, tab: Option<usize>) {
         snip_text,
         snip_scope_lbl,
         snip_scope,
+        snip_new,
         snip_date,
         snip_save,
         snip_remove,
         snip_status,
         snip_note,
+        apps_filter_mine,
+        apps_filter_all,
         apps_table,
         apps_mode_lbl,
         app_seg,
+        apps_kb_lbl,
+        apps_kb_seg,
         apps_status,
         apps_add,
+        apps_browse,
         apps_keep,
         apps_remove,
         apps_blocked_note,
@@ -1629,6 +1859,7 @@ fn open_on(page: u8, tab: Option<usize>) {
         sec_health,
         health_summary_title,
         health_summary_sub,
+        health_details_btn,
         health_again,
         health_title,
         health_status,
@@ -1731,9 +1962,14 @@ fn open_on(page: u8, tab: Option<usize>) {
         window,
         surface,
         ids,
+        active_page: Cell::new(page),
         apps: RefCell::new(Vec::new()),
         paths: RefCell::new(crate::apps::running().into_iter().collect()),
         words_tab: Cell::new(init_words_tab),
+        show_all_apps: Cell::new(false),
+        health_details_open: Cell::new(false),
+        confirm_clear: Cell::new(None),
+        search_hits: RefCell::new(Vec::new()),
         more_open: RefCell::new(more_init),
         adv_open: RefCell::new(adv_init),
         preview_flipped: Cell::new(false),
@@ -1770,8 +2006,27 @@ fn open_on(page: u8, tab: Option<usize>) {
         }
     }
 
+    win.surface.set_placeholder(win.ids.search_edit, tr(T::SearchPlaceholder));
+    win.surface.set_placeholder(win.ids.sandbox_fixing, tr(T::SandboxTryHint));
+    win.surface.set_placeholder(win.ids.sandbox_cursor, tr(T::SandboxEffectHint));
     win.surface.set_placeholder(win.ids.learned_word, tr(T::PlaceholderWord));
     win.surface.set_placeholder(win.ids.snip_trigger, tr(T::PlaceholderTrigger));
+
+    hook::set_passthrough_hwnds(&[
+        win.surface.hwnd_of(win.ids.search_edit).0 as isize,
+        win.surface.hwnd_of(win.ids.learned_word).0 as isize,
+        win.surface.hwnd_of(win.ids.snip_trigger).0 as isize,
+    ]);
+    hook::set_sandbox_hwnds(&[
+        (
+            win.surface.hwnd_of(win.ids.sandbox_fixing).0 as isize,
+            hook::SandboxMode::FollowSelected,
+        ),
+        (
+            win.surface.hwnd_of(win.ids.sandbox_cursor).0 as isize,
+            hook::SandboxMode::AlwaysAuto,
+        ),
+    ]);
     win.surface.set_table_empty_state(
         win.ids.learned_table,
         icons::LEARNED,
@@ -1840,6 +2095,83 @@ fn open_on(page: u8, tab: Option<usize>) {
     });
 
     let weak = Rc::downgrade(&win);
+    win.surface.on_change(move |id| {
+        if let Some(win) = weak.upgrade() {
+            if id == win.ids.search_edit {
+                apply_search_query(&win);
+            }
+        }
+    });
+
+    let weak = Rc::downgrade(&win);
+    win.surface.on_shortcut(move |vk, ctrl| {
+        let Some(win) = weak.upgrade() else {
+            return false;
+        };
+        if ctrl && vk == b'F' as u16 {
+            let h = win.surface.hwnd_of(win.ids.search_edit);
+            unsafe {
+                const EM_SETSEL: u32 = 0x00B1;
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(h);
+                let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                    h,
+                    EM_SETSEL,
+                    WPARAM(0),
+                    LPARAM(-1),
+                );
+            }
+            return true;
+        }
+        if vk == 0x1B && win.capturing_idx.get().is_none() {
+            let has_query = !win.surface.text_of(win.ids.search_edit).trim().is_empty();
+            if win.surface.page() == PAGE_SEARCH || has_query {
+                win.surface.set_text(win.ids.search_edit, "");
+                let back = win.active_page.get().clamp(PAGE_FIXING, PAGE_HELP);
+                if win.surface.page() == PAGE_SEARCH {
+                    go_to(&win, back);
+                }
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(win.surface.hwnd);
+                }
+                return true;
+            }
+        }
+        false
+    });
+
+    let weak = Rc::downgrade(&win);
+    win.surface.on_vsync_frame(move || {
+        let Some(win) = weak.upgrade() else {
+            return false;
+        };
+        if win.surface.page() != PAGE_CURSOR {
+            return false;
+        }
+        let still = HERO_STAGE_ANIM.with(|a| {
+            let mut slot = a.borrow_mut();
+            let Some(anim) = *slot else {
+                return false;
+            };
+            if anim.started.elapsed().as_millis() as u64 >= STAGE_ANIM_MS {
+                *slot = None;
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(stage_rc) = HERO_STAGE_RECT.with(|r| r.get()) {
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
+                    win.surface.hwnd,
+                    Some(&stage_rc),
+                    false,
+                );
+            }
+        }
+        still
+    });
+
+    let weak = Rc::downgrade(&win);
     win.surface.on_menu_pick(move |id, chosen| {
         if let Some(win) = weak.upgrade() {
             menu_picked(&win, id, chosen);
@@ -1889,19 +2221,105 @@ fn open_on(page: u8, tab: Option<usize>) {
             } else if msg == WM_NAVIGATE_PAGE {
                 if let Some(win) = weak.upgrade() {
                     let target = (w as u8).clamp(PAGE_FIXING, PAGE_HELP);
-                    if target == PAGE_WORDS && l > 0 {
-                        win.words_tab.set(((l - 1) as usize).min(WORDS_TAB_APPS));
+                    if !win.surface.text_of(win.ids.search_edit).trim().is_empty() {
+                        win.surface.set_text(win.ids.search_edit, "");
+                    }
+                    let tab_sel = if l >= 100 {
+                        let enc = (l - 100) as usize;
+                        let tab_raw = (enc >> 8) & 0xF;
+                        (tab_raw > 0).then(|| (tab_raw - 1).min(WORDS_TAB_APPS))
+                    } else if l > 0 {
+                        Some(((l - 1) as usize).min(WORDS_TAB_APPS))
+                    } else {
+                        None
+                    };
+                    if target == PAGE_WORDS {
+                        if let Some(t) = tab_sel {
+                            win.words_tab.set(t);
+                        }
                     }
                     go_to(&win, target);
+                    if l >= 100 {
+                        let slot = ((l - 100) & 0xFF) as u8;
+                        let targets = tour_target_controls(&win.ids, target, tab_sel, slot);
+                        if let Some(&first_id) = targets.first() {
+                            win.surface.scroll_into_view(win.surface.hwnd_of(first_id));
+                        }
+                        let mut union_rc: Option<RECT> = None;
+                        for cid in targets {
+                            let h = win.surface.hwnd_of(cid);
+                            let mut rc = RECT::default();
+                            if unsafe { GetWindowRect(h, &mut rc).is_ok() }
+                                && rc.right > rc.left
+                                && rc.bottom > rc.top
+                            {
+                                union_rc = Some(match union_rc {
+                                    None => rc,
+                                    Some(u) => RECT {
+                                        left: u.left.min(rc.left),
+                                        top: u.top.min(rc.top),
+                                        right: u.right.max(rc.right),
+                                        bottom: u.bottom.max(rc.bottom),
+                                    },
+                                });
+                            }
+                        }
+                        if let Some(rc) = union_rc {
+                            TOUR_TARGET_RECT.with(|r| r.set(Some(rc)));
+                        }
+                    }
                 }
                 return Some(0);
-            } else if matches!(msg, WM_MOVE | WM_SIZE | WM_MOUSEWHEEL) {
-                cancel_preview();
+            } else if matches!(msg, WM_MOVE | WM_SIZE | WM_MOUSEWHEEL) && win_has_page_cursor(&weak) {
+                HERO_STAGE_RECT.with(|c| c.set(None));
             }
             None
         })
         .ok();
     *win.raw.borrow_mut() = raw;
+    if page == PAGE_CURSOR {
+        start_hero_stage_anim(&win);
+    }
+}
+
+thread_local! {
+    static TOUR_TARGET_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
+}
+
+fn win_has_page_cursor(weak: &std::rc::Weak<SettingsWindow>) -> bool {
+    weak.upgrade()
+        .is_some_and(|w| w.surface.page() == PAGE_CURSOR)
+}
+
+fn tour_target_controls(ids: &Ids, page: u8, tab: Option<usize>, slot: u8) -> Vec<u16> {
+    match (page, tab, slot) {
+        (PAGE_FIXING, _, 0) => vec![ids.mode_auto, ids.mode_suggest, ids.mode_manual],
+        (PAGE_FIXING, _, 1) => vec![ids.enabled.title, ids.enabled.ctl],
+        (PAGE_KEYBOARD, _, 0) => vec![ids.key_titles[0], ids.key_caps[0], ids.key_buttons[0]],
+        (PAGE_WORDS, Some(WORDS_TAB_SNIPPETS), _) => {
+            vec![ids.snip_trigger, ids.snip_text, ids.snip_save]
+        }
+        (PAGE_WORDS, Some(WORDS_TAB_APPS), _) => {
+            vec![ids.apps_add, ids.apps_browse, ids.apps_remove]
+        }
+        (PAGE_WORDS, _, _) => vec![
+            ids.learned_add,
+            ids.import_learned,
+            ids.export_learned,
+            ids.clear_learned,
+        ],
+        (PAGE_TOOLS, _, 0) => vec![
+            ids.tools_clean,
+            ids.tools_test,
+            ids.tools_map,
+            ids.tools_practice,
+        ],
+        (PAGE_TOOLS, _, _) => vec![ids.health_summary_title, ids.health_again],
+        (PAGE_PRIVACY, _, 0) => vec![ids.priv1_title, ids.priv2_title, ids.priv3_title],
+        (PAGE_PRIVACY, _, _) => vec![ids.check_updates, ids.link_github],
+        (PAGE_CURSOR, _, _) => vec![ids.effect_chips[1], ids.effect_chips[2], ids.effect_chips[3]],
+        _ => vec![ids.fixing_title],
+    }
 }
 
 // --------------------------------------------------------- Layout & figures
@@ -1972,6 +2390,8 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     let track_h = seg_h + 4;
     let ver_h = s.measure_control(ids.version_lbl, inner_w).1.max(18);
     let footer_h = track_h + 8 + ver_h + 12;
+    let search_h = ui_layout::scale_text(30, ts).max(28);
+    let mut search_gap = 8;
 
     let mut brand_top = 14;
     let mut tag_gap = 2;
@@ -1985,6 +2405,8 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
         + brand_h
         + tag_gap
         + tag_h
+        + search_gap
+        + search_h
         + nav_start_gap
         + gh_sum
         + 3 * group_gap
@@ -1996,6 +2418,7 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     if natural_total > h96 {
         brand_top = 8;
         tag_gap = 1;
+        search_gap = 4;
         nav_start_gap = 6;
         group_gap = 4;
         gh_gap = 1;
@@ -2004,6 +2427,8 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
             + brand_h
             + tag_gap
             + tag_h
+            + search_gap
+            + search_h
             + nav_start_gap
             + gh_sum
             + 3 * group_gap
@@ -2017,8 +2442,19 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     sb_moves.push((ids.brand_title, (20, brand_top, inner_w, brand_h)));
     let tag_y = brand_top + brand_h + tag_gap;
     sb_moves.push((ids.brand_tag, (20, tag_y, inner_w, tag_h)));
+    let search_y = tag_y + tag_h + search_gap;
+    let search_frame = (12, search_y, rail_w - 24, search_h);
+    sb_moves.push((
+        ids.search_edit,
+        (
+            search_frame.0 + 8,
+            search_frame.1 + 4,
+            (search_frame.2 - 16).max(60),
+            (search_frame.3 - 8).max(18),
+        ),
+    ));
 
-    let mut ny = tag_y + tag_h + nav_start_gap;
+    let mut ny = search_y + search_h + nav_start_gap;
     for (g_idx, (_, range)) in NAV_GROUPS.iter().enumerate() {
         if g_idx > 0 {
             ny += group_gap;
@@ -2048,13 +2484,22 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
     let pane_w = (w96 - pane_x).max(240);
     let cfg = LayoutConfig::for_pane(pane_x, pane_w, ts);
 
-    let (items, mut extra_hidden, figures, icons, badges) = build_page_stack(win, page, ts);
+    let (items, mut extra_hidden, icons, badges) = build_page_stack(win, page, ts);
     let mut res = ui_layout::layout(&items, &cfg, &|id, avail| s.measure_control(id, avail));
 
     // Adjust Edit/Address control rects inside `field()` frames and collect edit frames.
     let mut edit_frames = Vec::new();
     for pl in &mut res.placed {
-        if pl.id == ids.learned_word {
+        if pl.id == ids.sandbox_fixing || pl.id == ids.sandbox_cursor {
+            let frame = pl.rc;
+            edit_frames.push(frame);
+            pl.rc = (
+                frame.0 + 8,
+                frame.1 + 4,
+                (frame.2 - 16).max(60),
+                (frame.3 - 8).max(18),
+            );
+        } else if pl.id == ids.learned_word {
             let fw = pl.rc.2.clamp(160, 300);
             let frame = (pl.rc.0, pl.rc.1, fw, pl.rc.3);
             edit_frames.push(frame);
@@ -2115,11 +2560,11 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
             }
             _ => {
                 let avail = (res.content_w - 20).max(200);
-                let min_c = (avail / 6).max(30);
-                let w0 = (avail * 22 / 100).max(min_c);
-                let w1 = (avail * 16 / 100).max(min_c);
-                let w2 = (avail * 18 / 100).max(min_c);
-                let w3 = (avail * 18 / 100).max(min_c);
+                let min_c = (avail / 8).max(30);
+                let w0 = (avail * 20 / 100).max(min_c);
+                let w1 = (avail * 13 / 100).max(min_c);
+                let w2 = (avail * 24 / 100).max(min_c);
+                let w3 = (avail * 27 / 100).max(min_c);
                 let w4 = (avail - w0 - w1 - w2 - w3).max(min_c);
                 s.set_table_col_widths(ids.apps_table, &[w0, w1, w2, w3, w4]);
             }
@@ -2137,9 +2582,9 @@ fn layout_at(win: &SettingsWindow, w96: i32, h96: i32) {
         let mut cache = c.borrow_mut();
         cache.rail_w = rail_w;
         cache.lang_track = lang_track;
+        cache.search_frame = Some(search_frame);
         cache.rules = res.rules;
         cache.bands = res.bands;
-        cache.figures = figures;
         cache.icons = icons;
         cache.badges = badges;
         cache.edit_frames = edit_frames;
@@ -2152,7 +2597,6 @@ fn push_more_row(
     row: MoreRow,
     more_open: &[bool],
     more_idx: usize,
-    fig: Option<ui_layout::FigureSlot>,
     ctl_override: Option<RowControl>,
     icon: Option<u16>,
 ) {
@@ -2167,9 +2611,6 @@ fn push_more_row(
         spec = spec.more(btn, body, more_open[more_idx]);
     }
     spec = spec.control(ctl_override.unwrap_or(RowControl::Single(row.ctl)));
-    if let Some(f) = fig {
-        spec = spec.figure(f);
-    }
     items.push(StackItem::Row(spec));
 }
 
@@ -2181,7 +2622,6 @@ fn build_page_stack(
 ) -> (
     Vec<StackItem>,
     Vec<u16>,
-    Vec<(u16, FigureSpec)>,
     Vec<(u16, char, ui::Tone)>,
     Vec<(u16, String, ui::Tone)>,
 ) {
@@ -2190,7 +2630,6 @@ fn build_page_stack(
     let adv_open = win.adv_open.borrow()[(page.saturating_sub(1) as usize).min(7)];
     let mut items = Vec::new();
     let mut extra_hidden = Vec::new();
-    let mut figures = Vec::new();
     let mut tile_icons: Vec<(u16, char, ui::Tone)> = Vec::new();
     let mut badges: Vec<(u16, String, ui::Tone)> = Vec::new();
     let mut push_icon = |tag: u16, ch: char, tone: ui::Tone| {
@@ -2207,127 +2646,70 @@ fn build_page_stack(
                 track_tag: TRACK_MODE,
                 desc_id: ids.mode_desc,
             });
-            let mode_h = ui_layout::scale_text(86, ts).max(80);
-            items.push(StackItem::Figure(ui_layout::FigureSlot {
-                tag: FIG_MODE,
-                height: mode_h,
-                control_id: None,
-            }));
-            figures.push((FIG_MODE, mode_figure()));
+            items.push(StackItem::Gap(8));
+            items.push(StackItem::Custom {
+                id: ids.sandbox_fixing_title,
+                height: 0,
+                gap_after: 2,
+            });
+            items.push(StackItem::Custom {
+                id: ids.sandbox_fixing_sub,
+                height: 0,
+                gap_after: 6,
+            });
+            let sb_h = ui_layout::scale_text(32, ts).max(32);
+            items.push(StackItem::Custom {
+                id: ids.sandbox_fixing,
+                height: sb_h,
+                gap_after: 8,
+            });
 
             items.push(StackItem::Section(ids.sec_what_fixes));
-            let fig_h = ui_layout::scale_text(82, ts).max(76);
             push_icon(ICON_LIVE, icons::MODE_AUTO, ui::Tone::Accent);
-            push_more_row(
-                &mut items,
-                ids.live_typing,
-                &more,
-                MORE_LIVE,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_LIVE,
-                    height: fig_h,
-                    control_id: None,
-                }),
-                None,
-                Some(ICON_LIVE),
-            );
-            figures.push((FIG_LIVE, live_figure()));
+            push_more_row(&mut items, ids.live_typing, &more, MORE_LIVE, None, Some(ICON_LIVE));
 
             push_icon(ICON_SPELLING, icons::SPELLING, ui::Tone::Accent);
-            push_more_row(
-                &mut items,
-                ids.spelling,
-                &more,
-                MORE_SPELLING,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_SPELLING,
-                    height: fig_h,
-                    control_id: None,
-                }),
-                None,
-                Some(ICON_SPELLING),
-            );
-            figures.push((FIG_SPELLING, spelling_figure()));
+            push_more_row(&mut items, ids.spelling, &more, MORE_SPELLING, None, Some(ICON_SPELLING));
 
             push_icon(ICON_ADDRESSES, icons::WEB_ADDRESSES, ui::Tone::Accent);
-            push_more_row(
-                &mut items,
-                ids.kb_addresses,
-                &more,
-                MORE_ADDRESSES,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_ADDRESSES,
-                    height: fig_h,
-                    control_id: None,
-                }),
-                None,
-                Some(ICON_ADDRESSES),
-            );
-            figures.push((FIG_ADDRESSES, addresses_figure()));
+            push_more_row(&mut items, ids.kb_addresses, &more, MORE_ADDRESSES, None, Some(ICON_ADDRESSES));
 
             push_icon(ICON_BRACKETS, icons::MODE_CODE, ui::Tone::Accent);
-            push_more_row(
-                &mut items,
-                ids.auto_bracket,
-                &more,
-                0,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_BRACKETS,
-                    height: fig_h,
-                    control_id: None,
-                }),
-                None,
-                Some(ICON_BRACKETS),
-            );
-            figures.push((FIG_BRACKETS, brackets_figure()));
+            push_more_row(&mut items, ids.auto_bracket, &more, 0, None, Some(ICON_BRACKETS));
 
             push_icon(ICON_LEARN, icons::LEARNED, ui::Tone::Accent);
-            push_more_row(&mut items, ids.learn, &more, MORE_LEARN, None, None, Some(ICON_LEARN));
+            push_more_row(&mut items, ids.learn, &more, MORE_LEARN, None, Some(ICON_LEARN));
 
             push_icon(ICON_REVERSAL, icons::UNDO, ui::Tone::Accent);
             items.push(StackItem::Row(
                 RowSpec::new(ids.instant_rev_title)
                     .sub(ids.instant_rev_sub)
                     .icon(ICON_REVERSAL)
-                    .control(RowControl::Single(ids.instant_reversal))
-                    .figure(ui_layout::FigureSlot {
-                        tag: FIG_SENTENCE,
-                        height: fig_h,
-                        control_id: None,
-                    }),
+                    .control(RowControl::Single(ids.instant_reversal)),
             ));
-            figures.push((FIG_SENTENCE, sentence_figure()));
 
             items.push(StackItem::Section(ids.sec_righttype));
             push_icon(ICON_ENABLED, icons::POWER, ui::Tone::Accent);
-            push_more_row(&mut items, ids.enabled, &more, 0, None, None, Some(ICON_ENABLED));
+            push_more_row(&mut items, ids.enabled, &more, 0, None, Some(ICON_ENABLED));
             push_icon(ICON_STARTUP, icons::START_WITH_WINDOWS, ui::Tone::Neutral);
-            push_more_row(&mut items, ids.startup, &more, 0, None, None, Some(ICON_STARTUP));
+            push_more_row(&mut items, ids.startup, &more, 0, None, Some(ICON_STARTUP));
 
             let mut adv_children = Vec::new();
-            let num_h = ui_layout::scale_text(82, ts).max(76);
             push_icon(ICON_NUMBERS, icons::MATH, ui::Tone::Neutral);
             push_more_row(
                 &mut adv_children,
                 ids.kb_short_numbers,
                 &more,
                 MORE_SHORT_NUMBERS,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_NUMBERS,
-                    height: num_h,
-                    control_id: None,
-                }),
                 None,
                 Some(ICON_NUMBERS),
             );
-            figures.push((FIG_NUMBERS, numbers_figure()));
             push_icon(ICON_PREDICT, icons::GUESS, ui::Tone::Accent);
             push_more_row(
                 &mut adv_children,
                 ids.predict,
                 &more,
                 MORE_PREDICT,
-                None,
                 Some(RowControl::InlineGroup {
                     ids: vec![ids.clear_habits, ids.predict.ctl],
                     gap: 10,
@@ -2335,11 +2717,11 @@ fn build_page_stack(
                 Some(ICON_PREDICT),
             );
             push_icon(ICON_HYPHENS, icons::EDIT, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.hyphens, &more, 0, None, None, Some(ICON_HYPHENS));
+            push_more_row(&mut adv_children, ids.hyphens, &more, 0, None, Some(ICON_HYPHENS));
             push_icon(ICON_ENTER_GUARD, icons::SHIELD, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.enter_guard, &more, 0, None, None, Some(ICON_ENTER_GUARD));
+            push_more_row(&mut adv_children, ids.enter_guard, &more, 0, None, Some(ICON_ENTER_GUARD));
             push_icon(ICON_THAI_DEL, icons::KEYBOARD, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.thai_word_delete, &more, 0, None, None, Some(ICON_THAI_DEL));
+            push_more_row(&mut adv_children, ids.thai_word_delete, &more, 0, None, Some(ICON_THAI_DEL));
             items.push(StackItem::Advanced {
                 header_btn: ids.adv_fixing,
                 open: adv_open,
@@ -2351,58 +2733,8 @@ fn build_page_stack(
             items.push(StackItem::Title(ids.cursor_title));
             items.push(StackItem::State(ids.cursor_state));
 
-            items.push(StackItem::Section(ids.sec_how_much));
-            let fb_h = ui_layout::scale_text(88, ts).max(82);
-            push_icon(ICON_FB, icons::CURSOR_HINTS, ui::Tone::Accent);
-            items.push(StackItem::Row(
-                RowSpec::new(ids.fb_title)
-                    .sub(ids.fb_sub)
-                    .icon(ICON_FB)
-                    .control(RowControl::Segment {
-                        ids: ids.fb_segs.to_vec(),
-                        min_h: 28,
-                        track_tag: TRACK_FEEDBACK,
-                    })
-                    .figure(ui_layout::FigureSlot {
-                        tag: FIG_FEEDBACK,
-                        height: fb_h,
-                        control_id: None,
-                    }),
-            ));
-            figures.push((FIG_FEEDBACK, feedback_figure()));
-            push_icon(ICON_AUDIO, icons::SOUND, ui::Tone::Neutral);
-            push_more_row(&mut items, ids.audio_click, &more, 0, None, None, Some(ICON_AUDIO));
-            push_icon(ICON_OFFER_SOUND, icons::SOUND, ui::Tone::Neutral);
-            push_more_row(&mut items, ids.offer_sound, &more, 0, None, None, Some(ICON_OFFER_SOUND));
-
-            items.push(StackItem::Section(ids.sec_look));
-            push_icon(ICON_ACCENT, icons::MODE_SUGGEST, ui::Tone::Accent);
-            items.push(StackItem::Row(
-                RowSpec::new(ids.accent_title)
-                    .sub(ids.accent_sub)
-                    .icon(ICON_ACCENT)
-                    .control(RowControl::Single(ids.accent_menu)),
-            ));
-            push_icon(ICON_EFFECT, icons::MODE_AUTO, ui::Tone::Accent);
-            items.push(StackItem::Row(
-                RowSpec::new(ids.effect_title)
-                    .sub(ids.effect_sub)
-                    .icon(ICON_EFFECT)
-                    .control(RowControl::Single(ids.effect_menu)),
-            ));
-            push_icon(ICON_OFFER_STYLE, icons::CURSOR_HINTS, ui::Tone::Neutral);
-            items.push(StackItem::Row(
-                RowSpec::new(ids.offer_style_title)
-                    .sub(ids.offer_style_sub)
-                    .icon(ICON_OFFER_STYLE)
-                    .control(RowControl::Segment {
-                        ids: vec![ids.offer_solid, ids.offer_sheer],
-                        min_h: 28,
-                        track_tag: TRACK_OFFER_STYLE,
-                    })
-                    .divider(false),
-            ));
-            let prev_h = ui_layout::scale_text(148, ts).max(148);
+            // 144 Hz Direct2D Hero Stage at top of Cursor page (above the fold).
+            let prev_h = ui_layout::scale_text(154, ts).max(154);
             items.push(StackItem::Figure(ui_layout::FigureSlot {
                 tag: FIG_PREVIEW,
                 height: prev_h,
@@ -2425,30 +2757,78 @@ fn build_page_stack(
                 });
             }
 
+            items.push(StackItem::Section(ids.sec_look));
+            push_icon(ICON_EFFECT, icons::MODE_AUTO, ui::Tone::Accent);
+            items.push(StackItem::Row(
+                RowSpec::new(ids.effect_title)
+                    .sub(ids.effect_sub)
+                    .icon(ICON_EFFECT)
+                    .control(RowControl::Single(ids.effect_lab_menu))
+                    .divider(false),
+            ));
+            items.push(StackItem::ModeBox {
+                seg_ids: ids.effect_chips.to_vec(),
+                min_h: 32,
+                track_tag: TRACK_EFFECT_CHIPS,
+                desc_id: ids.sandbox_cursor_title,
+            });
+            items.push(StackItem::Custom {
+                id: ids.sandbox_cursor_sub,
+                height: 0,
+                gap_after: 6,
+            });
+            let sb_h = ui_layout::scale_text(32, ts).max(32);
+            items.push(StackItem::Custom {
+                id: ids.sandbox_cursor,
+                height: sb_h,
+                gap_after: 10,
+            });
+
+            push_icon(ICON_OFFER_STYLE, icons::CURSOR_HINTS, ui::Tone::Neutral);
+            items.push(StackItem::Row(
+                RowSpec::new(ids.offer_style_title)
+                    .sub(ids.offer_style_sub)
+                    .icon(ICON_OFFER_STYLE)
+                    .control(RowControl::Segment {
+                        ids: vec![ids.offer_solid, ids.offer_sheer],
+                        min_h: 28,
+                        track_tag: TRACK_OFFER_STYLE,
+                    }),
+            ));
+            push_icon(ICON_ACCENT, icons::MODE_SUGGEST, ui::Tone::Accent);
+            items.push(StackItem::Row(
+                RowSpec::new(ids.accent_title)
+                    .sub(ids.accent_sub)
+                    .icon(ICON_ACCENT)
+                    .control(RowControl::Single(ids.accent_menu)),
+            ));
+
+            items.push(StackItem::Section(ids.sec_how_much));
+            push_icon(ICON_FB, icons::CURSOR_HINTS, ui::Tone::Accent);
+            items.push(StackItem::Row(
+                RowSpec::new(ids.fb_title)
+                    .sub(ids.fb_sub)
+                    .icon(ICON_FB)
+                    .control(RowControl::Segment {
+                        ids: ids.fb_segs.to_vec(),
+                        min_h: 28,
+                        track_tag: TRACK_FEEDBACK,
+                    }),
+            ));
+            push_icon(ICON_AUDIO, icons::SOUND, ui::Tone::Neutral);
+            push_more_row(&mut items, ids.audio_click, &more, 0, None, Some(ICON_AUDIO));
+            push_icon(ICON_OFFER_SOUND, icons::SOUND, ui::Tone::Neutral);
+            push_more_row(&mut items, ids.offer_sound, &more, 0, None, Some(ICON_OFFER_SOUND));
+
             items.push(StackItem::Section(ids.sec_also_cursor));
-            let small_fig_h = ui_layout::scale_text(82, ts).max(76);
             push_icon(ICON_COMPLETE, icons::TAB_COMPLETE, ui::Tone::Accent);
-            push_more_row(
-                &mut items,
-                ids.complete_thai,
-                &more,
-                MORE_COMPLETE,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_COMPLETE,
-                    height: small_fig_h,
-                    control_id: None,
-                }),
-                None,
-                Some(ICON_COMPLETE),
-            );
-            figures.push((FIG_COMPLETE, complete_figure()));
+            push_more_row(&mut items, ids.complete_thai, &more, MORE_COMPLETE, None, Some(ICON_COMPLETE));
             push_icon(ICON_REMEMBER, icons::LEARNED, ui::Tone::Neutral);
             push_more_row(
                 &mut items,
                 ids.remember_lines,
                 &more,
                 MORE_REMEMBER_LINES,
-                None,
                 Some(RowControl::InlineGroup {
                     ids: vec![ids.edit_phrases, ids.remember_lines.ctl],
                     gap: 10,
@@ -2461,27 +2841,21 @@ fn build_page_stack(
                 ids.kb_password_tag,
                 &more,
                 MORE_PASSWORD_TAG,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_PW_TAG,
-                    height: small_fig_h,
-                    control_id: None,
-                }),
                 None,
                 Some(ICON_PW_TAG),
             );
-            figures.push((FIG_PW_TAG, pw_tag_figure()));
 
             let mut adv_children = Vec::new();
             push_icon(ICON_CARET_LIST, icons::CURSOR_HINTS, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_caret_list, &more, MORE_CARET_LIST, None, None, Some(ICON_CARET_LIST));
+            push_more_row(&mut adv_children, ids.kb_caret_list, &more, MORE_CARET_LIST, None, Some(ICON_CARET_LIST));
             push_icon(ICON_GHOSTS, icons::MODE_SUGGEST, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_ghosts, &more, MORE_GHOSTS, None, None, Some(ICON_GHOSTS));
+            push_more_row(&mut adv_children, ids.kb_ghosts, &more, MORE_GHOSTS, None, Some(ICON_GHOSTS));
             push_icon(ICON_CYCLE, icons::LANGUAGE_SWITCH, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_cycle, &more, MORE_CYCLE, None, None, Some(ICON_CYCLE));
+            push_more_row(&mut adv_children, ids.kb_cycle, &more, MORE_CYCLE, None, Some(ICON_CYCLE));
             push_icon(ICON_SHOW_KEYS, icons::ON_SCREEN, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_show_keys, &more, MORE_SHOW_KEYS, None, None, Some(ICON_SHOW_KEYS));
+            push_more_row(&mut adv_children, ids.kb_show_keys, &more, MORE_SHOW_KEYS, None, Some(ICON_SHOW_KEYS));
             push_icon(ICON_REST, icons::REST, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_rest, &more, MORE_REST, None, None, Some(ICON_REST));
+            push_more_row(&mut adv_children, ids.kb_rest, &more, MORE_REST, None, Some(ICON_REST));
             items.push(StackItem::Advanced {
                 header_btn: ids.adv_cursor,
                 open: adv_open,
@@ -2498,13 +2872,6 @@ fn build_page_stack(
                     .icon(ICON_DETECTED_KB)
                     .card(true),
             ));
-            let kb_fig_h = ui_layout::scale_text(80, ts).max(74);
-            items.push(StackItem::Figure(ui_layout::FigureSlot {
-                tag: FIG_DETECTED_KB,
-                height: kb_fig_h,
-                control_id: None,
-            }));
-            figures.push((FIG_DETECTED_KB, detected_kb_figure()));
 
             items.push(StackItem::Section(ids.sec_shortcuts));
             let key_rcol = ui_layout::scale_text(320, ts).max(320);
@@ -2530,28 +2897,14 @@ fn build_page_stack(
             ));
 
             items.push(StackItem::Section(ids.sec_thai_on));
-            let sc_h = ui_layout::scale_text(86, ts).max(80);
             push_icon(ICON_SC_ENGLISH, icons::SHORTCUTS, ui::Tone::Accent);
-            push_more_row(
-                &mut items,
-                ids.kb_shortcuts,
-                &more,
-                MORE_SHORTCUTS,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_SHORTCUTS,
-                    height: sc_h,
-                    control_id: None,
-                }),
-                None,
-                Some(ICON_SC_ENGLISH),
-            );
-            figures.push((FIG_SHORTCUTS, shortcuts_figure()));
+            push_more_row(&mut items, ids.kb_shortcuts, &more, MORE_SHORTCUTS, None, Some(ICON_SC_ENGLISH));
 
             let mut adv_children = Vec::new();
             push_icon(ICON_ACCENTS_HOLD, icons::HOLD_KEY, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_accents, &more, MORE_ACCENTS, None, None, Some(ICON_ACCENTS_HOLD));
+            push_more_row(&mut adv_children, ids.kb_accents, &more, MORE_ACCENTS, None, Some(ICON_ACCENTS_HOLD));
             push_icon(ICON_CTRL_HOLD, icons::SHORTCUTS, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_ctrl_hold, &more, MORE_CTRL_HOLD, None, None, Some(ICON_CTRL_HOLD));
+            push_more_row(&mut adv_children, ids.kb_ctrl_hold, &more, MORE_CTRL_HOLD, None, Some(ICON_CTRL_HOLD));
             push_icon(ICON_NUMLOCK, icons::NUMPAD, ui::Tone::Neutral);
             adv_children.push(StackItem::Row(
                 RowSpec::new(ids.kb_numlock_title)
@@ -2575,9 +2928,9 @@ fn build_page_stack(
                     }),
             ));
             push_icon(ICON_SCANNER, icons::SCANNER, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_scanner, &more, MORE_SCANNER, None, None, Some(ICON_SCANNER));
+            push_more_row(&mut adv_children, ids.kb_scanner, &more, MORE_SCANNER, None, Some(ICON_SCANNER));
             push_icon(ICON_FAKE_KB, icons::SHIELD, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_fake, &more, MORE_FAKE, None, None, Some(ICON_FAKE_KB));
+            push_more_row(&mut adv_children, ids.kb_fake, &more, MORE_FAKE, None, Some(ICON_FAKE_KB));
             items.push(StackItem::Advanced {
                 header_btn: ids.adv_keyboard,
                 open: adv_open,
@@ -2597,47 +2950,32 @@ fn build_page_stack(
                     .icon(ICON_CAPS_MODE)
                     .control(RowControl::Single(ids.kb_caps_menu)),
             ));
-            let caps_h = ui_layout::scale_text(82, ts).max(76);
-            push_icon(ICON_CAPS_HOLD, icons::HOLD_KEY, ui::Tone::Accent);
-            items.push(StackItem::Row(
-                RowSpec::new(ids.kb_caps_hold_title)
-                    .sub(ids.kb_caps_hold_sub)
-                    .icon(ICON_CAPS_HOLD)
-                    .control(RowControl::Segment {
-                        ids: ids.kb_caps_hold.to_vec(),
-                        min_h: 28,
-                        track_tag: TRACK_CAPS_HOLD,
-                    })
-                    .figure(ui_layout::FigureSlot {
-                        tag: FIG_CAPS,
-                        height: caps_h,
-                        control_id: None,
-                    }),
-            ));
-            figures.push((FIG_CAPS, caps_figure()));
+            if hook::caps_mode() == righttype::capskey::CapsMode::Off {
+                extra_hidden.push(ids.kb_caps_hold_title);
+                extra_hidden.push(ids.kb_caps_hold_sub);
+                extra_hidden.extend_from_slice(&ids.kb_caps_hold);
+            } else {
+                push_icon(ICON_CAPS_HOLD, icons::HOLD_KEY, ui::Tone::Accent);
+                items.push(StackItem::Row(
+                    RowSpec::new(ids.kb_caps_hold_title)
+                        .sub(ids.kb_caps_hold_sub)
+                        .icon(ICON_CAPS_HOLD)
+                        .control(RowControl::Segment {
+                            ids: ids.kb_caps_hold.to_vec(),
+                            min_h: 28,
+                            track_tag: TRACK_CAPS_HOLD,
+                        }),
+                ));
+            }
 
             items.push(StackItem::Section(ids.sec_stray_switch));
-            let guard_h = ui_layout::scale_text(86, ts).max(80);
             push_icon(ICON_GUARD_SW, icons::LANGUAGE_SWITCH, ui::Tone::Accent);
-            push_more_row(
-                &mut items,
-                ids.kb_guard,
-                &more,
-                MORE_GUARD,
-                Some(ui_layout::FigureSlot {
-                    tag: FIG_GUARD,
-                    height: guard_h,
-                    control_id: None,
-                }),
-                None,
-                Some(ICON_GUARD_SW),
-            );
-            figures.push((FIG_GUARD, guard_figure()));
+            push_more_row(&mut items, ids.kb_guard, &more, MORE_GUARD, None, Some(ICON_GUARD_SW));
 
             let warn = show_switch_warning(crate::health::windows_switch_key(), hook::grave_types());
             let mut adv_children = Vec::new();
             push_icon(ICON_GRAVE, icons::KEYBOARD, ui::Tone::Neutral);
-            push_more_row(&mut adv_children, ids.kb_grave, &more, MORE_GRAVE, None, None, Some(ICON_GRAVE));
+            push_more_row(&mut adv_children, ids.kb_grave, &more, MORE_GRAVE, None, Some(ICON_GRAVE));
             if warn {
                 adv_children.push(StackItem::Row(
                     RowSpec::new(ids.kb_win_warn_title)
@@ -2699,6 +3037,7 @@ fn build_page_stack(
                 ids.snip_scope[1],
                 ids.snip_scope[2],
                 ids.snip_scope[3],
+                ids.snip_new,
                 ids.snip_date,
                 ids.snip_save,
                 ids.snip_remove,
@@ -2706,6 +3045,8 @@ fn build_page_stack(
                 ids.snip_note,
             ];
             let apps_ids = [
+                ids.apps_filter_mine,
+                ids.apps_filter_all,
                 ids.apps_table,
                 ids.apps_mode_lbl,
                 ids.app_seg[0],
@@ -2713,8 +3054,13 @@ fn build_page_stack(
                 ids.app_seg[2],
                 ids.app_seg[3],
                 ids.app_seg[4],
+                ids.apps_kb_lbl,
+                ids.apps_kb_seg[0],
+                ids.apps_kb_seg[1],
+                ids.apps_kb_seg[2],
                 ids.apps_status,
                 ids.apps_add,
+                ids.apps_browse,
                 ids.apps_keep,
                 ids.apps_remove,
                 ids.apps_blocked_note,
@@ -2779,32 +3125,32 @@ fn build_page_stack(
                 WORDS_TAB_SNIPPETS => {
                     extra_hidden.extend_from_slice(&learned_ids);
                     extra_hidden.extend_from_slice(&apps_ids);
-                    let trig_h = ui_layout::scale_text(32, ts).max(32);
-                    let text_h = ui_layout::scale_text(68, ts).max(68);
+                    let trig_h = ui_layout::scale_text(30, ts).max(30);
+                    let text_h = ui_layout::scale_text(48, ts).max(48);
                     items.push(StackItem::Custom {
                         id: ids.snip_table,
-                        height: 196,
-                        gap_after: 12,
+                        height: 136,
+                        gap_after: 8,
                     });
                     items.push(StackItem::Custom {
                         id: ids.snip_trigger_lbl,
                         height: 0,
-                        gap_after: 4,
+                        gap_after: 3,
                     });
                     items.push(StackItem::Custom {
                         id: ids.snip_trigger,
                         height: trig_h,
-                        gap_after: 10,
+                        gap_after: 8,
                     });
                     items.push(StackItem::Custom {
                         id: ids.snip_text_lbl,
                         height: 0,
-                        gap_after: 4,
+                        gap_after: 3,
                     });
                     items.push(StackItem::Custom {
                         id: ids.snip_text,
                         height: text_h,
-                        gap_after: 10,
+                        gap_after: 8,
                     });
                     items.push(StackItem::Row(
                         RowSpec::new(ids.snip_scope_lbl)
@@ -2817,15 +3163,15 @@ fn build_page_stack(
                             .divider(false),
                     ));
                     items.push(StackItem::InlineActions {
-                        ids: vec![ids.snip_date, ids.snip_save, ids.snip_remove],
+                        ids: vec![ids.snip_new, ids.snip_save, ids.snip_date, ids.snip_remove],
                         gap: 8,
                         min_h: 30,
-                        gap_after: 8,
+                        gap_after: 6,
                     });
                     items.push(StackItem::Custom {
                         id: ids.snip_status,
                         height: 0,
-                        gap_after: 8,
+                        gap_after: 6,
                     });
                     push_icon(ICON_SNIP_NOTE, icons::INFO, ui::Tone::Neutral);
                     items.push(StackItem::Row(
@@ -2835,10 +3181,16 @@ fn build_page_stack(
                 _ => {
                     extra_hidden.extend_from_slice(&learned_ids);
                     extra_hidden.extend_from_slice(&snip_ids);
+                    items.push(StackItem::InlineActions {
+                        ids: vec![ids.apps_filter_mine, ids.apps_filter_all],
+                        gap: 8,
+                        min_h: 28,
+                        gap_after: 8,
+                    });
                     items.push(StackItem::Custom {
                         id: ids.apps_table,
-                        height: 220,
-                        gap_after: 10,
+                        height: 196,
+                        gap_after: 16,
                     });
                     items.push(StackItem::Custom {
                         id: ids.apps_mode_lbl,
@@ -2851,9 +3203,27 @@ fn build_page_stack(
                         track_tag: TRACK_APPS_MODE,
                         desc_id: ids.apps_status,
                     });
-                    items.push(StackItem::Gap(8));
+                    items.push(StackItem::Row(
+                        RowSpec::new(ids.apps_kb_lbl)
+                            .stack_control(true)
+                            .control(RowControl::Segment {
+                                ids: ids.apps_kb_seg.to_vec(),
+                                min_h: 28,
+                                track_tag: TRACK_APPS_KB,
+                            })
+                            .divider(false),
+                    ));
+                    items.push(StackItem::Gap(4));
+                    let can_keep = selected_app(win).is_some_and(|r| r.source == RowSource::ForNow);
+                    let mut app_actions = vec![ids.apps_add, ids.apps_browse];
+                    if can_keep {
+                        app_actions.push(ids.apps_keep);
+                    } else {
+                        extra_hidden.push(ids.apps_keep);
+                    }
+                    app_actions.push(ids.apps_remove);
                     items.push(StackItem::InlineActions {
-                        ids: vec![ids.apps_add, ids.apps_keep, ids.apps_remove],
+                        ids: app_actions,
                         gap: 8,
                         min_h: 30,
                         gap_after: 10,
@@ -2910,14 +3280,37 @@ fn build_page_stack(
                     if bad == 0 { icons::CHECK } else { icons::WARNING },
                     if bad == 0 { ui::Tone::Success } else { ui::Tone::Attention },
                 );
-                items.push(StackItem::Row(
-                    RowSpec::new(ids.health_summary_title)
-                        .sub(ids.health_summary_sub)
-                        .icon(ICON_HEALTH_SUMMARY)
-                        .control(RowControl::Single(ids.health_again))
-                        .card(true),
-                ));
+                let health_rcol = ui_layout::scale_text(276, ts).max(276);
+                let show_rows = bad > 0 || win.health_details_open.get();
+                if bad == 0 {
+                    items.push(StackItem::Row(
+                        RowSpec::new(ids.health_summary_title)
+                            .sub(ids.health_summary_sub)
+                            .icon(ICON_HEALTH_SUMMARY)
+                            .right_col(health_rcol)
+                            .control(RowControl::InlineGroup {
+                                ids: vec![ids.health_details_btn, ids.health_again],
+                                gap: 8,
+                            })
+                            .card(true),
+                    ));
+                } else {
+                    extra_hidden.push(ids.health_details_btn);
+                    items.push(StackItem::Row(
+                        RowSpec::new(ids.health_summary_title)
+                            .sub(ids.health_summary_sub)
+                            .icon(ICON_HEALTH_SUMMARY)
+                            .control(RowControl::Single(ids.health_again))
+                            .card(true),
+                    ));
+                }
                 for i in 0..crate::health::COUNT {
+                    if !show_rows {
+                        extra_hidden.push(ids.health_title[i]);
+                        extra_hidden.push(ids.health_status[i]);
+                        extra_hidden.push(ids.health_fix[i]);
+                        continue;
+                    }
                     let check = checks.get(i);
                     let ok = check.is_some_and(|c| c.ok);
                     let has_fix = check.is_some_and(|c| c.fix.is_some());
@@ -2950,6 +3343,7 @@ fn build_page_stack(
                 RowSpec::new(ids.stats_title)
                     .sub(ids.stats_sub)
                     .icon(ICON_TOOL_STATS)
+                    .right_col(ui_layout::scale_text(212, ts).max(212))
                     .control(RowControl::InlineGroup {
                         ids: vec![ids.tools_stats, ids.tools_by_app],
                         gap: 8,
@@ -3030,7 +3424,6 @@ fn build_page_stack(
                 &more,
                 MORE_SYNC_SETTINGS,
                 None,
-                None,
                 Some(ICON_SYNC_SETTINGS),
             );
             push_icon(ICON_RESTART, icons::RESTART, ui::Tone::Neutral);
@@ -3039,7 +3432,6 @@ fn build_page_stack(
                 ids.restart,
                 &more,
                 MORE_RESTART,
-                None,
                 None,
                 Some(ICON_RESTART),
             );
@@ -3062,13 +3454,17 @@ fn build_page_stack(
                 &more,
                 0,
                 None,
-                None,
                 Some(ICON_ACTIVITY_KEEP),
             );
             items.push(StackItem::Gap(8));
+            let act_h = if righttype::notice::recent().is_empty() {
+                92
+            } else {
+                210
+            };
             items.push(StackItem::Custom {
                 id: ids.activity_table,
-                height: 210,
+                height: act_h,
                 gap_after: 4,
             });
             items.push(StackItem::Row(
@@ -3138,437 +3534,219 @@ fn build_page_stack(
             ));
         }
 
+        PAGE_SEARCH => {
+            items.push(StackItem::Title(ids.search_title));
+            items.push(StackItem::State(ids.search_state));
+            let hits_len = win.search_hits.borrow().len().min(SEARCH_MAX_RESULTS);
+            if hits_len == 0 {
+                items.push(StackItem::Custom {
+                    id: ids.search_empty,
+                    height: 0,
+                    gap_after: 12,
+                });
+                for idx in 0..SEARCH_MAX_RESULTS {
+                    extra_hidden.push(ids.search_res_title[idx]);
+                    extra_hidden.push(ids.search_res_sub[idx]);
+                    extra_hidden.push(ids.search_res_btn[idx]);
+                }
+            } else {
+                extra_hidden.push(ids.search_empty);
+                for idx in 0..hits_len {
+                    items.push(StackItem::Row(
+                        RowSpec::new(ids.search_res_title[idx])
+                            .sub(ids.search_res_sub[idx])
+                            .control(RowControl::Single(ids.search_res_btn[idx])),
+                    ));
+                }
+                for idx in hits_len..SEARCH_MAX_RESULTS {
+                    extra_hidden.push(ids.search_res_title[idx]);
+                    extra_hidden.push(ids.search_res_sub[idx]);
+                    extra_hidden.push(ids.search_res_btn[idx]);
+                }
+            }
+        }
+
         _ => {}
     }
 
-    (items, extra_hidden, figures, tile_icons, badges)
+    (items, extra_hidden, tile_icons, badges)
 }
 
-fn spelling_figure() -> FigureSpec {
-    let on = hook::fixes_spelling();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "teh → the".into(),
-                note: Some(tr(T::FigSpellingOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "teh".into(),
-                note: Some(tr(T::FigSpellingOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+fn page_nav_title(page: u8) -> T {
+    NAV.iter()
+        .find(|(_, p, _)| *p == page)
+        .map_or(T::NavFixing, |&(t, _, _)| t)
+}
+
+fn rank_search_matches(raw_query: &str) -> Vec<SearchEntry> {
+    let q = raw_query.trim();
+    if q.is_empty() {
+        return Vec::new();
     }
-}
-
-fn addresses_figure() -> FigureSpec {
-    let on = righttype::policy::fixes_addresses();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "www.google".into(),
-                note: Some(tr(T::FigAddrOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "ไทท.google".into(),
-                note: Some(tr(T::FigAddrOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+    let mut variants = Vec::with_capacity(4);
+    let low = q.to_lowercase();
+    if !low.is_empty() {
+        variants.push(low);
     }
-}
-
-fn brackets_figure() -> FigureSpec {
-    let on = hook::auto_bracket();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "()".into(),
-                note: Some(tr(T::FigBracketOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "(".into(),
-                note: Some(tr(T::FigBracketOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+    for cand in [
+        righttype::layout::auto_convert(q),
+        righttype::layout::en_to_th(q),
+        righttype::layout::th_to_en(q),
+    ] {
+        let c = cand.trim().to_lowercase();
+        if !c.is_empty() && !variants.contains(&c) {
+            variants.push(c);
+        }
     }
-}
+    let mut scored: Vec<(u8, usize, SearchEntry)> = Vec::new();
+    for (idx, &entry) in SEARCH_INDEX.iter().enumerate() {
+        let t_en = entry.title.get(Lang::En).to_lowercase();
+        let t_th = entry.title.get(Lang::Th).to_lowercase();
+        let s_en = entry.sub.get(Lang::En).to_lowercase();
+        let s_th = entry.sub.get(Lang::Th).to_lowercase();
+        let kw = entry.keywords.to_lowercase();
 
-fn complete_figure() -> FigureSpec {
-    let on = hook::completes_thai();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "พฤ → พฤศจิกายน".into(),
-                note: Some(tr(T::FigCompleteOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "พฤ".into(),
-                note: Some(tr(T::FigCompleteOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+        let mut best: Option<u8> = None;
+        for v in &variants {
+            let rank = if t_en.starts_with(v) || t_th.starts_with(v) {
+                Some(0)
+            } else if t_en.contains(v) || t_th.contains(v) {
+                Some(1)
+            } else if s_en.contains(v) || s_th.contains(v) || kw.contains(v) {
+                Some(2)
+            } else {
+                None
+            };
+            if let Some(r) = rank {
+                best = Some(best.map_or(r, |cur| cur.min(r)));
+            }
+        }
+        if let Some(r) = best {
+            scored.push((r, idx, entry));
+        }
     }
+    scored.sort_by_key(|(r, idx, _)| (*r, *idx));
+    scored
+        .into_iter()
+        .take(SEARCH_MAX_RESULTS)
+        .map(|(_, _, e)| e)
+        .collect()
 }
 
-fn pw_tag_figure() -> FigureSpec {
-    let on = crate::pwhint::is_enabled();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "••••  ‖".into(),
-                note: Some(tr(T::FigPwTagOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "••••".into(),
-                note: Some(tr(T::FigPwTagOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+fn apply_search_query(win: &SettingsWindow) {
+    let s = &win.surface;
+    let ids = &win.ids;
+    let raw = s.text_of(ids.search_edit);
+    let q = raw.trim();
+    if q.is_empty() {
+        win.search_hits.borrow_mut().clear();
+        if s.page() == PAGE_SEARCH {
+            let back = win.active_page.get().clamp(PAGE_FIXING, PAGE_HELP);
+            go_to(win, back);
+        }
+        return;
     }
+    let hits = rank_search_matches(q);
+    for (i, entry) in hits.iter().enumerate() {
+        s.set_text(ids.search_res_title[i], tr(entry.title));
+        s.set_text(ids.search_res_sub[i], tr(entry.sub));
+        let dest = format!("{}  ›", tr(page_nav_title(entry.page)));
+        s.set_text(ids.search_res_btn[i], &dest);
+    }
+    if hits.is_empty() {
+        s.set_text(ids.search_state, &trf(T::SearchEmptyTitle, &[("q", q)]));
+        s.set_text_style(ids.search_state, TextStyle::StateOff);
+    } else {
+        s.set_text(
+            ids.search_state,
+            &trf(T::SearchMatchCount, &[("n", &hits.len().to_string())]),
+        );
+        s.set_text_style(ids.search_state, TextStyle::State);
+    }
+    *win.search_hits.borrow_mut() = hits;
+    if s.page() != PAGE_SEARCH {
+        cancel_preview();
+        s.prepare_page(PAGE_SEARCH);
+    }
+    relayout(win);
 }
 
-fn detected_kb_figure() -> FigureSpec {
-    use righttype::layout::{english_variant, thai_variant, EnglishVariant, ThaiVariant};
-    let thai = match thai_variant() {
-        ThaiVariant::Kedmanee => T::KbKedmanee,
-        ThaiVariant::Pattachote => T::KbPattachote,
-        ThaiVariant::Manoonchai => T::KbManoonchai,
+fn jump_to_search_hit(win: &SettingsWindow, idx: usize) {
+    let Some(entry) = win.search_hits.borrow().get(idx).copied() else {
+        return;
     };
-    let english = match english_variant() {
-        EnglishVariant::Us => T::KbUs,
-        EnglishVariant::Uk => T::KbUk,
-        EnglishVariant::Dvorak => T::KbDvorak,
-        EnglishVariant::Colemak => T::KbColemak,
-    };
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: tr(T::ScopeThai).to_string(),
-                content: "ก ข ค".into(),
-                note: Some(tr(thai).to_string()),
-                chosen: true,
-            },
-            FigureState {
-                label: tr(T::ScopeEnglish).to_string(),
-                content: "ABC".into(),
-                note: Some(tr(english).to_string()),
-                chosen: true,
-            },
-        ])],
-    }
-}
-
-fn caps_figure() -> FigureSpec {
-    use righttype::capskey::CapsMode;
-    let mode = hook::caps_mode();
-    let ms = hook::caps_hold_ms();
-    match mode {
-        CapsMode::TapSwitches => FigureSpec {
-            parts: vec![FigurePart::States(vec![
-                FigureState {
-                    label: "Tap".into(),
-                    content: "ไทย ↔ EN".into(),
-                    note: Some(tr(T::FigCapsTapNote).to_string()),
-                    chosen: true,
-                },
-                FigureState {
-                    label: format!("Hold {}ms", ms),
-                    content: "CAPS LOCK".into(),
-                    note: Some(tr(T::FigCapsHoldNote).to_string()),
-                    chosen: true,
-                },
-            ])],
-        },
-        CapsMode::Off => FigureSpec {
-            parts: vec![FigurePart::States(vec![FigureState {
-                label: "Caps Lock".into(),
-                content: "CAPS LOCK".into(),
-                note: Some(tr(T::FigCapsOffNote).to_string()),
-                chosen: true,
-            }])],
-        },
-        CapsMode::CapsDisabled => FigureSpec {
-            parts: vec![FigurePart::States(vec![FigureState {
-                label: "Caps Lock".into(),
-                content: "—".into(),
-                note: Some(tr(T::FigCapsDisNote).to_string()),
-                chosen: false,
-            }])],
-        },
-    }
-}
-
-fn mode_figure() -> FigureSpec {
-    let mut parts = vec![FigurePart::Cell(FigureCell {
-        label: tr(T::FigYouType).to_string(),
-        content: "l;ylfu".into(),
-        underline_content: false,
-        dim_content: true,
-        note: None,
-    })];
-    match hook::mode() {
-        hook::Mode::Auto => {
-            parts.push(FigurePart::Arrow { via_key: None });
-            parts.push(FigurePart::Cell(FigureCell {
-                label: tr(T::FigYouGet).to_string(),
-                content: "สวัสดี".into(),
-                underline_content: true,
-                dim_content: false,
-                note: None,
-            }));
-        }
-        hook::Mode::Suggest => {
-            parts.push(FigurePart::Arrow { via_key: None });
-            parts.push(FigurePart::Cell(FigureCell {
-                label: tr(T::FigOffers).to_string(),
-                content: "สวัสดี".into(),
-                underline_content: false,
-                dim_content: false,
-                note: None,
-            }));
-            parts.push(FigurePart::Arrow {
-                via_key: Some("Tab".into()),
-            });
-            parts.push(FigurePart::Cell(FigureCell {
-                label: tr(T::FigYouGet).to_string(),
-                content: "สวัสดี".into(),
-                underline_content: true,
-                dim_content: false,
-                note: None,
-            }));
-        }
-        hook::Mode::Manual | hook::Mode::Code => {
-            parts.push(FigurePart::Arrow {
-                via_key: Some(hook::hotkeys().chord(Action::Flip).format()),
-            });
-            parts.push(FigurePart::Cell(FigureCell {
-                label: tr(T::FigYouGet).to_string(),
-                content: "สวัสดี".into(),
-                underline_content: true,
-                dim_content: false,
-                note: None,
-            }));
+    win.surface.set_text(win.ids.search_edit, "");
+    win.search_hits.borrow_mut().clear();
+    if entry.adv {
+        win.adv_open.borrow_mut()[(entry.page - 1) as usize] = true;
+        let adv_btn = match entry.page {
+            PAGE_FIXING => Some(win.ids.adv_fixing),
+            PAGE_CURSOR => Some(win.ids.adv_cursor),
+            PAGE_KEYBOARD => Some(win.ids.adv_keyboard),
+            PAGE_SWITCHING => Some(win.ids.adv_switching),
+            PAGE_PRIVACY => Some(win.ids.adv_privacy),
+            _ => None,
+        };
+        if let Some(btn) = adv_btn {
+            win.surface.set_fold_open(btn, true);
         }
     }
-    FigureSpec { parts }
-}
-
-fn live_figure() -> FigureSpec {
-    let on = hook::live_typing();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "สวัส".into(),
-                note: Some(tr(T::FigLiveOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "l;yl".into(),
-                note: Some(tr(T::FigLiveOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+    if let Some(tab) = entry.words_tab {
+        win.words_tab.set(tab);
     }
-}
-
-fn sentence_figure() -> FigureSpec {
-    FigureSpec {
-        parts: vec![
-            FigurePart::Cell(FigureCell {
-                label: tr(T::FigYouPress).to_string(),
-                content: "Ctrl+Alt+Backspace".into(),
-                underline_content: false,
-                dim_content: true,
-                note: Some("l;ylfu".into()),
-            }),
-            FigurePart::Arrow { via_key: None },
-            FigurePart::Cell(FigureCell {
-                label: tr(T::FigYouGet).to_string(),
-                content: "สวัสดี".into(),
-                underline_content: true,
-                dim_content: false,
-                note: None,
-            }),
-        ],
-    }
-}
-
-fn numbers_figure() -> FigureSpec {
-    FigureSpec {
-        parts: vec![
-            FigurePart::Cell(FigureCell {
-                label: tr(T::FigYouType).to_string(),
-                content: "-/".into(),
-                underline_content: false,
-                dim_content: true,
-                note: None,
-            }),
-            FigurePart::Arrow { via_key: None },
-            FigurePart::Cell(FigureCell {
-                label: tr(T::FigYouGet).to_string(),
-                content: "32".into(),
-                underline_content: true,
-                dim_content: false,
-                note: None,
-            }),
-        ],
-    }
-}
-
-fn feedback_figure() -> FigureSpec {
-    use righttype::offer_pill::FeedbackLevel;
-    let level = crate::caret::level();
-    let label_for = |t: T, chosen: bool| {
-        if chosen {
-            format!("{}{}", tr(t), tr(T::FigChosen))
-        } else {
-            tr(t).to_string()
+    if entry.page == PAGE_TOOLS {
+        let tid = (entry.target_id)(&win.ids);
+        if tid == win.ids.health_again {
+            win.health_details_open.set(true);
         }
-    };
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: label_for(T::FeedbackLevelMinimal, level == FeedbackLevel::Minimal),
-                content: "สวัสดี".into(),
-                note: Some(tr(T::FigMinimalNote).to_string()),
-                chosen: level == FeedbackLevel::Minimal,
-            },
-            FigureState {
-                label: label_for(T::FeedbackLevelNormal, level == FeedbackLevel::Normal),
-                content: "สวัสดี · ไทย".into(),
-                note: Some(tr(T::FigNormalNote).to_string()),
-                chosen: level == FeedbackLevel::Normal,
-            },
-            FigureState {
-                label: label_for(T::FeedbackLevelDetailed, level == FeedbackLevel::Detailed),
-                content: "กรุงเ → กรุงเทพฯ".into(),
-                note: Some(tr(T::FigDetailedNote).to_string()),
-                chosen: level == FeedbackLevel::Detailed,
-            },
-        ])],
+    }
+    go_to(win, entry.page);
+    let target_hwnd = win.surface.hwnd_of((entry.target_id)(&win.ids));
+    win.surface.scroll_into_view(target_hwnd);
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(target_hwnd);
     }
 }
 
-fn shortcuts_figure() -> FigureSpec {
-    let on = hook::shortcuts_in_english();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "Ctrl+C".into(),
-                note: Some(tr(T::FigScOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "Ctrl+แ".into(),
-                note: Some(tr(T::FigScOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+fn reset_clear_confirm(win: &SettingsWindow) {
+    if let Some((armed_id, _)) = win.confirm_clear.replace(None) {
+        win.surface.set_text(armed_id, tr(T::BtnClearAll));
     }
 }
 
-fn guard_figure() -> FigureSpec {
-    let on = hook::guards_switch();
-    FigureSpec {
-        parts: vec![FigurePart::States(vec![
-            FigureState {
-                label: if on {
-                    format!("{}{}", tr(T::FigOn), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOn).to_string()
-                },
-                content: "ไทย → EN → ไทย".into(),
-                note: Some(tr(T::FigGuardOnNote).to_string()),
-                chosen: on,
-            },
-            FigureState {
-                label: if !on {
-                    format!("{}{}", tr(T::FigOff), tr(T::FigChosen))
-                } else {
-                    tr(T::FigOff).to_string()
-                },
-                content: "ไทย → EN".into(),
-                note: Some(tr(T::FigGuardOffNote).to_string()),
-                chosen: !on,
-            },
-        ])],
+fn arm_or_confirm_clear(win: &SettingsWindow, id: u16) -> bool {
+    if let Some((armed_id, at)) = win.confirm_clear.get() {
+        if armed_id == id && at.elapsed() < std::time::Duration::from_secs(4) {
+            win.confirm_clear.set(None);
+            win.surface.set_text(id, tr(T::BtnClearAll));
+            return true;
+        }
+        win.surface.set_text(armed_id, tr(T::BtnClearAll));
+    }
+    win.confirm_clear.set(Some((id, std::time::Instant::now())));
+    win.surface.set_text(id, tr(T::BtnClearConfirm));
+    relayout(win);
+    false
+}
+
+fn start_hero_stage_anim(win: &SettingsWindow) {
+    let style = righttype::feedback::liquid_ink().then(righttype::liquid_ink::style);
+    HERO_STAGE_ANIM.with(|a| {
+        *a.borrow_mut() = Some(StageAnim {
+            style,
+            started: std::time::Instant::now(),
+        });
+    });
+    if style.is_some() && crate::overlay::client_animation_on() {
+        win.surface.request_vsync();
+    } else if let Some(rc) = HERO_STAGE_RECT.with(|r| r.get()) {
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
+                win.surface.hwnd,
+                Some(&rc),
+                false,
+            );
+        }
     }
 }
 
@@ -3628,6 +3806,7 @@ fn sync(win: &SettingsWindow) {
     );
 
     s.set_checked(ids.live_typing.ctl, hook::live_typing());
+    s.set_enabled(ids.live_typing.ctl, is_on && mode != hook::Mode::Manual);
     s.set_checked(ids.spelling.ctl, hook::fixes_spelling());
     s.set_checked(ids.kb_addresses.ctl, righttype::policy::fixes_addresses());
     s.set_checked(ids.auto_bracket.ctl, hook::auto_bracket());
@@ -3679,7 +3858,17 @@ fn sync(win: &SettingsWindow) {
     } else {
         s.set_menu_selected(ids.accent_menu, accent_idx);
     }
-    s.set_menu_selected(ids.effect_menu, effect_menu_index());
+    let active_chip = effect_chip_index();
+    for (idx, &cid) in ids.effect_chips.iter().enumerate() {
+        s.set_checked(cid, active_chip == Some(idx));
+    }
+    if active_chip.is_none() && righttype::feedback::liquid_ink() {
+        let st_lbl = tr(ink_style_label(righttype::liquid_ink::style()));
+        s.set_text(ids.effect_lab_menu, &format!("{}  ▾", st_lbl));
+    } else {
+        s.set_text(ids.effect_lab_menu, tr(T::FxLabMenu));
+    }
+    s.set_menu_selected(ids.effect_lab_menu, effect_lab_index());
     s.set_enabled(ids.preview_replay, righttype::feedback::liquid_ink());
     let ostyle = overlay::offer_style();
     s.set_checked(ids.offer_solid, ostyle == overlay::OfferStyle::Glow);
@@ -3729,11 +3918,21 @@ fn sync(win: &SettingsWindow) {
             _ => T::AppsIntro,
         }),
     );
+    s.set_checked(ids.apps_filter_mine, !win.show_all_apps.get());
+    s.set_checked(ids.apps_filter_all, win.show_all_apps.get());
     sync_words_summary(win);
     sync_app_choice(win);
 
     // Page 6: Tools
     sync_tools_state(win);
+    s.set_text(
+        ids.health_details_btn,
+        tr(if win.health_details_open.get() {
+            T::HealthHideDetails
+        } else {
+            T::HealthShowDetails
+        }),
+    );
 
     // Page 7: Privacy
     s.set_text(
@@ -3840,33 +4039,25 @@ fn fill_health(win: &SettingsWindow) {
 fn menu_picked(win: &SettingsWindow, id: u16, chosen: usize) {
     let ids = &win.ids;
     if id == ids.accent_menu {
-        if let Some(&tmpl) = AccentTemplate::ALL.get(chosen) {
-            ui::set_accent_template(tmpl);
+    if let Some(&tmpl) = AccentTemplate::ALL.get(chosen) {
+        ui::set_accent_template(tmpl);
+        config::persist();
+        ui::refresh_all_surfaces();
+        sync(win);
+        relayout(win);
+        if win.surface.page() == PAGE_CURSOR {
+            start_hero_stage_anim(win);
+        }
+    }
+    } else if id == ids.effect_lab_menu {
+        if let Some(&st) = LAB_EFFECT_CHOICES.get(chosen) {
+            let audio = righttype::feedback::audio_click();
+            righttype::liquid_ink::set_style(st);
+            hook::set_wave1_feedback(true, audio);
             config::persist();
-            ui::refresh_all_surfaces();
             sync(win);
             relayout(win);
-        }
-    } else if id == ids.effect_menu {
-        if let Some(&opt) = EFFECT_MENU_CHOICES.get(chosen) {
-            let audio = righttype::feedback::audio_click();
-            match opt {
-                Some(st) => {
-                    righttype::liquid_ink::set_style(st);
-                    hook::set_wave1_feedback(true, audio);
-                    config::persist();
-                    sync(win);
-                    relayout(win);
-                    preview_ink_in_stage(win, st);
-                }
-                None => {
-                    cancel_preview();
-                    hook::set_wave1_feedback(false, audio);
-                    config::persist();
-                    sync(win);
-                    relayout(win);
-                }
-            }
+            preview_ink_in_stage(win, st);
         }
     } else if id == ids.kb_caps_menu {
         if let Some(&mode) = CAPS_MODES.get(chosen) {
@@ -3882,31 +4073,19 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     let ids = &win.ids;
     let s = &win.surface;
 
+    if let Some(res_idx) = ids.search_res_btn.iter().position(|&b| b == id) {
+        jump_to_search_hit(win, res_idx);
+        return;
+    }
+
     // Navigation rail
     if let Some(i) = ids.nav.iter().position(|&n| n == id) {
         let target = NAV[i].1;
-        cancel_preview();
-        if s.page() == PAGE_KEYBOARD && target != PAGE_KEYBOARD {
-            hook::cancel_capture();
-            clear_capturing_btn(win);
-            s.set_text(ids.keys_status, tr(T::NoteHotkeys));
+        if !s.text_of(ids.search_edit).trim().is_empty() {
+            s.set_text(ids.search_edit, "");
+            win.search_hits.borrow_mut().clear();
         }
-        for (idx, &btn) in ids.nav.iter().enumerate() {
-            s.set_checked(btn, idx == i);
-        }
-        s.prepare_page(target);
-        if target == PAGE_TOOLS {
-            refresh_health(win);
-        } else if target == PAGE_WORDS {
-            fill_learned(win, None);
-            fill_phrases(win);
-            fill_snippets(win, None);
-            fill_apps(win, None);
-        } else if target == PAGE_HELP {
-            fill_activity(win);
-        }
-        sync(win);
-        relayout(win);
+        go_to(win, target);
         return;
     }
 
@@ -3952,7 +4131,7 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         if lang != i18n::lang() {
             config::set_language(Some(lang));
             config::persist();
-            let page = s.page();
+            let page = win.active_page.get().clamp(PAGE_FIXING, PAGE_HELP);
             let mut rc = RECT::default();
             let has_rc = unsafe { GetWindowRect(s.hwnd, &mut rc).is_ok() };
             REBUILD_STATE.with(|st| {
@@ -4044,7 +4223,29 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         crate::caret::set_level(FEEDBACK_LEVELS[j]);
         config::persist();
         sync(win);
+        start_hero_stage_anim(win);
         relayout(win);
+        return;
+    } else if let Some(chip_idx) = ids.effect_chips.iter().position(|&b| b == id) {
+        let audio = righttype::feedback::audio_click();
+        match CHIP_EFFECT_CHOICES[chip_idx] {
+            Some(st) => {
+                righttype::liquid_ink::set_style(st);
+                hook::set_wave1_feedback(true, audio);
+                config::persist();
+                sync(win);
+                relayout(win);
+                preview_ink_in_stage(win, st);
+            }
+            None => {
+                cancel_preview();
+                hook::set_wave1_feedback(false, audio);
+                config::persist();
+                sync(win);
+                relayout(win);
+                start_hero_stage_anim(win);
+            }
+        }
         return;
     } else if id == ids.audio_click.ctl {
         hook::set_wave1_feedback(righttype::feedback::liquid_ink(), s.checked(id));
@@ -4061,13 +4262,15 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         overlay::set_offer_style(style);
         config::persist();
         sync(win);
+        start_hero_stage_anim(win);
         ui::redraw_all(s.hwnd);
         return;
     } else if id == ids.preview_replay {
         if righttype::feedback::liquid_ink() {
             preview_ink_in_stage(win, righttype::liquid_ink::style());
+        } else {
+            start_hero_stage_anim(win);
         }
-        ui::redraw_all(s.hwnd);
         return;
     } else if id == ids.complete_thai.ctl {
         hook::set_completes_thai(s.checked(id));
@@ -4199,12 +4402,14 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     } else if id == ids.learned_remove {
         remove_learned(win);
     } else if id == ids.clear_learned {
-        learn::clear();
-        fill_learned(win, None);
-        s.set_text(ids.learned_status, "");
-        overlay::show(tr(T::ToastLearnedCleared));
-        sync(win);
-        relayout(win);
+        if arm_or_confirm_clear(win, id) {
+            learn::clear();
+            fill_learned(win, None);
+            s.set_text(ids.learned_status, "");
+            overlay::show(tr(T::ToastLearnedCleared));
+            sync(win);
+            relayout(win);
+        }
         return;
     } else if id == ids.import_learned {
         import_learned(win);
@@ -4213,11 +4418,27 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     } else if id == ids.phrases_remove {
         remove_phrase(win);
     } else if id == ids.phrases_clear {
-        hook::phrases_clear();
-        fill_phrases(win);
-        s.set_text(ids.phrases_status, "");
-        overlay::show(tr(T::ToastPhrasesCleared));
-        sync(win);
+        if arm_or_confirm_clear(win, id) {
+            hook::phrases_clear();
+            fill_phrases(win);
+            s.set_text(ids.phrases_status, "");
+            overlay::show(tr(T::ToastPhrasesCleared));
+            sync(win);
+            relayout(win);
+        }
+        return;
+    } else if id == ids.snip_new {
+        s.set_text(ids.snip_trigger, "");
+        s.set_text(ids.snip_text, "");
+        s.set_text(ids.snip_status, "");
+        for (k, &sc) in ids.snip_scope.iter().enumerate() {
+            s.set_checked(sc, k == 2);
+        }
+        fill_snippets(win, None);
+        let trig_hwnd = s.hwnd_of(ids.snip_trigger);
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(trig_hwnd);
+        }
         relayout(win);
         return;
     } else if id == ids.snip_date {
@@ -4227,17 +4448,40 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         save_snippet(win);
     } else if id == ids.snip_remove {
         remove_snippet(win);
+    } else if id == ids.apps_filter_mine || id == ids.apps_filter_all {
+        let want_all = id == ids.apps_filter_all;
+        if win.show_all_apps.get() != want_all {
+            win.show_all_apps.set(want_all);
+            fill_apps(win, None);
+            sync(win);
+            relayout(win);
+        }
+        return;
     } else if let Some(i) = ids.app_seg.iter().position(|&b| b == id) {
         set_app_mode(win, APP_MODE_CHOICES[i]);
+    } else if let Some(j) = ids.apps_kb_seg.iter().position(|&b| b == id) {
+        let kb = match j {
+            1 => Some(righttype::per_app::AppKeyboard::English),
+            2 => Some(righttype::per_app::AppKeyboard::Thai),
+            _ => None,
+        };
+        set_app_keyboard(win, kb);
     } else if id == ids.apps_add {
         add_app(win);
+    } else if id == ids.apps_browse {
+        browse_exe(win);
     } else if id == ids.apps_keep {
         keep_app(win);
     } else if id == ids.apps_remove {
         remove_app(win);
     }
     // Page 6: Tools
-    else if id == ids.tools_clean {
+    else if id == ids.health_details_btn {
+        win.health_details_open.set(!win.health_details_open.get());
+        sync(win);
+        relayout(win);
+        return;
+    } else if id == ids.tools_clean {
         crate::clean::request_open(crate::clean::Mode::Clean);
         return;
     } else if id == ids.tools_test {
@@ -4320,11 +4564,13 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
     }
     // Page 8: Help and messages
     else if id == ids.activity_clear {
-        righttype::notice::clear();
-        fill_activity(win);
-        s.set_text(ids.activity_status, tr(T::ActivityCleared));
-        sync(win);
-        relayout(win);
+        if arm_or_confirm_clear(win, id) {
+            righttype::notice::clear();
+            fill_activity(win);
+            s.set_text(ids.activity_status, tr(T::ActivityCleared));
+            sync(win);
+            relayout(win);
+        }
         return;
     } else if id == ids.activity_keep.ctl {
         righttype::notice::set_keeping(s.checked(id));
@@ -4671,7 +4917,28 @@ fn app_rows() -> Vec<AppRow> {
 fn fill_apps(win: &SettingsWindow, exe: Option<&str>) {
     let s = &win.surface;
     let keep = s.selected_row(win.ids.apps_table);
-    let rows = app_rows();
+    let mut rows = app_rows();
+    if !win.show_all_apps.get() {
+        rows.retain(|r| {
+            matches!(
+                r.source,
+                RowSource::ForNow | RowSource::Chosen | RowSource::KeyboardOnly | RowSource::Blocked
+            )
+        });
+        s.set_table_empty_state(
+            win.ids.apps_table,
+            icons::LEARNED,
+            tr(T::AppsEmptyMineTitle),
+            tr(T::AppsEmptyMineSub),
+        );
+    } else {
+        s.set_table_empty_state(
+            win.ids.apps_table,
+            icons::LEARNED,
+            tr(T::AppsEmptyMineTitle),
+            tr(T::AppsEmptyMineSub),
+        );
+    }
     let paths = win.paths.borrow();
     let cells: Vec<Vec<String>> = rows
         .iter()
@@ -4691,7 +4958,7 @@ fn fill_apps(win: &SettingsWindow, exe: Option<&str>) {
             });
             let place = paths.get(&r.exe).cloned().unwrap_or_else(|| "—".into());
             let keyboard = match crate::apps::keyboard(&r.exe) {
-                None => "—".to_string(),
+                None => tr(T::KbDefault).to_string(),
                 k => tr(crate::palette::keyboard_name(k)).to_string(),
             };
             vec![r.exe.clone(), mode, keyboard, by.to_string(), place]
@@ -4805,14 +5072,105 @@ fn sync_app_choice(win: &SettingsWindow) {
         });
         win.surface.set_checked(*id, on);
     }
+    let kb_idx = match row.as_ref().and_then(|r| crate::apps::keyboard(&r.exe)) {
+        Some(
+            righttype::per_app::AppKeyboard::English
+            | righttype::per_app::AppKeyboard::EnglishOutsideText,
+        ) => 1,
+        Some(righttype::per_app::AppKeyboard::Thai) => 2,
+        None => 0,
+    };
+    for (i, &id) in win.ids.apps_kb_seg.iter().enumerate() {
+        win.surface.set_checked(id, row.is_some() && i == kb_idx);
+    }
+    let can_edit = row.as_ref().is_some_and(|r| r.source != RowSource::Safety);
+    for &id in &win.ids.app_seg {
+        win.surface.set_enabled(id, can_edit);
+    }
+    for &id in &win.ids.apps_kb_seg {
+        win.surface.set_enabled(id, can_edit);
+    }
 }
 
 fn app_table_event(win: &Rc<SettingsWindow>, event: ui::TableEvent) {
     match event {
-        ui::TableEvent::Selected | ui::TableEvent::Activated => sync_app_choice(win),
+        ui::TableEvent::Selected | ui::TableEvent::Activated => {
+            sync_app_choice(win);
+            relayout(win);
+        }
         ui::TableEvent::Delete => remove_app(win),
         ui::TableEvent::Menu { x, y } => app_menu(win, x, y),
     }
+}
+
+fn set_app_keyboard(win: &SettingsWindow, kb: Option<righttype::per_app::AppKeyboard>) {
+    let Some(row) = selected_app(win) else {
+        win.surface
+            .set_text(win.ids.apps_status, tr(T::AppsPickFirst));
+        sync_app_choice(win);
+        relayout(win);
+        return;
+    };
+    if row.source == RowSource::Safety {
+        win.surface
+            .set_text(win.ids.apps_status, tr(T::AppsBuiltIn));
+        sync_app_choice(win);
+        relayout(win);
+        return;
+    }
+    crate::apps::set_keyboard(&row.exe, kb);
+    config::persist();
+    fill_apps(win, Some(&row.exe));
+    win.surface.set_text(
+        win.ids.apps_status,
+        &format!(
+            "{} · {}",
+            row.exe,
+            match kb {
+                None => tr(T::KbDefault),
+                k => tr(crate::palette::keyboard_name(k)),
+            }
+        ),
+    );
+    relayout(win);
+}
+
+fn browse_exe(win: &SettingsWindow) {
+    let mut dialog = nwg::FileDialog::default();
+    let filters = format!("{}|{}", tr(T::ExePickerFilter), tr(T::ExePickerAll));
+    if nwg::FileDialog::builder()
+        .action(nwg::FileDialogAction::Open)
+        .filters(filters.as_str())
+        .build(&mut dialog)
+        .is_err()
+    {
+        return;
+    }
+    if !dialog.run(Some(&win.window)) {
+        return;
+    }
+    let Ok(selected) = dialog.get_selected_item() else {
+        return;
+    };
+    let path = std::path::PathBuf::from(&selected);
+    let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let exe = fname.to_ascii_lowercase();
+    if !exe.ends_with(".exe") {
+        return;
+    }
+    win.paths
+        .borrow_mut()
+        .insert(exe.clone(), path.to_string_lossy().into_owned());
+    win.show_all_apps.set(false);
+    crate::apps::set(&exe, Some(hook::mode().into()));
+    config::persist();
+    fill_apps(win, Some(&exe));
+    win.surface
+        .set_text(win.ids.apps_status, &trf(T::AppsAdded, &[("app", &exe)]));
+    sync(win);
+    relayout(win);
 }
 
 fn set_app_mode(win: &SettingsWindow, mode: AppMode) {
@@ -5305,13 +5663,21 @@ fn registered_elsewhere(chord: righttype::hotkeys::Chord) -> bool {
 
 fn go_to(win: &SettingsWindow, page: u8) {
     cancel_preview();
+    reset_clear_confirm(win);
     if win.surface.page() == PAGE_KEYBOARD && page != PAGE_KEYBOARD {
         hook::cancel_capture();
         clear_capturing_btn(win);
         win.surface.set_text(win.ids.keys_status, tr(T::NoteHotkeys));
     }
+    if page != PAGE_SEARCH {
+        win.active_page.set(page);
+    }
+    let active = win.active_page.get();
     for (i, nav) in win.ids.nav.iter().enumerate() {
-        win.surface.set_checked(*nav, NAV[i].1 == page);
+        win.surface.set_checked(*nav, NAV[i].1 == active);
+    }
+    if page != PAGE_CURSOR {
+        HERO_STAGE_RECT.with(|r| r.set(None));
     }
     win.surface.prepare_page(page);
     if page == PAGE_TOOLS {
@@ -5326,6 +5692,9 @@ fn go_to(win: &SettingsWindow, page: u8) {
     }
     sync(win);
     relayout(win);
+    if page == PAGE_CURSOR {
+        start_hero_stage_anim(win);
+    }
 }
 
 fn finish(win: &Rc<SettingsWindow>) {
@@ -5333,8 +5702,11 @@ fn finish(win: &Rc<SettingsWindow>) {
     let _ = OPEN.compare_exchange(my, 0, Ordering::AcqRel, Ordering::Acquire);
     cancel_preview();
     hook::cancel_capture();
+    hook::set_passthrough_hwnds(&[]);
+    hook::set_sandbox_hwnds(&[]);
     PAINT_CACHE.with(|c| *c.borrow_mut() = PaintCache::default());
-    PREVIEW_WORD_DEV.with(|c| c.set(None));
+    HERO_STAGE_RECT.with(|c| c.set(None));
+    TOUR_TARGET_RECT.with(|c| c.set(None));
     win.surface.detach();
     if let Some(h) = win.handler.borrow_mut().take() {
         nwg::unbind_event_handler(&h);
@@ -5395,6 +5767,13 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
                     && r.right > clip.left
                     && r.left < clip.right)
         };
+
+        if let Some((sx, sy, sw, sh)) = cache.search_frame {
+            let src = rect(sx, sy, sw, sh);
+            if visible_in_clip(src) {
+                field(g, src);
+            }
+        }
 
         if cache.lang_track.2 > 0 && cache.lang_track.3 > 0 {
             let trc = rect(
@@ -5469,10 +5848,6 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
                                 };
                                 draw_qr(hdc, qx, qy, sz, qr_matrix);
                             }
-                        } else if let Some((_, spec)) =
-                            cache.figures.iter().find(|(tag, _)| *tag == band.tag)
-                        {
-                            ui::paint_figure(g, hdc, rc, spec, fonts);
                         }
                     }
                     _ => {}
@@ -5484,8 +5859,9 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
 
 fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool) {
     use windows::Win32::Graphics::Gdi::{
-        DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+        DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     };
+    HERO_STAGE_RECT.with(|c| c.set(Some(rc)));
     let hc = ui::is_high_contrast();
     let host_p = pal();
     let stage_dark = if hc { ui::is_dark() } else { ui::is_dark() ^ flipped };
@@ -5495,28 +5871,25 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool
         .flatten();
     let tok = theme::tokens(tmpl, stage_dark, sys);
 
-    let (stage_surf, stage_edge, stage_text, stage_text2, stage_ink, stage_wash, stage_offer_edge) =
-        if hc {
-            (
-                host_p.surface,
-                host_p.border,
-                host_p.text,
-                host_p.text_dim,
-                host_p.accent,
-                host_p.wash,
-                host_p.text,
-            )
-        } else {
-            (
-                tok.surface,
-                tok.hairline,
-                tok.text,
-                tok.text2,
-                tok.ink,
-                tok.wash,
-                tok.offer_edge,
-            )
-        };
+    let (stage_surf, stage_edge, stage_text, stage_text2, stage_ink, stage_offer_edge) = if hc {
+        (
+            host_p.surface,
+            host_p.border,
+            host_p.text,
+            host_p.text_dim,
+            host_p.accent,
+            host_p.text,
+        )
+    } else {
+        (
+            tok.surface,
+            tok.hairline,
+            tok.text,
+            tok.text2,
+            tok.ink,
+            tok.offer_edge,
+        )
+    };
 
     let caption = tr(if hc {
         T::PreviewOnHc
@@ -5525,35 +5898,54 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool
     } else {
         T::PreviewOnLight
     });
+    let fb_level = crate::caret::level();
+    let fb_name = tr(match fb_level {
+        righttype::offer_pill::FeedbackLevel::Minimal => T::FeedbackLevelMinimal,
+        righttype::offer_pill::FeedbackLevel::Normal => T::FeedbackLevelNormal,
+        righttype::offer_pill::FeedbackLevel::Detailed => T::FeedbackLevelDetailed,
+    });
 
     ui::with_active_fonts(|fonts| {
         let pad_x = px(12);
         let pad_top = px(8);
         let avail_w = (rc.right - rc.left - pad_x * 2).max(60);
         let cap_h = ui::measure(hdc, caption, avail_w, fonts.micro).max(px(16));
+        let fb_w = measure_width(hdc, fb_name, fonts.micro) + px(6);
         ui::text(
             hdc,
             caption,
             RECT {
                 left: rc.left + pad_x,
                 top: rc.top + pad_top,
-                right: rc.right - pad_x,
+                right: (rc.right - pad_x - fb_w - px(8)).max(rc.left + pad_x + px(40)),
                 bottom: rc.top + pad_top + cap_h,
             },
             fonts.micro,
             host_p.text_dim,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
+        ui::text(
+            hdc,
+            fb_name,
+            RECT {
+                left: (rc.right - pad_x - fb_w).max(rc.left + pad_x),
+                top: rc.top + pad_top,
+                right: rc.right - pad_x,
+                bottom: rc.top + pad_top + cap_h,
+            },
+            fonts.micro,
+            host_p.accent,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
 
         let app_rc = RECT {
             left: rc.left + pad_x,
             top: rc.top + pad_top + cap_h + px(6),
             right: rc.right - pad_x,
-            bottom: (rc.bottom - px(10)).max(rc.top + pad_top + cap_h + px(40)),
+            bottom: (rc.bottom - px(10)).max(rc.top + pad_top + cap_h + px(44)),
         };
         let surf_r = ui::pxf(theme::radii::SURFACE as f32);
-        g.fill_round(app_rc, surf_r, stage_surf);
-        g.stroke_round(app_rc, surf_r, ui::pxf(1.0).max(1.0), stage_edge);
+        g.fill_and_stroke_round(app_rc, surf_r, stage_surf, stage_edge, ui::pxf(1.0).max(1.0));
 
         let inner_x = app_rc.left + px(14);
         let inner_r = app_rc.right - px(14);
@@ -5571,178 +5963,92 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool
             bottom: app_rc.bottom - px(6),
         };
 
-        // --- Row 1: Fixed word + active effect + concentric language tag ----
-        let lbl1 = tr(T::PreviewFixedLabel);
-        let lbl1_w = measure_width(hdc, lbl1, fonts.small);
-        ui::text(
-            hdc,
-            lbl1,
-            RECT {
-                right: (row1.left + lbl1_w + px(4)).min(row1.right),
-                ..row1
-            },
-            fonts.small,
-            stage_text2,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        let word = "สวัสดี";
-        let wx = row1.left + lbl1_w + px(6);
-        let ww = measure_width(hdc, word, fonts.body_strong);
-        let wh = ui::measure(hdc, word, ww.max(40), fonts.body_strong);
-        let wy = row1.top + ((row1.bottom - row1.top) - wh) / 2;
-        let word_rc = RECT {
-            left: wx,
-            top: wy,
-            right: (wx + ww + px(2)).min(row1.right),
-            bottom: wy + wh,
+        // --- Row 1: 144 Hz Direct2D Hero Stage effect + language tag --------
+        let tag_reserved = if fb_level != righttype::offer_pill::FeedbackLevel::Minimal {
+            let tw = measure_width(hdc, "ไทย", fonts.small);
+            tw + px(22)
+        } else {
+            0
         };
-        PREVIEW_WORD_DEV.with(|c| {
-            let doc_top = word_rc.top + ui::page_scroll_dev();
-            c.set(Some((
-                word_rc.left,
-                doc_top,
-                (word_rc.right - word_rc.left).max(1),
-                (word_rc.bottom - word_rc.top).max(1),
-            )));
+        let (fx_style_opt, elapsed_ms) = HERO_STAGE_ANIM.with(|a| {
+            if let Some(anim) = *a.borrow() {
+                (anim.style, anim.started.elapsed().as_millis() as u64)
+            } else {
+                let st = righttype::feedback::liquid_ink().then(righttype::liquid_ink::style);
+                let idle_ms = match st {
+                    Some(InkStyle::Wipe) => 600,
+                    Some(InkStyle::Grain) => 420,
+                    Some(InkStyle::Fade) => 440,
+                    _ => 320,
+                };
+                (st, idle_ms)
+            }
         });
 
-        let fx_on = righttype::feedback::liquid_ink();
-        let fx_style = righttype::liquid_ink::style();
-        let hi_rc = RECT {
-            left: word_rc.left - px(4),
-            top: word_rc.top + px(1),
-            right: word_rc.right + px(4),
-            bottom: word_rc.bottom - px(1),
-        };
-        if fx_on {
-            match fx_style {
-                InkStyle::Highlight => {
-                    let fill_c = if hc { host_p.wash } else { stage_wash };
-                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
-                }
-                InkStyle::Shine => {
-                    let fill_c = ui::blend(stage_surf, stage_ink, 22);
-                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
-                }
-                InkStyle::Fade => {
-                    let fill_c = ui::blend(stage_surf, stage_ink, 18);
-                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
-                }
-                InkStyle::Wipe => {
-                    let half_w = RECT {
-                        right: hi_rc.left + (hi_rc.right - hi_rc.left) * 2 / 3,
-                        ..hi_rc
-                    };
-                    g.fill_round(
-                        half_w,
-                        ui::pxf(theme::radii::CONTROL_INNER as f32),
-                        ui::blend(stage_surf, stage_ink, 24),
-                    );
-                }
-                InkStyle::Grain => {
-                    let dot_c = ui::blend(stage_surf, stage_ink, 45);
-                    let step = px(5).max(4);
-                    let sz = px(2).max(2);
-                    let mut gx = hi_rc.left + px(2);
-                    let mut col = 0;
-                    while gx + sz <= hi_rc.right - px(2) {
-                        let gy = hi_rc.top + px(3) + if col % 2 == 0 { 0 } else { step / 2 };
-                        if gy + sz <= hi_rc.bottom - px(3) {
-                            ui::fill(
-                                hdc,
-                                RECT {
-                                    left: gx,
-                                    top: gy,
-                                    right: gx + sz,
-                                    bottom: gy + sz,
-                                },
-                                dot_c,
-                            );
-                        }
-                        gx += step;
-                        col += 1;
-                    }
-                }
-                InkStyle::Chip => {
-                    let fill_c = ui::blend(stage_surf, stage_ink, 16);
-                    g.fill_round(hi_rc, ui::pxf(theme::radii::CONTROL_INNER as f32), fill_c);
-                    g.stroke_round(
-                        hi_rc,
-                        ui::pxf(theme::radii::CONTROL_INNER as f32),
-                        ui::pxf(1.0).max(1.0),
-                        stage_ink,
-                    );
-                }
-                InkStyle::Underline => {}
-            }
-        }
-
-        ui::text(
-            hdc,
-            word,
-            word_rc,
-            fonts.body_strong,
-            stage_text,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        if fx_on && matches!(fx_style, InkStyle::Underline | InkStyle::Shine | InkStyle::Wipe) {
-            let ul_h = px(2).max(2);
-            let ul_y = (word_rc.bottom - px(2)).min(row1.bottom - ul_h);
-            ui::fill(
-                hdc,
-                RECT {
-                    left: word_rc.left,
-                    top: ul_y,
-                    right: word_rc.right,
-                    bottom: ul_y + ul_h,
-                },
+        let stage_x = row1.left as f32;
+        let stage_y = row1.top as f32;
+        let stage_w = ((row1.right - tag_reserved - row1.left).max(120)) as f32;
+        let stage_h = (row1.bottom - row1.top).max(20) as f32;
+        let font_px = ui::text_px(16).max(14) as f32;
+        g.with_d2d(|canvas| {
+            righttype::liquid_ink::paint_stage_effect(
+                canvas,
+                fx_style_opt,
+                stage_x,
+                stage_y,
+                stage_w,
+                stage_h,
+                font_px,
+                elapsed_ms,
                 stage_ink,
+                stage_dark,
+                "l;ylfu",
+                "สวัสดี",
+                stage_surf,
+                stage_text,
+                stage_text2,
             );
-        }
+        });
 
-        if crate::caret::level() != righttype::offer_pill::FeedbackLevel::Minimal {
+        if fb_level != righttype::offer_pill::FeedbackLevel::Minimal {
             let tag_text = "ไทย";
             let tw = measure_width(hdc, tag_text, fonts.small);
             let tag_h = ui::measure(hdc, tag_text, tw.max(20), fonts.small).max(px(22));
             let tag_w = tw + px(14);
-            let tag_x = (word_rc.right + px(10)).min(row1.right - tag_w);
+            let tag_x = (row1.right - tag_w).max(row1.left);
             let tag_y = row1.top + ((row1.bottom - row1.top) - tag_h) / 2;
-            if tag_x > word_rc.right + px(2) {
-                let tag_rc = RECT {
-                    left: tag_x,
-                    top: tag_y,
-                    right: tag_x + tag_w,
-                    bottom: tag_y + tag_h,
-                };
-                let tag_r = ui::pxf(theme::radii::TAG as f32);
-                let tag_sheer = overlay::offer_style() == overlay::OfferStyle::Glass;
-                let tag_fill = if hc {
-                    host_p.accent
-                } else if tag_sheer {
-                    ui::blend(stage_surf, 0x5C_5B63, 86)
-                } else {
-                    0x5C_5B63
-                };
-                let tag_border = if hc {
-                    host_p.text
-                } else if tag_sheer {
-                    0xB0_B0B5
-                } else {
-                    0x8B_8A91
-                };
-                let tag_fg = if hc { host_p.on_accent } else { 0xFF_FFFF };
-                g.fill_round(tag_rc, tag_r, tag_fill);
-                g.stroke_round(tag_rc, tag_r, ui::pxf(1.0).max(1.0), tag_border);
-                ui::text(
-                    hdc,
-                    tag_text,
-                    tag_rc,
-                    fonts.small,
-                    tag_fg,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-            }
+            let tag_rc = RECT {
+                left: tag_x,
+                top: tag_y,
+                right: tag_x + tag_w,
+                bottom: tag_y + tag_h,
+            };
+            let tag_r = ui::pxf(theme::radii::TAG as f32);
+            let tag_sheer = overlay::offer_style() == overlay::OfferStyle::Glass;
+            let tag_fill = if hc {
+                host_p.accent
+            } else if tag_sheer {
+                ui::blend(stage_surf, 0x5C_5B63, 86)
+            } else {
+                0x5C_5B63
+            };
+            let tag_border = if hc {
+                host_p.text
+            } else if tag_sheer {
+                0xB0_B0B5
+            } else {
+                0x8B_8A91
+            };
+            let tag_fg = if hc { host_p.on_accent } else { 0xFF_FFFF };
+            g.fill_and_stroke_round(tag_rc, tag_r, tag_fill, tag_border, ui::pxf(1.0).max(1.0));
+            ui::text(
+                hdc,
+                tag_text,
+                tag_rc,
+                fonts.small,
+                tag_fg,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
         }
 
         // --- Row 2: Offer capsule (neutral charcoal + concentric 10/5 px) --
@@ -5799,18 +6105,18 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool
             let cap_fill = if hc {
                 host_p.accent
             } else if sheer {
-                ui::blend(stage_surf, 0x5C_5B63, 86)
+                ui::blend(stage_surf, 0x5C_5B63, 84)
             } else {
-                ui::blend(stage_surf, 0x5C_5B63, 94)
+                ui::blend(stage_surf, 0x5C_5B63, 95)
             };
             let cap_border = if hc { host_p.text } else { stage_offer_edge };
             let cap_fg = if hc { host_p.on_accent } else { 0xFF_FFFF };
-            g.fill_round(cap_rc, outer_r, cap_fill);
-            g.stroke_round(
+            g.fill_and_stroke_round(
                 cap_rc,
                 outer_r,
-                ui::pxf(if hc { 2.0 } else { 1.0 }).max(1.0),
+                cap_fill,
                 cap_border,
+                ui::pxf(if hc { 2.0 } else { 1.0 }).max(1.0),
             );
             ui::text(
                 hdc,
@@ -5833,8 +6139,7 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool
             };
             let key_fill = if hc { host_p.surface } else { 0x45_444C };
             let key_fg = if hc { host_p.text } else { 0xFF_FFFF };
-            g.fill_round(k_rc, inner_r, key_fill);
-            g.stroke_round(k_rc, inner_r, ui::pxf(1.0).max(1.0), cap_border);
+            g.fill_and_stroke_round(k_rc, inner_r, key_fill, cap_border, ui::pxf(1.0).max(1.0));
             ui::text(
                 hdc,
                 key_text,
@@ -5843,6 +6148,25 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool
                 key_fg,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
+            if fb_level == righttype::offer_pill::FeedbackLevel::Detailed {
+                let extra = "· l;ylfu → สวัสดี";
+                let ex_x = cap_rc.right + px(10);
+                if ex_x + px(40) < row2.right {
+                    ui::text(
+                        hdc,
+                        extra,
+                        RECT {
+                            left: ex_x,
+                            top: row2.top,
+                            right: row2.right,
+                            bottom: row2.bottom,
+                        },
+                        fonts.micro,
+                        stage_text2,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+            }
         }
     });
 }
@@ -5875,65 +6199,25 @@ fn next_offer_style(style: overlay::OfferStyle) -> overlay::OfferStyle {
     }
 }
 
-/// Replay `style` inside the live preview stage's `"สวัสดี"` sample word.
+/// Replay `style` inside the embedded 144 Hz Direct2D Hero Preview stage.
 fn preview_ink_in_stage(win: &SettingsWindow, style: InkStyle) {
-    let Some((lx, ly_doc, lw, lh)) = PREVIEW_WORD_DEV.with(|c| c.get()) else {
-        return;
-    };
-    let ly = ly_doc - win.surface.scroll_dev();
-    let mut crc = RECT::default();
-    if unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetClientRect(win.surface.hwnd, &mut crc)
-    }
-    .is_err()
-        || ly < crc.top
-        || ly + lh > crc.bottom
-        || lx < crc.left
-        || lx + lw > crc.right
-    {
-        return;
-    }
-    let mut pt = POINT { x: lx, y: ly };
-    if !unsafe { ClientToScreen(win.surface.hwnd, &mut pt) }.as_bool() {
-        return;
-    }
-    cancel_preview();
-    let gen = PREVIEW_GEN.load(Ordering::Acquire);
-    let stage_dark = if ui::is_high_contrast() {
-        ui::is_dark()
-    } else {
-        ui::is_dark() ^ win.preview_flipped.get()
-    };
-    let win_hwnd = win.surface.hwnd.0 as isize;
-    let rect = (pt.x - 4, pt.y - 2, lw + 8, lh + 4);
-    let _ = std::thread::Builder::new()
-        .name("righttype-ink-preview".into())
-        .spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            if PREVIEW_GEN.load(Ordering::Acquire) != gen
-                || !unsafe { IsWindowVisible(HWND(win_hwnd as _)).as_bool() }
-            {
-                return;
-            }
-            if let Some(ink) = righttype::liquid_ink::LiquidInkController::new() {
-                ink.set_still(!crate::overlay::client_animation_on());
-                ink.trigger_effect_in_tone(style, rect, Some(stage_dark));
-                if let Ok(mut guard) = ACTIVE_PREVIEW.lock() {
-                    *guard = Some(ink.clone());
-                }
-                while ink.drive() {
-                    if PREVIEW_GEN.load(Ordering::Acquire) != gen
-                        || !unsafe { IsWindowVisible(HWND(win_hwnd as _)).as_bool() }
-                    {
-                        ink.cancel();
-                        break;
-                    }
-                }
-                if let Ok(mut guard) = ACTIVE_PREVIEW.lock() {
-                    *guard = None;
-                }
-            }
+    HERO_STAGE_ANIM.with(|a| {
+        *a.borrow_mut() = Some(StageAnim {
+            style: Some(style),
+            started: std::time::Instant::now(),
         });
+    });
+    if crate::overlay::client_animation_on() {
+        win.surface.request_vsync();
+    } else if let Some(rc) = HERO_STAGE_RECT.with(|r| r.get()) {
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
+                win.surface.hwnd,
+                Some(&rc),
+                false,
+            );
+        }
+    }
 }
 
 // --------------------------------------------------------- Unit Tests
@@ -6070,5 +6354,22 @@ mod switch_card_tests {
         assert!(righttype::feedback::offer_sound());
         assert!(config::snapshot().offer_sound);
         righttype::feedback::set_offer_sound(prev_sound);
+    }
+
+    #[test]
+    fn search_ranking_handles_english_thai_and_wrong_layout_queries() {
+        assert!(rank_search_matches("").is_empty());
+
+        let en = rank_search_matches("capslock");
+        assert!(en.iter().any(|e| e.page == PAGE_SWITCHING));
+
+        let th = rank_search_matches("เอฟเฟกต์");
+        assert!(th.iter().any(|e| e.page == PAGE_CURSOR));
+
+        // Typing English letters on Thai keyboard ("ฟยย" -> "app" via layout conversion)
+        let wrong_kb = rank_search_matches("ฟยย");
+        assert!(wrong_kb.iter().any(|e| e.page == PAGE_WORDS));
+
+        assert!(rank_search_matches("zzzznotarealsettingxyz").is_empty());
     }
 }

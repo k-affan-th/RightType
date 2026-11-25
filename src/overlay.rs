@@ -16,8 +16,8 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use native_windows_gui as nwg;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
@@ -41,6 +41,7 @@ use zeroize::Zeroize;
 
 use crate::icons;
 use crate::ui::{px, px_at};
+use righttype::d2d::{self, Align, D2dCanvas, FontFace, VAlign};
 use righttype::motion;
 use righttype::notice::{self, Kind};
 pub use righttype::offer_pill::OfferStyle;
@@ -88,6 +89,22 @@ static PENDING: Mutex<Option<PendingToast>> = Mutex::new(None);
 /// Bumped by every key and every full dismissal: a preview asked for
 /// before is out of date (see [`offer_pill::is_stale`]).
 static SOFT_GEN: AtomicU64 = AtomicU64::new(0);
+static VSYNC_PENDING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+fn vsync_pending() -> &'static Arc<AtomicBool> {
+    VSYNC_PENDING.get_or_init(|| Arc::new(AtomicBool::new(false)))
+}
+
+unsafe fn set_anim_pacing(hwnd: HWND, phase: motion::Phase, fast_hold: bool) {
+    if phase == motion::Phase::Hold {
+        crate::ui::vsync_unsubscribe_external(hwnd);
+        let interval = if fast_hold { FRAME_MS } else { 120 };
+        SetTimer(hwnd, ANIM_TIMER_ID, interval, None);
+    } else {
+        let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+        crate::ui::vsync_subscribe_external(hwnd, vsync_pending());
+    }
+}
 /// Monotonic sequence incremented whenever an overlay capsule/toast is shown.
 static SHOW_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -371,6 +388,11 @@ fn ensure_created() -> bool {
                 Some(0)
             }
             WM_TIMER if w == ANIM_TIMER_ID => {
+                unsafe { tick(hwnd) };
+                Some(0)
+            }
+            m if m == crate::ui::WM_APP_VSYNC => {
+                vsync_pending().store(false, Ordering::Release);
                 unsafe { tick(hwnd) };
                 Some(0)
             }
@@ -818,6 +840,7 @@ unsafe fn tick(hwnd: HWND) {
                         a.since = std::time::Instant::now();
                         a.exit_ms = motion::DUR_INSTANT_MS;
                         ANIM.with(|c| c.set(Some(a)));
+                        set_anim_pacing(hwnd, motion::Phase::Exit, true);
                         return;
                     }
                 }
@@ -827,6 +850,7 @@ unsafe fn tick(hwnd: HWND) {
             a.phase = motion::Phase::Exit;
             a.since = std::time::Instant::now();
             ANIM.with(|c| c.set(Some(a)));
+            set_anim_pacing(hwnd, motion::Phase::Exit, false);
         }
         return;
     }
@@ -844,6 +868,8 @@ unsafe fn tick(hwnd: HWND) {
                 a.phase = motion::Phase::Hold;
                 a.since = std::time::Instant::now();
                 ANIM.with(|c| c.set(Some(a)));
+                let fast = a.kind.is_some();
+                set_anim_pacing(hwnd, motion::Phase::Hold, fast);
             }
             _ => hide(hwnd),
         }
@@ -1066,7 +1092,8 @@ unsafe fn show_on_ui(
         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
     );
     ANIM.with(|c| c.set(Some(anim)));
-    SetTimer(hwnd, ANIM_TIMER_ID, FRAME_MS, None);
+    let fast_hold = anim.kind.is_some();
+    set_anim_pacing(hwnd, anim.phase, fast_hold);
 }
 
 /// Where everything sits in a message pill (device pixels, relative to the
@@ -1228,10 +1255,7 @@ unsafe fn offer_layout(
     let cap_str = cap.unwrap_or(CAP_LABEL);
     let cap_w =
         with_cap.then(|| crate::ui::text_width_at(cap_str, CAP_FONT, FONT_WEIGHT, dpi) + px_at(14, dpi));
-    let lock_glyph_ok = with_lock && crate::ui::make_icon_font_at(13, dpi).is_some_and(|f| {
-        let _ = DeleteObject(HGDIOBJ(f.0));
-        true
-    });
+    let lock_glyph_ok = with_lock && d2d::icon_font_face().is_some();
     let (icon_w, icon_gap) = if lock_glyph_ok {
         (px_at(13, dpi), px_at(8, dpi))
     } else {
@@ -1592,6 +1616,284 @@ fn round_corners(px: &mut [u8], w: i32, h: i32, corner: i32) {
     round_corners_alpha(px, w, h, corner, 255);
 }
 
+#[inline]
+fn cref_to_rgb(cref: u32) -> u32 {
+    ((cref & 0xFF) << 16) | (cref & 0xFF00) | ((cref >> 16) & 0xFF)
+}
+
+/// Render crisp DirectWrite grayscale coverage directly onto `dc` (premultiplied 32bpp DIB)
+/// and pass it into [`offer_pill::compose`] — zero GDI ClearType RGB stem fringing.
+unsafe fn render_offer_d2d(dc: HDC, layout: &OfferLayout, bits: *mut u8) -> bool {
+    let (w, h) = (layout.geometry.w, layout.geometry.h);
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let dpi = DPI.load(Ordering::Relaxed);
+    {
+        let Some(mut canvas) = D2dCanvas::begin_premultiplied(dc, w, h, None, 0.0, 0.0, true) else {
+            return false;
+        };
+        if layout.icon_rc.right > layout.icon_rc.left {
+            if let Some(iface) = d2d::icon_font_face() {
+                canvas.draw_text(
+                    &icons::PRIVACY.to_string(),
+                    layout.icon_rc.left as f32,
+                    layout.icon_rc.top as f32,
+                    (layout.icon_rc.right - layout.icon_rc.left) as f32,
+                    (layout.icon_rc.bottom - layout.icon_rc.top) as f32,
+                    px_at(13, dpi).max(1) as f32,
+                    iface,
+                    0xFFFFFF,
+                    255,
+                    Align::Center,
+                    VAlign::Center,
+                    false,
+                    false,
+                );
+            }
+        }
+        TEXT.with(|t| {
+            let s = t.borrow();
+            if !s.is_empty() {
+                canvas.draw_text(
+                    &s,
+                    layout.text_rc.left as f32,
+                    layout.text_rc.top as f32,
+                    (layout.text_rc.right - layout.text_rc.left) as f32,
+                    (layout.text_rc.bottom - layout.text_rc.top) as f32,
+                    px_at(layout.font, dpi).max(1) as f32,
+                    FontFace::BodyBold,
+                    0xFFFFFF,
+                    255,
+                    Align::Left,
+                    VAlign::Center,
+                    false,
+                    true,
+                );
+            }
+        });
+        if layout.cap_rc.right > layout.cap_rc.left {
+            CAP_TEXT.with(|c| {
+                let s = c.borrow();
+                if !s.is_empty() {
+                    canvas.draw_text(
+                        &s,
+                        layout.cap_rc.left as f32,
+                        layout.cap_rc.top as f32,
+                        (layout.cap_rc.right - layout.cap_rc.left) as f32,
+                        (layout.cap_rc.bottom - layout.cap_rc.top) as f32,
+                        px_at(CAP_FONT, dpi).max(1) as f32,
+                        FontFace::BodyBold,
+                        0xFFFFFF,
+                        255,
+                        Align::Center,
+                        VAlign::Center,
+                        false,
+                        false,
+                    );
+                }
+            });
+        }
+        if !canvas.finish() {
+            return false;
+        }
+    }
+    let _ = GdiFlush();
+    let n = (w * h) as usize;
+    let src_u32 = std::slice::from_raw_parts(bits as *const u32, n);
+    let mask: Vec<u8> = src_u32.iter().map(|&px| (px >> 24) as u8).collect();
+    let mut composed = offer_pill::compose(layout.geometry, layout.palette, &mask);
+    let dst = std::slice::from_raw_parts_mut(bits, composed.len());
+    dst.copy_from_slice(&composed);
+    composed.zeroize();
+    true
+}
+
+/// Render non-offer pills, badges, corner notices, and review lists via premultiplied Direct2D +
+/// DirectWrite Grayscale text for smooth rounded corners and crisp glyphs.
+unsafe fn render_card_d2d(dc: HDC, w: i32, h: i32, corner: i32) -> bool {
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let dpi = DPI.load(Ordering::Relaxed);
+    let hc = crate::ui::high_contrast();
+    let badge = STYLE.load(Ordering::Relaxed);
+    let (fill_c, border_c, ink_c) = if hc {
+        contrast_colours(badge)
+    } else {
+        let (f, b) = if RICH.with(|r| r.borrow().is_some()) {
+            (0x0063_5B5C, 0x007B_7273)
+        } else {
+            TEXT.with(|t| tag_colours(&t.borrow(), badge))
+        };
+        (f, b, 0x00FF_FFFF)
+    };
+    let fill_rgb = cref_to_rgb(fill_c);
+    let border_rgb = cref_to_rgb(border_c);
+    let ink_rgb = cref_to_rgb(ink_c);
+    let opacity = if !hc && RICH.with(|r| r.borrow().is_some()) {
+        (255.0 * righttype::theme::capsule::TOAST_ALPHA).round() as u8
+    } else {
+        255
+    };
+    let stroke_w = if hc { px_at(2, dpi).max(2) as f32 } else { 1.0 };
+    let radius = (corner as f32 / 2.0).min(w as f32 * 0.5).min(h as f32 * 0.5);
+
+    let Some(mut canvas) = D2dCanvas::begin_premultiplied(dc, w, h, None, 0.0, 0.0, true) else {
+        return false;
+    };
+    canvas.fill_and_stroke_round(
+        0.0,
+        0.0,
+        w as f32,
+        h as f32,
+        radius,
+        fill_rgb,
+        opacity,
+        border_rgb,
+        opacity,
+        stroke_w,
+    );
+
+    let drew_rich = RICH.with(|r| match r.borrow().as_ref() {
+        Some(rich) => {
+            let glyph_rgb = if hc {
+                ink_rgb
+            } else {
+                cref_to_rgb(kind_glyph_colour(rich.kind))
+            };
+            if let Some(iface) = d2d::icon_font_face() {
+                canvas.draw_text(
+                    &kind_glyph(rich.kind).to_string(),
+                    rich.icon.left as f32,
+                    rich.icon.top as f32,
+                    (rich.icon.right - rich.icon.left) as f32,
+                    (rich.icon.bottom - rich.icon.top) as f32,
+                    px_at(16, dpi).max(1) as f32,
+                    iface,
+                    glyph_rgb,
+                    255,
+                    Align::Center,
+                    VAlign::Center,
+                    false,
+                    false,
+                );
+            }
+            if !rich.title.is_empty() {
+                canvas.draw_text(
+                    &rich.title,
+                    rich.title_rc.left as f32,
+                    rich.title_rc.top as f32,
+                    (rich.title_rc.right - rich.title_rc.left) as f32,
+                    (rich.title_rc.bottom - rich.title_rc.top) as f32,
+                    px_at(FONT_SIZE, dpi).max(1) as f32,
+                    FontFace::BodyBold,
+                    ink_rgb,
+                    255,
+                    Align::Left,
+                    VAlign::Top,
+                    true,
+                    true,
+                );
+            }
+            if let Some(detail) = rich.detail.as_deref() {
+                if !detail.is_empty() {
+                    let dim_rgb = if hc { ink_rgb } else { 0xE4E4E8 };
+                    canvas.draw_text(
+                        detail,
+                        rich.detail_rc.left as f32,
+                        rich.detail_rc.top as f32,
+                        (rich.detail_rc.right - rich.detail_rc.left) as f32,
+                        (rich.detail_rc.bottom - rich.detail_rc.top) as f32,
+                        px_at(DETAIL_SIZE, dpi).max(1) as f32,
+                        FontFace::Body,
+                        dim_rgb,
+                        255,
+                        Align::Left,
+                        VAlign::Top,
+                        true,
+                        true,
+                    );
+                }
+            }
+            true
+        }
+        None => false,
+    });
+
+    if !drew_rich {
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        if WRAPPED.load(Ordering::Relaxed) {
+            rc.left += px_at(PAD_X, dpi);
+            rc.right -= px_at(PAD_X, dpi);
+            rc.top += px_at(PAD_Y, dpi);
+            rc.bottom -= px_at(PAD_Y, dpi);
+        }
+        if REVIEW_LIST.load(Ordering::Relaxed) {
+            let line_px = px_at(DETAIL_SIZE, dpi).max(1) as f32;
+            let inner_w = (rc.right - rc.left).max(1) as f32;
+            let (_, line_h_f) = d2d::measure_text("Ag", line_px, FontFace::BodyBold, inner_w, false);
+            let line_h = line_h_f.ceil().max(1.0);
+            TEXT.with(|t| {
+                let txt = t.borrow();
+                let mut y = rc.top as f32;
+                for line in txt.lines() {
+                    if y >= rc.bottom as f32 {
+                        break;
+                    }
+                    if !line.is_empty() {
+                        canvas.draw_text(
+                            line,
+                            rc.left as f32,
+                            y,
+                            inner_w,
+                            (rc.bottom as f32 - y).min(line_h),
+                            line_px,
+                            FontFace::BodyBold,
+                            ink_rgb,
+                            255,
+                            Align::Left,
+                            VAlign::Top,
+                            false,
+                            true,
+                        );
+                    }
+                    y += line_h;
+                }
+            });
+        } else {
+            let wrap = WRAPPED.load(Ordering::Relaxed);
+            TEXT.with(|t| {
+                let txt = t.borrow();
+                if !txt.is_empty() {
+                    canvas.draw_text(
+                        &txt,
+                        rc.left as f32,
+                        rc.top as f32,
+                        (rc.right - rc.left) as f32,
+                        (rc.bottom - rc.top) as f32,
+                        px_at(FONT_SIZE, dpi).max(1) as f32,
+                        FontFace::BodyBold,
+                        ink_rgb,
+                        255,
+                        Align::Center,
+                        if wrap { VAlign::Top } else { VAlign::Center },
+                        wrap,
+                        wrap,
+                    );
+                }
+            });
+        }
+    }
+
+    canvas.finish()
+}
+
 /// Draw the pill into a new surface of `w`×`h` with corner diameter `corner`.
 unsafe fn build_surface(w: i32, h: i32, corner: i32) -> Option<Surface> {
     let screen = GetDC(None);
@@ -1619,8 +1921,10 @@ unsafe fn build_surface(w: i32, h: i32, corner: i32) -> Option<Surface> {
     };
     let old = SelectObject(dc, HGDIOBJ(bmp.0));
     if let Some(layout) = OFFER.with(|o| o.get()) {
-        render_offer(dc, &layout, bits as *mut u8);
-    } else {
+        if !render_offer_d2d(dc, &layout, bits as *mut u8) {
+            render_offer(dc, &layout, bits as *mut u8);
+        }
+    } else if !render_card_d2d(dc, w, h, corner) {
         render(dc, w, h, bits as *mut u8);
         let _ = GdiFlush();
         let hc = crate::ui::high_contrast();
@@ -1848,6 +2152,8 @@ fn contrast_colours(badge: bool) -> (u32, u32, u32) {
 
 unsafe fn hide(hwnd: HWND) {
     let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+    crate::ui::vsync_unsubscribe_external(hwnd);
+    vsync_pending().store(false, Ordering::Release);
     ANIM.with(|c| c.set(None));
     let _ = ShowWindow(hwnd, SW_HIDE);
     SURFACE.with(|s| {

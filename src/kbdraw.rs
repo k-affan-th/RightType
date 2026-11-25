@@ -2,11 +2,10 @@
 //! Shared by cleaning, the key tester and typing practice: each says how
 //! each key looks.
 
+use righttype::d2d::{Align, FontFace, VAlign};
 use righttype::keyboard::{self, KEYS};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::{
-    DeleteObject, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HDC, HGDIOBJ,
-};
+use windows::Win32::Graphics::Gdi::HDC;
 
 use crate::ui::{self, pal, Gfx, Rgb};
 
@@ -51,10 +50,12 @@ pub fn size(unit: i32) -> (i32, i32) {
 
 /// Draw the keyboard with its top-left at (`x0`, `y0`) (96-DPI units), each
 /// key looking as `look` says.
-pub fn draw(g: &Gfx, hdc: HDC, x0: i32, y0: i32, unit: i32, look: impl Fn(usize) -> Look) {
+pub fn draw(g: &Gfx, _hdc: HDC, x0: i32, y0: i32, unit: i32, look: impl Fn(usize) -> Look) {
     let p = pal();
-    let cap = ui::make_font(12, 600);
-    let small = ui::make_font(10, 400);
+    let cap_px = ui::text_px(12).max(1) as f32;
+    let small_px = ui::text_px(10).max(1) as f32;
+    let key_r = ui::pxf(5.0);
+    let stroke_w = ui::pxf(1.0).max(1.0);
     for (i, k) in KEYS.iter().enumerate() {
         let r = ui::rect(
             x0 + (k.x * unit as f32) as i32 + 2,
@@ -68,23 +69,25 @@ pub fn draw(g: &Gfx, hdc: HDC, x0: i32, y0: i32, unit: i32, look: impl Fn(usize)
         } else {
             l.fill
         };
-        g.fill_round(r, ui::px(5) as f32, edge);
-        g.fill_round(ui::inset(r, ui::px(1)), ui::px(4) as f32, l.fill);
+        g.fill_and_stroke_round(r, key_r, l.fill, edge, stroke_w);
         let label = l
             .label
             .unwrap_or_else(|| if k.label.is_empty() { "Space" } else { k.label }.to_string());
-        let font = if label.chars().count() > 3 {
-            small
+        let (face, size_px) = if label.chars().count() > 3 {
+            (FontFace::Body, small_px)
         } else {
-            cap
+            (FontFace::BodyBold, cap_px)
         };
-        ui::text(
-            hdc,
+        g.draw_text(
             &label,
             r,
-            font,
+            size_px,
+            face,
             l.ink,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            Align::Center,
+            VAlign::Center,
+            false,
+            true,
         );
         if let Some(corner) = l.corner {
             let rc = RECT {
@@ -94,12 +97,17 @@ pub fn draw(g: &Gfx, hdc: HDC, x0: i32, y0: i32, unit: i32, look: impl Fn(usize)
                 bottom: r.bottom - ui::px(1),
             };
             let dim = if l.ink == p.text { p.text_dim } else { l.ink };
-            ui::text(hdc, &corner, rc, small, dim, DT_CENTER | DT_SINGLELINE);
-        }
-    }
-    unsafe {
-        for f in [cap, small] {
-            let _ = DeleteObject(HGDIOBJ(f.0));
+            g.draw_text(
+                &corner,
+                rc,
+                small_px,
+                FontFace::Body,
+                dim,
+                Align::Center,
+                VAlign::Bottom,
+                false,
+                false,
+            );
         }
     }
 }

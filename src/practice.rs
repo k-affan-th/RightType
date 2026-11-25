@@ -346,10 +346,15 @@ fn open() {
         }
         return;
     }
+    let started = Instant::now();
     ui::refresh();
+    let ts = ui::text_scale_pct();
+    let on_w = righttype::ui_layout::scale_text(260, ts).clamp(260, 360);
+    let on_h = righttype::ui_layout::scale_text(34, ts).clamp(34, 42);
+    let keep_h = righttype::ui_layout::scale_text(56, ts).clamp(56, 72);
     let mut window = nwg::Window::default();
     if nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
+        .flags(nwg::WindowFlags::WINDOW)
         .size((W, H))
         .title(tr(T::PracticeTitle))
         .build(&mut window)
@@ -402,7 +407,7 @@ fn open() {
         tr(T::PracticeOnScreen),
         icons::PIN,
         false,
-        (W - PAD - 260, 18, 260, 34),
+        (W - PAD - on_w, 18, on_w, on_h),
         pl.bg,
         0,
     );
@@ -410,7 +415,7 @@ fn open() {
         tr(T::RowKeepScores),
         tr(T::SubKeepScores),
         icons::SCORE,
-        (PAD, FOOT_Y, 520, 56),
+        (PAD, FOOT_Y, 520, keep_h),
         pl.bg,
         0,
     );
@@ -465,11 +470,9 @@ fn open() {
     let hwnd = p.surface.hwnd;
     crate::hook::PRACTICE_WINDOW.store(hwnd.0 as isize, std::sync::atomic::Ordering::Release);
     unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
         p.timer.set(SetTimer(hwnd, 1, 33, None));
     }
-    // Now that there is something to draw.
-    ui::redraw_all(hwnd);
+    ui::present(hwnd, "typing practice", started);
     let weak = Rc::downgrade(&p);
     p.surface.on_click(move |id| {
         if let Some(p) = weak.upgrade() {

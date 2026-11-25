@@ -125,7 +125,16 @@ fn open(mode: Mode) {
     if let Some(win) = CURRENT.with(|c| c.borrow_mut().take()) {
         close(&win);
     }
+    let started = Instant::now();
     ui::refresh();
+    let ts = ui::text_scale_pct();
+    let seg_w = righttype::ui_layout::scale_text(112, ts).clamp(112, 148);
+    let start_w = righttype::ui_layout::scale_text(190, ts).max(190);
+    let btn_h = righttype::ui_layout::scale_text(40, ts).clamp(40, 48);
+    let foot_h = righttype::ui_layout::scale_text(40, ts).max(40);
+    let unlock_w = righttype::ui_layout::scale_text(160, ts).max(160);
+    let over_w = righttype::ui_layout::scale_text(140, ts).max(140);
+    let test_w = righttype::ui_layout::scale_text(160, ts).max(160);
     let mut window = nwg::Window::default();
     let title = tr(if mode == Mode::Clean {
         T::CleanTitle
@@ -133,7 +142,7 @@ fn open(mode: Mode) {
         T::KeyTestTitle
     });
     if nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
+        .flags(nwg::WindowFlags::WINDOW)
         .size((W, H))
         .title(title)
         .build(&mut window)
@@ -164,7 +173,6 @@ fn open(mode: Mode) {
         p.bg,
         SETUP,
     );
-    let seg_w = 112;
     let durations = [T::Clean30s, T::Clean1m, T::Clean2m];
     let durations: [u16; 3] = std::array::from_fn(|i| {
         s.segment(
@@ -176,11 +184,13 @@ fn open(mode: Mode) {
         )
     });
     s.set_checked(durations[1], true);
+    let toggle_x = PAD + 3 * seg_w + 24;
+    let toggle_w = (W - PAD - start_w - 16 - toggle_x).max(240);
     let lock_mouse = s.toggle_icon(
         tr(T::RowLockMouse),
         tr(T::SubLockMouse),
         icons::MOUSE,
-        (PAD + 3 * seg_w + 28, 128, 340, 60),
+        (toggle_x, 128, toggle_w, 60),
         p.bg,
         SETUP,
     );
@@ -188,7 +198,7 @@ fn open(mode: Mode) {
         tr(T::BtnStartLock),
         icons::TOOL_CLEAN,
         true,
-        (W - PAD - 190, 140, 190, 40),
+        (W - PAD - start_w, 140, start_w, btn_h),
         p.bg,
         SETUP,
     );
@@ -204,14 +214,14 @@ fn open(mode: Mode) {
                 0
             }
         };
-    let right = (W - PAD - 160, FOOT_Y, 160, 40);
+    let right = (W - PAD - unlock_w, FOOT_Y, unlock_w, btn_h);
     let unlock = make(clean, T::BtnUnlock, icons::UNLOCK, true, right, RUNNING);
     let start_over = make(
         !clean,
         T::BtnStartOver,
         icons::REFRESH,
         false,
-        (W - PAD - 160 - 12 - 140, FOOT_Y, 140, 40),
+        (W - PAD - unlock_w - 12 - over_w, FOOT_Y, over_w, btn_h),
         RUNNING,
     );
     let close_id = make(!clean, T::BtnClose, icons::CLOSE, true, right, RUNNING);
@@ -220,7 +230,7 @@ fn open(mode: Mode) {
         T::BtnTestKeys,
         icons::TOOL_TEST,
         false,
-        (W - PAD - 160 - 12 - 160, FOOT_Y, 160, 40),
+        (W - PAD - unlock_w - 12 - test_w, FOOT_Y, test_w, btn_h),
         DONE,
     );
     let close_done = make(clean, T::BtnClose, icons::CLOSE, true, right, DONE);
@@ -231,7 +241,7 @@ fn open(mode: Mode) {
             T::KeyTestEsc
         }),
         TextStyle::Small,
-        (PAD, H - 56, W - 2 * PAD, 40),
+        (PAD, H - foot_h - 16, W - 2 * PAD, foot_h),
         p.bg,
         0,
     );
@@ -260,9 +270,17 @@ fn open(mode: Mode) {
     } else {
         win.surface.show_page(SETUP);
     }
+    crate::ui::present(hwnd, "clean", started);
     unsafe {
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+        );
         win.timer.set(SetTimer(hwnd, 1, TICK_MS, None));
     }
     let weak = Rc::downgrade(&win);

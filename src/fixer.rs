@@ -24,12 +24,8 @@ use crate::ui::{self, field, pal, rect, Gfx, Surface, TextStyle};
 static OPEN: AtomicIsize = AtomicIsize::new(0);
 
 const W: i32 = 720;
-const H: i32 = 574;
 const X: i32 = 28;
-const CW: i32 = W - 2 * X;
-const IN_Y: i32 = 134;
 const IN_H: i32 = 146;
-const OUT_Y: i32 = 372;
 const OUT_H: i32 = 126;
 /// How many changed words the status line lists by name.
 const LISTED: usize = 3;
@@ -42,6 +38,15 @@ struct Ids {
     copy: u16,
     close: u16,
     status: u16,
+}
+
+#[derive(Clone, Copy)]
+struct FixLayout {
+    cw: i32,
+    in_y: i32,
+    in_h: i32,
+    out_y: i32,
+    out_h: i32,
 }
 
 struct FixerWindow {
@@ -74,32 +79,63 @@ fn open_with(initial: Option<&str>) {
     }
     let started = std::time::Instant::now();
     ui::refresh();
+    let ts = ui::text_scale_pct();
+    let paste_w = righttype::ui_layout::scale_text(180, ts).max(180);
+    let fix_w = righttype::ui_layout::scale_text(140, ts).max(140);
+    let copy_w = righttype::ui_layout::scale_text(120, ts).max(120);
+    let close_w = righttype::ui_layout::scale_text(128, ts).max(128);
+    let btn_h = righttype::ui_layout::scale_text(34, ts).clamp(34, 44);
+    let head_h = righttype::ui_layout::scale_text(36, ts).max(36);
+    let intro_h = righttype::ui_layout::scale_text(44, ts).max(44);
+    let win_w = righttype::ui_layout::scale_text(W, ts.min(125)).max(W);
+    let cw = win_w - 2 * X;
+    let in_y = 60 + intro_h + 30;
+    let in_h = IN_H;
+    let out_y = in_y + in_h + btn_h + 58;
+    let out_h = OUT_H;
+    let status_h = righttype::ui_layout::scale_text(52, ts).max(52);
+    let bottom_h = status_h.max(btn_h);
+    let win_h = out_y + out_h + bottom_h + 36;
+    let layout_cell = Rc::new(std::cell::Cell::new(FixLayout {
+        cw,
+        in_y,
+        in_h,
+        out_y,
+        out_h,
+    }));
+    let layout_paint = layout_cell.clone();
 
     let mut window = nwg::Window::default();
     let _ = nwg::Window::builder()
         .flags(nwg::WindowFlags::WINDOW)
-        .size((W, H))
+        .size((win_w, win_h))
         .title(tr(T::FixTitle))
         .build(&mut window);
-    let surface = Surface::attach(&window, 0x5254_0013, Box::new(paint));
+    let surface = Surface::attach(
+        &window,
+        0x5254_0013,
+        Box::new(move |g, hdc, rc, page| {
+            paint_layout(g, hdc, rc, page, layout_paint.get());
+        }),
+    );
     let s = &surface;
     let p = pal();
 
-    s.label(tr(T::FixHead), TextStyle::Title, (X, 18, CW, 36), p.bg, 0);
-    s.label(tr(T::FixIntro), TextStyle::Dim, (X, 60, CW, 44), p.bg, 0);
-    s.label(
+    let head_lbl = s.label(tr(T::FixHead), TextStyle::Title, (X, 18, cw, head_h), p.bg, 0);
+    let intro_lbl = s.label(tr(T::FixIntro), TextStyle::Dim, (X, 60, cw, intro_h), p.bg, 0);
+    let in_lbl = s.label(
         tr(T::FixInput),
         TextStyle::BodyStrong,
-        (X, IN_Y - 24, CW, 20),
+        (X, in_y - 24, cw, 20),
         p.bg,
         0,
     );
-    let input = s.edit("", (X + 10, IN_Y + 8, CW - 20, IN_H - 16), 0);
+    let input = s.edit("", (X + 10, in_y + 8, cw - 20, in_h - 16), 0);
     let paste_fix = s.button_icon(
         tr(T::BtnPasteFix),
         icons::PASTE,
         false,
-        (X, IN_Y + IN_H + 12, 180, 34),
+        (X, in_y + in_h + 12, paste_w, btn_h),
         p.bg,
         0,
     );
@@ -107,22 +143,22 @@ fn open_with(initial: Option<&str>) {
         tr(T::BtnFix),
         icons::TOOLS,
         true,
-        (X + CW - 140, IN_Y + IN_H + 12, 140, 34),
+        (X + cw - fix_w, in_y + in_h + 12, fix_w, btn_h),
         p.bg,
         0,
     );
-    s.label(
+    let out_lbl = s.label(
         tr(T::FixOutput),
         TextStyle::BodyStrong,
-        (X, OUT_Y - 24, CW, 20),
+        (X, out_y - 24, cw, 20),
         p.bg,
         0,
     );
-    let output = s.edit("", (X + 10, OUT_Y + 8, CW - 20, OUT_H - 16), 0);
+    let output = s.edit("", (X + 10, out_y + 8, cw - 20, out_h - 16), 0);
     let status = s.label(
         "",
         TextStyle::Small,
-        (X, OUT_Y + OUT_H + 12, CW - 270, 40),
+        (X, out_y + out_h + 12, (cw - copy_w - close_w - 22).max(140), status_h),
         p.bg,
         0,
     );
@@ -130,7 +166,7 @@ fn open_with(initial: Option<&str>) {
         tr(T::BtnCopy),
         icons::COPY,
         false,
-        (X + CW - 256, OUT_Y + OUT_H + 12, 120, 34),
+        (X + cw - copy_w - close_w - 8, out_y + out_h + 12, copy_w, btn_h),
         p.bg,
         0,
     );
@@ -138,12 +174,13 @@ fn open_with(initial: Option<&str>) {
         tr(T::BtnClose),
         icons::CLOSE,
         false,
-        (X + CW - 128, OUT_Y + OUT_H + 12, 128, 34),
+        (X + cw - close_w, out_y + out_h + 12, close_w, btn_h),
         p.bg,
         0,
     );
 
-    ui::size_and_center(surface.hwnd, W, H);
+    ui::size_and_center(surface.hwnd, win_w, win_h);
+    surface.enable_resize(560, 460);
     let hwnd_isize = surface.hwnd.0 as isize;
     let win = Rc::new(FixerWindow {
         window,
@@ -158,6 +195,36 @@ fn open_with(initial: Option<&str>) {
             status,
         },
         handler: RefCell::new(None),
+    });
+    let weak = Rc::downgrade(&win);
+    win.surface.on_relayout(move |w96, h96| {
+        let Some(win) = weak.upgrade() else { return };
+        let cw = (w96 - 2 * X).max(200);
+        let avail_boxes = (h96 - in_y - btn_h - bottom_h - 94).max(160);
+        let ih = (avail_boxes * 54 / 100).max(80);
+        let oh = (avail_boxes - ih).max(80);
+        let oy = in_y + ih + btn_h + 58;
+        layout_cell.set(FixLayout {
+            cw,
+            in_y,
+            in_h: ih,
+            out_y: oy,
+            out_h: oh,
+        });
+        let updates: [ui::ControlRect96; 11] = [
+            (head_lbl, (X, 18, cw, head_h)),
+            (intro_lbl, (X, 60, cw, intro_h)),
+            (in_lbl, (X, in_y - 24, cw, 20)),
+            (input, (X + 10, in_y + 8, cw - 20, ih - 16)),
+            (paste_fix, (X, in_y + ih + 12, paste_w, btn_h)),
+            (fix, (X + cw - fix_w, in_y + ih + 12, fix_w, btn_h)),
+            (out_lbl, (X, oy - 24, cw, 20)),
+            (output, (X + 10, oy + 8, cw - 20, oh - 16)),
+            (status, (X, oy + oh + 12, (cw - copy_w - close_w - 22).max(140), status_h)),
+            (copy, (X + cw - copy_w - close_w - 8, oy + oh + 12, copy_w, btn_h)),
+            (close, (X + cw - close_w, oy + oh + 12, close_w, btn_h)),
+        ];
+        win.surface.move_controls(&updates);
     });
     if let Some(text) = initial {
         win.surface.set_text(win.ids.input, text);
@@ -270,7 +337,7 @@ fn finish(win: &Rc<FixerWindow>) {
     win.window.close();
 }
 
-fn paint(g: &Gfx, _hdc: HDC, _rc: RECT, _page: u8) {
-    field(g, rect(X, IN_Y, CW, IN_H));
-    field(g, rect(X, OUT_Y, CW, OUT_H));
+fn paint_layout(g: &Gfx, _hdc: HDC, _rc: RECT, _page: u8, lay: FixLayout) {
+    field(g, rect(X, lay.in_y, lay.cw, lay.in_h));
+    field(g, rect(X, lay.out_y, lay.cw, lay.out_h));
 }

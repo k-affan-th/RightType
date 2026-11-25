@@ -13,7 +13,7 @@
 //! explicitly reports a safe focus.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -56,6 +56,17 @@ static FOCUS_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The focused field's identity (a hash of its UI Automation runtime id; 0
 /// when unknown), for "Off in this field".
 static FIELD_KEY: AtomicU64 = AtomicU64::new(0);
+static OWN_FOCUSED_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Focused control HWND when focus is in one of RightType's own windows (`0`
+/// otherwise). Updated on focus moves without touching UI Automation.
+pub fn own_focused_hwnd() -> isize {
+    OWN_FOCUSED_HWND.load(Ordering::Relaxed)
+}
+
+fn own_field_key(hwnd: isize) -> u64 {
+    OWN_FIELD | (((hwnd as usize as u64) & 0x7FFF_FFFF_FFFF_FFFF) << 1)
+}
 /// Fields RightType was switched off in (palette → "Off in this field").
 /// Identities only, in memory: gone when RightType exits.
 static FIELDS_OFF: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
@@ -449,32 +460,49 @@ unsafe extern "system" fn on_focus(
     DEPTH.with(|d| d.set(depth));
 }
 
-/// The field key standing for "one of RightType's own windows".
+/// The field key bit standing for "one of RightType's own windows". Combined
+/// with the focused control HWND so switching between two Edit boxes inside
+/// Settings registers as moving to another field.
 const OWN_FIELD: u64 = 1;
 
-/// Is the keyboard focus in one of RightType's own windows? Asked of
-/// Windows (the focused window of the thread in front), not taken from the
-/// focus event: RightType's hints (the Suggest pill, the TH/EN tag) raise
-/// focus events of their own while the app keeps the focus, and taking those
-/// for the focus left Chrome's fields unchecked (CI: Tab completion and Why?
-/// failed on the test page).
-unsafe fn own_window_in_front() -> bool {
+/// Focused HWND when keyboard focus is inside one of RightType's own windows.
+/// Asked of Windows (`GetGUIThreadInfo`), not taken from the focus event:
+/// RightType's hints raise focus events of their own while the app keeps
+/// focus, and taking those left browser fields unchecked.
+unsafe fn own_window_in_front() -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+    let tid = if !fg.0.is_null() {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, None)
+    } else {
+        0
+    };
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
-    let focused = if GetGUIThreadInfo(0, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
+    let focused = if GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
         info.hwndFocus
     } else {
-        windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+        fg
     };
     if focused.0.is_null() {
-        return false;
+        return None;
     }
     let mut pid = 0u32;
     windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(focused, Some(&mut pid));
-    pid == windows::Win32::System::Threading::GetCurrentProcessId()
+    (pid != 0 && pid == windows::Win32::System::Threading::GetCurrentProcessId()).then_some(focused)
+}
+
+unsafe fn own_hwnd_is_text_edit(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let mut cls = [0u16; 32];
+    let len = GetClassNameW(hwnd, &mut cls);
+    if len <= 0 {
+        return false;
+    }
+    let name = String::from_utf16_lossy(&cls[..len as usize]);
+    name.eq_ignore_ascii_case("Edit") || name.to_ascii_lowercase().starts_with("richedit")
 }
 
 /// On the focus worker thread.
@@ -485,12 +513,14 @@ unsafe fn on_focus_inner() {
     // Settings): its controls are served by the UI thread, which also runs
     // the keyboard hook, so asking UI Automation about them made the hook
     // late, and Windows let a key go past it (CI: the palette searched for
-    // `tet the keyboard`, the S lost while its rows moved). They hold no
-    // password and no app's text: nothing to ask.
+    // `tet the keyboard`, the S lost while its rows moved). Classify Edit vs
+    // non-Edit controls directly with `GetClassNameW` — zero UIA cost.
     let own = own_window_in_front();
-    let moved = if own {
+    OWN_FOCUSED_HWND.store(own.map_or(0, |h| h.0 as isize), Ordering::Relaxed);
+    let moved = if let Some(hwnd) = own {
         FIELD.with(|f| *f.borrow_mut() = None);
-        FIELD_KEY.swap(OWN_FIELD, Ordering::Relaxed) != OWN_FIELD
+        let key = own_field_key(hwnd.0 as isize);
+        FIELD_KEY.swap(key, Ordering::Relaxed) != key
     } else {
         moves_to_another_field()
     };
@@ -499,13 +529,17 @@ unsafe fn on_focus_inner() {
             *at = event_at;
         }
         FOCUS_GENERATION.fetch_add(1, Ordering::Relaxed);
-        if own {
+        if let Some(hwnd) = own {
+            let is_edit = own_hwnd_is_text_edit(hwnd);
             FIELD_STATUS.store(FIELD_SAFE, Ordering::Relaxed);
-            TEXT_FIELD.store(false, Ordering::Relaxed);
-            EDITING.store(false, Ordering::Relaxed);
+            TEXT_FIELD.store(is_edit, Ordering::Relaxed);
+            EDITING.store(is_edit, Ordering::Relaxed);
             INLINE_COMPLETION.store(false, Ordering::Relaxed);
             FIELD_KIND.store(0, Ordering::Relaxed);
-            crate::hook::e2e_trace("field status: RightType's own window".to_string());
+            crate::hook::e2e_trace(format!(
+                "field status: RightType's own window (hwnd={:#x} edit={is_edit})",
+                hwnd.0 as usize
+            ));
         } else {
             refresh_status();
         }
@@ -1941,5 +1975,14 @@ mod tests {
         assert!(status_is_protected(FIELD_UNKNOWN));
         assert!(status_is_protected(FIELD_PASSWORD));
         assert!(!status_is_protected(FIELD_SAFE));
+    }
+
+    #[test]
+    fn own_field_keys_distinguish_distinct_controls() {
+        let a = super::own_field_key(0x1204);
+        let b = super::own_field_key(0x1208);
+        assert_ne!(a, 0);
+        assert_ne!(b, 0);
+        assert_ne!(a, b);
     }
 }

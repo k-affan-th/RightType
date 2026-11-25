@@ -73,6 +73,8 @@ struct Tray {
     m_settings: nwg::MenuItem,
     more: nwg::Menu,
     m_stats: nwg::MenuItem,
+    m_map: nwg::MenuItem,
+    m_practice: nwg::MenuItem,
     m_help: nwg::MenuItem,
     m_tour: nwg::MenuItem,
     m_clean: nwg::MenuItem,
@@ -263,6 +265,8 @@ pub fn run() {
     let more = submenu(&menu, tr(T::TrayMore));
     let m_help = item(&more, tr(T::TrayHelp));
     let m_stats = item(&more, tr(T::TrayStats));
+    let m_map = item(&more, tr(T::TrayKeyMap));
+    let m_practice = item(&more, tr(T::TrayPractice));
     let m_tour = item(&more, tr(T::TrayTour));
     separator(&more);
     let m_clean = item(&more, tr(T::PaletteClean));
@@ -313,6 +317,8 @@ pub fn run() {
         m_settings,
         more,
         m_stats,
+        m_map,
+        m_practice,
         m_help,
         m_tour,
         m_clean,
@@ -404,6 +410,10 @@ pub fn run() {
                     settings::open();
                 } else if handle == ui_h.m_stats.handle {
                     stats::open();
+                } else if handle == ui_h.m_map.handle {
+                    crate::keymap::request_toggle();
+                } else if handle == ui_h.m_practice.handle {
+                    crate::practice::request_open();
                 } else if handle == ui_h.m_help.handle {
                     crate::onboard::show(false);
                 } else if handle == ui_h.m_tour.handle {

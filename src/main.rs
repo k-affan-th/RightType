@@ -27,6 +27,8 @@ mod clipboard;
 #[cfg(feature = "winos")]
 mod config;
 #[cfg(feature = "winos")]
+pub use righttype::d2d;
+#[cfg(feature = "winos")]
 mod data_dir;
 #[cfg(feature = "winos")]
 mod dock;

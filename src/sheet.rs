@@ -270,52 +270,68 @@ fn open() {
             what: c.name,
         })
         .collect();
+    let started = std::time::Instant::now();
     ui::refresh();
+    let ts = ui::text_scale_pct();
+    let win_w = righttype::ui_layout::scale_text(W, ts.min(125)).max(W);
+    let head_h = righttype::ui_layout::scale_text(36, ts).max(36);
+    let foot_h = righttype::ui_layout::scale_text(36, ts).max(36);
     let mut window = nwg::Window::default();
     let title = trf(T::SheetTitle, &[("app", &app)]);
     if nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
-        .size((W, H))
+        .flags(nwg::WindowFlags::WINDOW)
+        .size((win_w, H))
         .title(&title)
         .build(&mut window)
         .is_err()
     {
         return;
     }
-    let surface = Surface::attach(&window, 0x5254_001A, Box::new(paint));
+    let field_w = Rc::new(Cell::new(win_w - 2 * PAD));
+    let paint_w = field_w.clone();
+    let surface = Surface::attach(
+        &window,
+        0x5254_001A,
+        Box::new(move |g, hdc, rc, page| paint_width(g, hdc, rc, page, paint_w.get())),
+    );
     let s = &surface;
     let p = pal();
-    s.label(
+    let title_id = s.label(
         &title,
         TextStyle::Title,
-        (PAD, 16, W - 2 * PAD, 36),
+        (PAD, 16, win_w - 2 * PAD, head_h),
         p.bg,
         0,
     );
     s.label(
         tr(T::SheetSearch),
         TextStyle::Small,
-        (PAD, 60, 200, 18),
+        (PAD, 60, win_w - 2 * PAD, 18),
         p.bg,
         0,
     );
-    let search = s.line_edit("", (PAD, 80, W - 2 * PAD, 32), 0);
+    let search = s.line_edit("", (PAD, 80, win_w - 2 * PAD, 32), 0);
+    let key_w = righttype::ui_layout::scale_text(180, ts.min(125)).max(160);
+    let table_h = (H - 124 - foot_h - 28).max(200);
+    let foot_y = 124 + table_h + 12;
     let table = s.table(
         &[
-            (tr(T::SheetKeys), 180),
-            (tr(T::SheetWhat), W - 2 * PAD - 180 - 28),
+            (tr(T::SheetKeys), key_w),
+            (tr(T::SheetWhat), (win_w - 2 * PAD - key_w - 28).max(160)),
         ],
-        (PAD, 124, W - 2 * PAD, H - 124 - 64),
+        (PAD, 124, win_w - 2 * PAD, table_h),
         0,
     );
-    s.label(
+    s.set_table_empty_state(table, crate::icons::SEARCH, tr(T::SearchEmptyTitle), "");
+    let note_id = s.label(
         tr(T::SheetNote),
         TextStyle::Small,
-        (PAD, H - 52, W - 2 * PAD, 36),
+        (PAD, foot_y, win_w - 2 * PAD, foot_h),
         p.bg,
         0,
     );
-    ui::size_and_center(surface.hwnd, W, H);
+    ui::size_and_center(surface.hwnd, win_w, H);
+    surface.enable_resize(520, 360);
     let sheet = Rc::new(Sheet {
         window,
         surface,
@@ -329,10 +345,35 @@ fn open() {
         handler: RefCell::new(None),
     });
     fill(&sheet);
+    let weak = Rc::downgrade(&sheet);
+    sheet.surface.on_relayout(move |w96, h96| {
+        let Some(sheet) = weak.upgrade() else { return };
+        let cw = (w96 - 2 * PAD).max(200);
+        let th = (h96 - 124 - foot_h - 28).max(120);
+        let fy = 124 + th + 12;
+        field_w.set(cw);
+        let updates: [ui::ControlRect96; 4] = [
+            (title_id, (PAD, 16, cw, head_h)),
+            (search, (PAD, 80, cw, 32)),
+            (table, (PAD, 124, cw, th)),
+            (note_id, (PAD, fy, cw, foot_h)),
+        ];
+        sheet.surface.move_controls(&updates);
+        let what_w = (cw - key_w - 28).max(120);
+        sheet.surface.set_table_col_widths(table, &[key_w, what_w]);
+    });
     let hwnd = sheet.surface.hwnd;
+    ui::present(hwnd, "shortcut list", started);
     unsafe {
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        let _ = SetForegroundWindow(hwnd);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+        );
         let _ =
             windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(sheet.surface.hwnd_of(search));
         sheet.timer.set(SetTimer(hwnd, 1, FILTER_MS, None));
@@ -483,7 +524,7 @@ fn run(sheet: &Rc<Sheet>, row: usize) {
     press_in(target, &entry.keys);
 }
 
-fn paint(g: &Gfx, _hdc: HDC, _rc: RECT, _page: u8) {
+fn paint_width(g: &Gfx, _hdc: HDC, _rc: RECT, _page: u8, cw: i32) {
     // The search box's field (text boxes are drawn on one).
-    ui::field(g, ui::rect(PAD, 80, W - 2 * PAD, 32));
+    ui::field(g, ui::rect(PAD, 80, cw, 32));
 }

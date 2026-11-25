@@ -1,45 +1,29 @@
 //! The tour — Windows only.
 //!
 //! A few short chapters that walk through the Settings window: the window is
-//! dimmed, a hole is cut around the thing being explained, and a small window
-//! beside it says what it does, with Back, Next and Skip. The dimming window is
-//! click-through (a layered window with the hole cut by per-pixel alpha), so it
-//! never gets in the way of the app; the explaining window is an ordinary
-//! window, so Tab and the mouse work in it.
-//!
-//! Nothing is read from other programs: the things pointed at are controls of
-//! RightType's own windows, found by their label. Settings is moved to the
-//! right page by clicking its real sidebar entry.
+//! dimmed, an anti-aliased hole is cut around the real target controls via
+//! Direct2D, and a small scaled window beside it explains what they do, with
+//! Back, Next and Skip. Settings navigates deterministically via
+//! `settings::tour_highlight_rect` + `WM_NAVIGATE_PAGE` and scrolls any off-screen
+//! target into view automatically.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::rc::Rc;
 
 use native_windows_gui as nwg;
 use righttype::i18n::{tr, trf, T};
+use righttype::ui_layout;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
-    MonitorFromRect, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
-};
-use windows::Win32::Graphics::GdiPlus::{
-    CompositingModeSourceCopy, CompositingModeSourceOver, GdipCreateBitmapFromScan0,
-    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-    GdipDeletePen, GdipDisposeImage, GdipDrawPath, GdipFillPath, GdipGetImageGraphicsContext,
-    GdipGraphicsClear, GdipSetCompositingMode, GdipSetSmoothingMode, GpBitmap, GpBrush, GpGraphics,
-    GpImage, GpPen, GpSolidFill, SmoothingModeAntiAlias, UnitPixel,
-};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, EnumChildWindows, FindWindowW, GetClassNameW, GetWindowRect,
-    GetWindowTextW, IsWindowVisible, SendMessageW, SetWindowPos, UpdateLayeredWindow, HMENU,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE,
+    CreateWindowExW, DestroyWindow, FindWindowW, GetWindowRect, SetWindowPos, HMENU, HWND_TOPMOST,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
 use crate::icons;
-use crate::ui::{self, pal, Gfx, Surface, TextStyle};
+use crate::ui::{self, pal, Surface, TextStyle};
 
 /// The chapters, in the order the tour offers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,41 +47,36 @@ impl Chapter {
     ];
 }
 
-/// What a step points at, in the Settings window.
-#[derive(Clone, Copy)]
-enum Spot {
-    /// The visible controls labelled with these texts, together.
-    Controls(&'static [T]),
-    /// A region of the page (x, y, width, height in 96-DPI client units): for
-    /// what is painted on the page, not a control.
-    Area(i32, i32, i32, i32),
-}
-
 struct Step {
-    /// The sidebar entry to click first (its label), if the step is on
-    /// another page.
-    page: Option<T>,
-    spot: Spot,
+    /// Target page (`1..=8`) in Settings (`settings::PAGE_*`).
+    page: u8,
+    /// Optional sub-tab on `PAGE_WORDS` (`0` = Learned, `1` = Snippets, `2` = Apps).
+    tab: Option<usize>,
+    /// Target control group slot on that page/tab (`settings::tour_highlight_rect`).
+    slot: u8,
     title: T,
     body: T,
 }
 
 const FIXING: &[Step] = &[
     Step {
-        page: Some(T::NavGeneral),
-        spot: Spot::Controls(&[T::ModeAuto, T::ModeSuggest, T::ModeManual]),
+        page: 1,
+        tab: None,
+        slot: 0,
         title: T::TourA1Title,
         body: T::TourA1Body,
     },
     Step {
-        page: Some(T::NavGeneral),
-        spot: Spot::Controls(&[T::RowEnabled]),
+        page: 1,
+        tab: None,
+        slot: 1,
         title: T::TourA2Title,
         body: T::TourA2Body,
     },
     Step {
-        page: Some(T::NavHotkeys),
-        spot: Spot::Controls(&[T::BtnChange]),
+        page: 3,
+        tab: None,
+        slot: 0,
         title: T::TourA3Title,
         body: T::TourA3Body,
     },
@@ -105,20 +84,23 @@ const FIXING: &[Step] = &[
 
 const YOURS: &[Step] = &[
     Step {
-        page: Some(T::NavLearned),
-        spot: Spot::Controls(&[T::BtnAddWord, T::BtnImport, T::BtnExport, T::BtnClearAll]),
+        page: 5,
+        tab: Some(0),
+        slot: 0,
         title: T::TourB1Title,
         body: T::TourB1Body,
     },
     Step {
-        page: Some(T::NavSnippets),
-        spot: Spot::Area(232, 320, 504, 146),
+        page: 5,
+        tab: Some(1),
+        slot: 0,
         title: T::TourB2Title,
         body: T::TourB2Body,
     },
     Step {
-        page: Some(T::NavBlocked),
-        spot: Spot::Controls(&[T::BtnAddApp, T::BtnKeepMode, T::BtnRemoveApp]),
+        page: 5,
+        tab: Some(2),
+        slot: 0,
         title: T::TourB3Title,
         body: T::TourB3Body,
     },
@@ -126,14 +108,16 @@ const YOURS: &[Step] = &[
 
 const KEYBOARD: &[Step] = &[
     Step {
-        page: Some(T::NavTools),
-        spot: Spot::Controls(&[T::ToolClean, T::ToolTest, T::KeyMapTitle, T::PracticeTitle]),
+        page: 6,
+        tab: None,
+        slot: 0,
         title: T::TourC1Title,
         body: T::TourC1Body,
     },
     Step {
-        page: Some(T::NavTools),
-        spot: Spot::Controls(&[T::BtnCheckAgain]),
+        page: 6,
+        tab: None,
+        slot: 1,
         title: T::TourC2Title,
         body: T::TourC2Body,
     },
@@ -141,15 +125,16 @@ const KEYBOARD: &[Step] = &[
 
 const PRIVACY: &[Step] = &[
     Step {
-        page: Some(T::NavAbout),
-        // The promises card of the Privacy page.
-        spot: Spot::Area(232, 146, 504, 186),
+        page: 7,
+        tab: None,
+        slot: 0,
         title: T::TourD1Title,
         body: T::TourD1Body,
     },
     Step {
-        page: Some(T::NavAbout),
-        spot: Spot::Controls(&[T::BtnCheckUpdates]),
+        page: 7,
+        tab: None,
+        slot: 1,
         title: T::TourD2Title,
         body: T::TourD2Body,
     },
@@ -166,13 +151,18 @@ fn steps(chapter: Chapter) -> &'static [Step] {
 
 // --------------------------------------------------------------- the dimming
 
-/// A window over the one being toured: dark, with a hole, and click-through.
+/// A layered Direct2D curtain over the window being toured: dark, with an
+/// anti-aliased rounded cutout and accent ring around the spotlight controls.
 struct Dim {
     hwnd: HWND,
+    surf: RefCell<Option<righttype::d2d::LayeredD2d>>,
 }
 
 impl Dim {
     fn new() -> Option<Dim> {
+        if !righttype::d2d::init() {
+            return None;
+        }
         const WS_POPUP: u32 = 0x8000_0000;
         const WS_EX_TOPMOST: u32 = 0x8;
         const WS_EX_TRANSPARENT: u32 = 0x20;
@@ -203,108 +193,54 @@ impl Dim {
             )
         }
         .ok()?;
-        Some(Dim { hwnd })
+        Some(Dim {
+            hwnd,
+            surf: RefCell::new(None),
+        })
     }
 
-    /// Cover `over` (screen pixels), with a hole at `hole` (screen pixels).
+    /// Cover `over` (screen pixels), with an anti-aliased cutout at `hole` (screen pixels).
     fn show(&self, over: RECT, hole: Option<RECT>) {
-        if !ui::gdiplus() {
-            return;
-        }
         let (w, h) = (over.right - over.left, over.bottom - over.top);
         if w <= 0 || h <= 0 {
             return;
         }
-        unsafe {
-            let screen = GetDC(None);
-            let mem = CreateCompatibleDC(screen);
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let Ok(dib) = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
-                let _ = DeleteDC(mem);
-                ReleaseDC(None, screen);
-                return;
-            };
-            let old = SelectObject(mem, HGDIOBJ(dib.0));
-
-            // GDI+ draws on the DIB's pixels as premultiplied alpha.
-            let mut bitmap: *mut GpBitmap = std::ptr::null_mut();
-            GdipCreateBitmapFromScan0(
-                w,
-                h,
-                w * 4,
-                0x000E_200B,
-                Some(bits as *const u8),
-                &mut bitmap,
-            );
-            let mut g: *mut GpGraphics = std::ptr::null_mut();
-            GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut g);
-            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            GdipGraphicsClear(g, 0xB4_0E_10_14);
-            if let Some(hole) = hole {
-                let (x, y) = ((hole.left - over.left) as f32, (hole.top - over.top) as f32);
-                let (hw, hh) = (
-                    (hole.right - hole.left) as f32,
-                    (hole.bottom - hole.top) as f32,
-                );
-                let radius = ui::px(8) as f32;
-                // The hole: copied over the dimming as fully transparent.
-                GdipSetCompositingMode(g, CompositingModeSourceCopy);
-                let path = Gfx::path(x, y, hw, hh, radius);
-                let mut clear: *mut GpSolidFill = std::ptr::null_mut();
-                GdipCreateSolidFill(0x0000_0000, &mut clear);
-                GdipFillPath(g, clear as *mut GpBrush, path);
-                GdipDeleteBrush(clear as *mut GpBrush);
-                GdipSetCompositingMode(g, CompositingModeSourceOver);
-                // And a ring in the accent colour around it.
-                let mut pen: *mut GpPen = std::ptr::null_mut();
-                GdipCreatePen1(
-                    0xFF00_0000 | pal().accent,
-                    ui::px(2) as f32,
-                    UnitPixel,
-                    &mut pen,
-                );
-                GdipDrawPath(g, pen, path);
-                GdipDeletePen(pen);
-                GdipDeletePath(path);
+        let mut slot = self.surf.borrow_mut();
+        let needs_new = slot
+            .as_ref()
+            .map_or(true, |s| s.width() != w || s.height() != h);
+        if needs_new {
+            if let Some(existing) = slot.as_mut() {
+                if !existing.resize(w, h) {
+                    *slot = righttype::d2d::LayeredD2d::new(w, h);
+                }
+            } else {
+                *slot = righttype::d2d::LayeredD2d::new(w, h);
             }
-            GdipDeleteGraphics(g);
-            GdipDisposeImage(bitmap as *mut GpImage);
+        }
+        let Some(surf) = slot.as_mut() else {
+            return;
+        };
 
-            let at = POINT {
-                x: over.left,
-                y: over.top,
-            };
-            let size = SIZE { cx: w, cy: h };
-            let from = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let _ = UpdateLayeredWindow(
-                self.hwnd,
-                screen,
-                Some(&at),
-                Some(&size),
-                mem,
-                Some(&from),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
+        if let Some(mut c) = surf.begin(true) {
+            c.fill_rect(0.0, 0.0, w as f32, h as f32, 0x0E_10_14, 0xB4);
+            let _ = c.finish();
+        }
+        if let Some(hole) = hole {
+            let (x, y) = ((hole.left - over.left) as f32, (hole.top - over.top) as f32);
+            let (hw, hh) = (
+                (hole.right - hole.left) as f32,
+                (hole.bottom - hole.top) as f32,
             );
+            let radius = ui::pxf(8.0);
+            surf.punch_round_hole(x, y, hw, hh, radius);
+            if let Some(mut c) = surf.begin(false) {
+                c.stroke_round(x, y, hw, hh, radius, ui::pxf(2.0).max(1.5), pal().accent, 255);
+                let _ = c.finish();
+            }
+        }
+        surf.present(self.hwnd, over.left, over.top, 255);
+        unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
                 HWND_TOPMOST,
@@ -314,10 +250,6 @@ impl Dim {
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            SelectObject(mem, old);
-            let _ = DeleteObject(HGDIOBJ(dib.0));
-            let _ = DeleteDC(mem);
-            ReleaseDC(None, screen);
         }
     }
 }
@@ -332,8 +264,13 @@ impl Drop for Dim {
 
 // ------------------------------------------------------------ the explaining
 
-const W: i32 = 390;
-const H: i32 = 214;
+fn callout_dims() -> (i32, i32) {
+    let ts = ui::text_scale_pct();
+    let w = ui_layout::scale_text(412, ts).clamp(412, 580);
+    let h = ui_layout::scale_text(240, ts).clamp(240, 360);
+    (w, h)
+}
+
 const PAD: i32 = 22;
 
 struct Callout {
@@ -365,24 +302,35 @@ pub fn start(chapter: Chapter) {
     crate::settings::open();
     ui::refresh();
     let started = std::time::Instant::now();
+    let (cw, ch) = callout_dims();
+    let ts = ui::text_scale_pct();
+    let btn_h = ui_layout::scale_text(34, ts).clamp(34, 48);
+    let skip_w = ui_layout::scale_text(110, ts).clamp(110, 154);
+    let next_w = ui_layout::scale_text(118, ts).clamp(118, 162);
+    let back_w = ui_layout::scale_text(98, ts).clamp(98, 138);
     let mut window = nwg::Window::default();
     let _ = nwg::Window::builder()
         .flags(nwg::WindowFlags::WINDOW)
-        .size((W, H))
+        .size((cw, ch))
         .title(tr(T::TourTitle))
         .topmost(true)
         .build(&mut window);
     let surface = Surface::attach(&window, 0x5254_0030, Box::new(|_g, _hdc, _rc, _page| {}));
     let s = &surface;
     let p = pal();
-    let count = s.label("", TextStyle::Small, (PAD, 16, W - 2 * PAD, 18), p.bg, 0);
-    let title = s.label("", TextStyle::Subtitle, (PAD, 38, W - 2 * PAD, 30), p.bg, 0);
-    let body = s.label("", TextStyle::Dim, (PAD, 74, W - 2 * PAD, 78), p.bg, 0);
+    let count_h = ui_layout::scale_text(18, ts).max(18);
+    let title_h = ui_layout::scale_text(30, ts).max(30);
+    let foot_y = ch - PAD - btn_h;
+    let body_y = 16 + count_h + 4 + title_h + 6;
+    let body_h = (foot_y - 10 - body_y).max(52);
+    let count = s.label("", TextStyle::Small, (PAD, 16, cw - 2 * PAD, count_h), p.bg, 0);
+    let title = s.label("", TextStyle::Subtitle, (PAD, 16 + count_h + 4, cw - 2 * PAD, title_h), p.bg, 0);
+    let body = s.label("", TextStyle::Dim, (PAD, body_y, cw - 2 * PAD, body_h), p.bg, 0);
     let skip = s.button_icon(
         tr(T::BtnTourSkip),
         icons::CLOSE,
         false,
-        (PAD, H - 56, 112, 36),
+        (PAD, foot_y, skip_w, btn_h),
         p.bg,
         0,
     );
@@ -390,7 +338,7 @@ pub fn start(chapter: Chapter) {
         tr(T::BtnTourBack),
         icons::BACK,
         false,
-        (W - PAD - 118 - 8 - 100, H - 56, 100, 36),
+        (cw - PAD - next_w - 8 - back_w, foot_y, back_w, btn_h),
         p.bg,
         0,
     );
@@ -398,11 +346,11 @@ pub fn start(chapter: Chapter) {
         tr(T::BtnTourNext),
         icons::CHEVRON,
         true,
-        (W - PAD - 118, H - 56, 118, 36),
+        (cw - PAD - next_w, foot_y, next_w, btn_h),
         p.bg,
         0,
     );
-    ui::size_and_center(surface.hwnd, W, H);
+    ui::size_and_center(surface.hwnd, cw, ch);
     let callout = Rc::new(Callout {
         window,
         surface,
@@ -437,7 +385,6 @@ pub fn start(chapter: Chapter) {
             end();
         } else if id == next {
             if at >= last {
-                // The next chapter carries on; the last one ends the tour.
                 match Chapter::ALL.iter().position(|c| *c == chapter) {
                     Some(n) if n + 1 < Chapter::ALL.len() => start(Chapter::ALL[n + 1]),
                     _ => end(),
@@ -496,15 +443,11 @@ pub(crate) fn go_to(i: usize) {
     };
     let list = steps(chapter);
     let step = &list[i];
+    let hole = crate::settings::tour_highlight_rect(step.page, step.tab, step.slot);
     let Some(settings) = find_settings() else {
-        // Settings was closed: nothing left to point at.
         end();
         return;
     };
-    if let Some(page) = step.page {
-        click(settings, tr(page));
-    }
-    let hole = spot_rect(settings, step.spot);
     let over = window_rect(settings);
     TOUR.with(|t| {
         if let Some(r) = t.borrow().as_ref() {
@@ -555,7 +498,6 @@ pub(crate) fn go_to(i: usize) {
                 | SWP_NOACTIVATE,
         );
     }
-    // Nothing to go back to on the first step.
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
             callout.surface.hwnd_of(callout.back),
@@ -587,97 +529,6 @@ fn window_rect(hwnd: HWND) -> RECT {
     rc
 }
 
-/// A visible child of `parent`: its class, label and place on screen.
-struct Child {
-    hwnd: HWND,
-    class: String,
-    text: String,
-    rect: RECT,
-}
-
-fn children(parent: HWND) -> Vec<Child> {
-    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
-        let out = &mut *(found.0 as *mut Vec<Child>);
-        if IsWindowVisible(hwnd).as_bool() {
-            let mut class = [0u16; 32];
-            let n = GetClassNameW(hwnd, &mut class);
-            let mut text = [0u16; 160];
-            let t = GetWindowTextW(hwnd, &mut text);
-            out.push(Child {
-                hwnd,
-                class: String::from_utf16_lossy(&class[..n.max(0) as usize]),
-                text: String::from_utf16_lossy(&text[..t.max(0) as usize]),
-                rect: window_rect(hwnd),
-            });
-        }
-        BOOL(1)
-    }
-    let mut out: Vec<Child> = Vec::new();
-    unsafe {
-        let _ = EnumChildWindows(
-            parent,
-            Some(each),
-            LPARAM(&mut out as *mut Vec<Child> as isize),
-        );
-    }
-    out
-}
-
-/// Click the sidebar entry with this label, as a person would.
-fn click(settings: HWND, label: &str) {
-    const BM_CLICK: u32 = 0x00F5;
-    let entry = children(settings)
-        .into_iter()
-        .find(|c| c.class == "Button" && c.text == label);
-    if let Some(c) = entry {
-        unsafe {
-            SendMessageW(c.hwnd, BM_CLICK, WPARAM(0), LPARAM(0));
-        }
-    }
-}
-
-fn spot_rect(settings: HWND, spot: Spot) -> Option<RECT> {
-    match spot {
-        Spot::Controls(labels) => {
-            let wanted: Vec<&str> = labels.iter().map(|l| tr(*l)).collect();
-            let mut found: Option<RECT> = None;
-            for c in children(settings) {
-                if c.class == "Button" && wanted.contains(&c.text.as_str()) {
-                    found = Some(match found {
-                        Some(f) => union(f, c.rect),
-                        None => c.rect,
-                    });
-                }
-            }
-            found
-        }
-        Spot::Area(x, y, w, h) => {
-            let mut at = POINT {
-                x: ui::px(x),
-                y: ui::px(y),
-            };
-            unsafe {
-                let _ = ClientToScreen(settings, &mut at);
-            }
-            Some(RECT {
-                left: at.x,
-                top: at.y,
-                right: at.x + ui::px(w),
-                bottom: at.y + ui::px(h),
-            })
-        }
-    }
-}
-
-fn union(a: RECT, b: RECT) -> RECT {
-    RECT {
-        left: a.left.min(b.left),
-        top: a.top.min(b.top),
-        right: a.right.max(b.right),
-        bottom: a.bottom.max(b.bottom),
-    }
-}
-
 /// `r` grown by `by` on every side, kept inside `within`.
 fn grow(r: RECT, by: i32, within: RECT) -> RECT {
     RECT {
@@ -698,8 +549,6 @@ fn overlaps(a: RECT, b: RECT) -> bool {
 fn place(callout: HWND, hole: Option<RECT>, over: RECT) {
     let me = window_rect(callout);
     let (w, h) = (me.right - me.left, me.bottom - me.top);
-    // The monitor of the toured window, not of the callout (which starts on
-    // the cursor's): the hole is on the former.
     let wa = unsafe { ui::work_area(MonitorFromRect(&over, MONITOR_DEFAULTTONEAREST)) };
     let gap = ui::px(14);
     let fits = |x: i32, y: i32| {
@@ -739,7 +588,6 @@ fn place(callout: HWND, hole: Option<RECT>, over: RECT) {
         if let Some(&(px, py)) = chosen {
             (x, y) = (px, py);
         } else {
-            // Nothing beside it fits: the corner of the toured window farthest from it.
             x = if hole.left > over.left + (over.right - over.left) / 2 {
                 over.left + gap
             } else {
@@ -766,17 +614,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_step_has_its_words_and_something_to_point_at() {
+    fn every_step_has_its_words_and_valid_settings_target() {
         for chapter in Chapter::ALL {
             let list = steps(chapter);
             assert!(!list.is_empty(), "{chapter:?}");
             for step in list {
                 assert!(!tr(step.title).is_empty() && !tr(step.body).is_empty());
-                if let Spot::Controls(labels) = step.spot {
-                    assert!(!labels.is_empty());
-                    for l in labels {
-                        assert!(!tr(*l).is_empty());
-                    }
+                assert!((1..=8).contains(&step.page), "invalid page {}", step.page);
+                if step.page == 5 {
+                    assert!(step.tab.is_some_and(|t| t <= 2));
                 }
             }
         }

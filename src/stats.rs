@@ -245,24 +245,147 @@ pub fn snapshot() -> (u64, u64) {
 }
 
 const W: i32 = 680;
-const H: i32 = 628;
-const WEEK_Y: i32 = 262;
 const WEEK_H: i32 = 196;
-const KEEP_Y: i32 = WEEK_Y + WEEK_H + 14;
 const X: i32 = 28;
-const TILE_W: i32 = 144;
 const TILE_GAP: i32 = 16;
-const TILE_Y: i32 = 76;
 const TILE_H: i32 = 118;
+
+#[derive(Clone, Copy)]
+struct StatsLayout {
+    w: i32,
+    h: i32,
+    x: i32,
+    tile_y: i32,
+    tile_w: i32,
+    tile_h: i32,
+    tile_gap: i32,
+    caption_y: i32,
+    note_y: i32,
+    note_h: i32,
+    week_y: i32,
+    week_h: i32,
+    keep_y: i32,
+    keep_h: i32,
+    btn_y: i32,
+    btn_h: i32,
+    by_app_w: i32,
+    close_w: i32,
+}
+
+impl StatsLayout {
+    fn for_scale(ts: u32) -> Self {
+        use righttype::ui_layout::scale_text;
+        let x = X;
+        let tile_gap = TILE_GAP;
+        let w = scale_text(W, ts.min(135)).max(W);
+        let tile_w = (w - 2 * x - 3 * tile_gap) / 4;
+        let head_h = scale_text(36, ts).max(36);
+        let tile_y = 22 + head_h + 18;
+        let tile_h = scale_text(TILE_H, ts).max(TILE_H);
+        let caption_y = tile_h - scale_text(52, ts).max(50);
+        let note_y = tile_y + tile_h + 18;
+        let note_h = scale_text(36, ts).max(36);
+        let week_y = note_y + note_h + 10;
+        let week_h = WEEK_H;
+        let keep_y = week_y + week_h + 14;
+        let keep_h = scale_text(72, ts).max(72);
+        let btn_h = scale_text(34, ts).max(34);
+        let btn_y = keep_y + keep_h + 18;
+        let h = btn_y + btn_h + 24;
+        let by_app_w = scale_text(150, ts).max(150);
+        let close_w = scale_text(110, ts).max(110);
+        Self {
+            w,
+            h,
+            x,
+            tile_y,
+            tile_w,
+            tile_h,
+            tile_gap,
+            caption_y,
+            note_y,
+            note_h,
+            week_y,
+            week_h,
+            keep_y,
+            keep_h,
+            btn_y,
+            btn_h,
+            by_app_w,
+            close_w,
+        }
+    }
+}
+
+type WeekData = Option<[(u32, Day); 7]>;
 
 struct StatsWindow {
     window: nwg::Window,
     surface: Rc<Surface>,
     handler: RefCell<Option<nwg::EventHandler>>,
+    values: [u16; 4],
+    week_lbl: u16,
+    week: Rc<RefCell<WeekData>>,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<StatsWindow>>> = const { RefCell::new(None) };
+}
+
+fn week_summary_text(week: Option<&[(u32, Day); 7]>) -> String {
+    match week {
+        Some(days) => {
+            let auto: u64 = days.iter().map(|(_, d)| d.auto).sum();
+            let manual: u64 = days.iter().map(|(_, d)| d.manual).sum();
+            trf(
+                T::StatsWeekTotal,
+                &[
+                    ("n", &(auto + manual).to_string()),
+                    ("m", &(seconds_saved(auto, manual) / 60).to_string()),
+                ],
+            )
+        }
+        None => tr(T::StatsWeekOff).to_string(),
+    }
+}
+
+fn counter_strings() -> [String; 4] {
+    let (auto, manual) = snapshot();
+    [
+        auto.to_string(),
+        manual.to_string(),
+        learn::count().to_string(),
+        format_saved(seconds_saved(auto, manual)),
+    ]
+}
+
+fn refresh_open(win: &StatsWindow) {
+    let vals = counter_strings();
+    for (id, text) in win.values.iter().zip(vals.iter()) {
+        win.surface.set_text(*id, text);
+    }
+    let next_week = last_week();
+    *win.week.borrow_mut() = next_week;
+    win.surface
+        .set_text(win.week_lbl, &week_summary_text(next_week.as_ref()));
+    ui::redraw_all(win.surface.hwnd);
 }
 
 /// Open (or refresh) the statistics window.
 pub fn open() {
+    if let Some(win) = CURRENT.with(|c| c.borrow().clone()) {
+        if let Some(h) = win.window.handle.hwnd() {
+            let hwnd = HWND(h as _);
+            refresh_open(&win);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+            }
+            return;
+        }
+        CURRENT.with(|c| {
+            c.borrow_mut().take();
+        });
+    }
     let prev = OPEN_STATS.load(Ordering::Acquire);
     if prev != 0 {
         unsafe {
@@ -276,19 +399,23 @@ pub fn open() {
     }
     let started = std::time::Instant::now();
     ui::refresh();
+    let ts = ui::text_scale_pct();
+    let lay = StatsLayout::for_scale(ts);
 
     let mut window = nwg::Window::default();
     let _ = nwg::Window::builder()
         .flags(nwg::WindowFlags::WINDOW)
-        .size((W, H))
+        .size((lay.w, lay.h))
         .title(tr(T::StatsTitle))
-        .topmost(true)
         .build(&mut window);
-    let week = last_week();
+    let week_state = Rc::new(RefCell::new(last_week()));
+    let week_paint = week_state.clone();
     let surface = Surface::attach(
         &window,
         0x5254_0012,
-        Box::new(move |g, hdc, rc, page| paint(g, hdc, rc, page, week.as_ref())),
+        Box::new(move |g, hdc, rc, page| {
+            paint(g, hdc, rc, page, lay, week_paint.borrow().as_ref());
+        }),
     );
     let s = &surface;
     let p = pal();
@@ -296,30 +423,31 @@ pub fn open() {
     s.label(
         tr(T::StatsHead),
         TextStyle::Title,
-        (X, 22, W - 2 * X, 36),
+        (lay.x, 22, lay.w - 2 * lay.x, righttype::ui_layout::scale_text(36, ts).max(36)),
         p.bg,
         0,
     );
-    let (auto, manual) = snapshot();
-    let tiles = [
-        (auto.to_string(), T::StatsAuto),
-        (manual.to_string(), T::StatsManual),
-        (learn::count().to_string(), T::StatsLearned),
-        (format_saved(seconds_saved(auto, manual)), T::StatsSaved),
-    ];
-    for (i, (value, caption)) in tiles.iter().enumerate() {
-        let x = X + i as i32 * (TILE_W + TILE_GAP);
-        s.label(
-            value,
+    let vals = counter_strings();
+    let captions = [T::StatsAuto, T::StatsManual, T::StatsLearned, T::StatsSaved];
+    let mut value_ids = [0u16; 4];
+    for i in 0..4 {
+        let x = lay.x + i as i32 * (lay.tile_w + lay.tile_gap);
+        value_ids[i] = s.label(
+            &vals[i],
             TextStyle::Display,
-            (x + 18, TILE_Y + 14, TILE_W - 36, 48),
+            (x + 18, lay.tile_y + 14, lay.tile_w - 36, 48),
             p.surface,
             0,
         );
         s.label(
-            tr(*caption),
+            tr(captions[i]),
             TextStyle::Small,
-            (x + 18 + 22, TILE_Y + 66, TILE_W - 36 - 22, 40),
+            (
+                x + 18 + 22,
+                lay.tile_y + lay.caption_y,
+                lay.tile_w - 36 - 22,
+                (lay.tile_h - lay.caption_y - 8).max(36),
+            ),
             p.surface,
             0,
         );
@@ -327,35 +455,22 @@ pub fn open() {
     s.label(
         tr(T::StatsNote),
         TextStyle::Small,
-        (X, TILE_Y + TILE_H + 18, W - 2 * X, 36),
+        (lay.x, lay.note_y, lay.w - 2 * lay.x, lay.note_h),
         p.bg,
         0,
     );
     s.label(
         tr(T::StatsWeekHead),
         TextStyle::Section(icons::SCORE),
-        (X + 18, WEEK_Y + 14, W - 2 * X - 36, 22),
+        (lay.x + 18, lay.week_y + 14, lay.w - 2 * lay.x - 36, 22),
         p.surface,
         0,
     );
-    let week_line = match week {
-        Some(days) => {
-            let auto: u64 = days.iter().map(|(_, d)| d.auto).sum();
-            let manual: u64 = days.iter().map(|(_, d)| d.manual).sum();
-            trf(
-                T::StatsWeekTotal,
-                &[
-                    ("n", &(auto + manual).to_string()),
-                    ("m", &(seconds_saved(auto, manual) / 60).to_string()),
-                ],
-            )
-        }
-        None => tr(T::StatsWeekOff).to_string(),
-    };
-    s.label(
+    let week_line = week_summary_text(week_state.borrow().as_ref());
+    let week_lbl = s.label(
         &week_line,
         TextStyle::Dim,
-        (X + 18, WEEK_Y + 38, W - 2 * X - 36, 22),
+        (lay.x + 18, lay.week_y + 38, lay.w - 2 * lay.x - 36, 24),
         p.surface,
         0,
     );
@@ -363,7 +478,7 @@ pub fn open() {
         tr(T::RowKeepStats),
         tr(T::SubKeepStats),
         icons::CALENDAR,
-        (X + 4, KEEP_Y + 4, W - 2 * X - 8, 64),
+        (lay.x + 4, lay.keep_y + 4, lay.w - 2 * lay.x - 8, lay.keep_h - 8),
         p.surface,
         0,
     );
@@ -372,7 +487,7 @@ pub fn open() {
         tr(T::ByAppButton),
         icons::APPS,
         false,
-        (X, H - 28 - 34, 150, 34),
+        (lay.x, lay.btn_y, lay.by_app_w, lay.btn_h),
         p.bg,
         0,
     );
@@ -380,16 +495,19 @@ pub fn open() {
         tr(T::BtnClose),
         icons::CLOSE,
         false,
-        (W - X - 110, H - 28 - 34, 110, 34),
+        (lay.w - lay.x - lay.close_w, lay.btn_y, lay.close_w, lay.btn_h),
         p.bg,
         0,
     );
 
-    ui::size_and_center(surface.hwnd, W, H);
+    ui::size_and_center(surface.hwnd, lay.w, lay.h);
     let win = Rc::new(StatsWindow {
         window,
         surface,
         handler: RefCell::new(None),
+        values: value_ids,
+        week_lbl,
+        week: week_state,
     });
     if let Some(h) = win.window.handle.hwnd() {
         crate::ui::present(HWND(h as _), "stats", started);
@@ -397,6 +515,7 @@ pub fn open() {
         win.window.set_visible(true);
     }
     OPEN_STATS.store(win.surface.hwnd.0 as isize, Ordering::Release);
+    CURRENT.with(|c| *c.borrow_mut() = Some(win.clone()));
 
     let weak = Rc::downgrade(&win);
     win.surface.on_click(move |id| {
@@ -404,9 +523,7 @@ pub fn open() {
             if let Some(win) = weak.upgrade() {
                 set_keep_daily(win.surface.checked(keep));
                 crate::config::persist();
-                // Rebuild so the 7-day view reflects the choice.
-                finish(&win);
-                open();
+                refresh_open(&win);
             }
         } else if id == by_app {
             crate::by_app::open();
@@ -428,6 +545,11 @@ pub fn open() {
 fn finish(win: &Rc<StatsWindow>) {
     let my = win.surface.hwnd.0 as isize;
     let _ = OPEN_STATS.compare_exchange(my, 0, Ordering::AcqRel, Ordering::Acquire);
+    CURRENT.with(|c| {
+        if c.borrow().as_ref().is_some_and(|w| Rc::ptr_eq(w, win)) {
+            c.borrow_mut().take();
+        }
+    });
     win.surface.detach();
     if let Some(h) = win.handler.borrow_mut().take() {
         nwg::unbind_event_handler(&h);
@@ -435,20 +557,32 @@ fn finish(win: &Rc<StatsWindow>) {
     win.window.close();
 }
 
-fn paint(g: &Gfx, hdc: HDC, _rc: RECT, _page: u8, week: Option<&[(u32, Day); 7]>) {
+fn paint(
+    g: &Gfx,
+    hdc: HDC,
+    _rc: RECT,
+    _page: u8,
+    lay: StatsLayout,
+    week: Option<&[(u32, Day); 7]>,
+) {
     for i in 0..4 {
-        let x = X + i * (TILE_W + TILE_GAP);
-        card(g, rect(x, TILE_Y, TILE_W, TILE_H));
+        let x = lay.x + i * (lay.tile_w + lay.tile_gap);
+        card(g, rect(x, lay.tile_y, lay.tile_w, lay.tile_h));
         let icon = [
             icons::MODE_AUTO,
             icons::KEYBOARD,
             icons::LEARNED,
             icons::REST,
         ][i as usize];
-        ui::icon_glyph(hdc, rect(x + 18, TILE_Y + 66, 18, 18), icon, pal().text_dim);
+        ui::icon_glyph(
+            hdc,
+            rect(x + 18, lay.tile_y + lay.caption_y, 18, 18),
+            icon,
+            pal().text_dim,
+        );
     }
-    card(g, rect(X, WEEK_Y, W - 2 * X, WEEK_H));
-    card(g, rect(X, KEEP_Y, W - 2 * X, 72));
+    card(g, rect(lay.x, lay.week_y, lay.w - 2 * lay.x, lay.week_h));
+    card(g, rect(lay.x, lay.keep_y, lay.w - 2 * lay.x, lay.keep_h));
     let Some(days) = week else {
         return;
     };
@@ -461,11 +595,11 @@ fn paint(g: &Gfx, hdc: HDC, _rc: RECT, _page: u8, week: Option<&[(u32, Day); 7]>
         .max()
         .unwrap_or(0)
         .max(1);
-    let chart_x = X + 18;
-    let chart_w = W - 2 * X - 36;
+    let chart_x = lay.x + 18;
+    let chart_w = lay.w - 2 * lay.x - 36;
     let slot = chart_w / 7;
-    let bar_w = 28;
-    let base = WEEK_Y + WEEK_H - 34;
+    let bar_w = (slot - 16).clamp(24, 34);
+    let base = lay.week_y + lay.week_h - 34;
     let full = 96;
     let font = ui::make_font(12, 400);
     for (i, (day, counts)) in days.iter().enumerate() {

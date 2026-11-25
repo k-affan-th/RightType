@@ -929,10 +929,120 @@ pub fn mode() -> Mode {
     }
 }
 
-/// The mode that applies in the app being typed in: its own per-app mode, or
-/// the global one. `None` when RightType is switched off in this app or in
-/// this field.
+/// Behavior for an embedded RightType typing sandbox (`Edit` control inside Settings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SandboxMode {
+    FollowSelected,
+    AlwaysAuto,
+}
+
+static PASSTHROUGH_HWNDS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+static SANDBOX_HWNDS: Mutex<Vec<(isize, SandboxMode)>> = Mutex::new(Vec::new());
+
+/// Register own-window Edit controls whose input must pass through untouched
+/// (Settings Search, Word list / Phrase entry, Snippet trigger).
+pub fn set_passthrough_hwnds(hwnds: &[isize]) {
+    if let Ok(mut guard) = PASSTHROUGH_HWNDS.lock() {
+        *guard = hwnds.to_vec();
+    }
+}
+
+/// Register own-window typing sandboxes and how `mode_here` treats them.
+pub fn set_sandbox_hwnds(hwnds: &[(isize, SandboxMode)]) {
+    if let Ok(mut guard) = SANDBOX_HWNDS.lock() {
+        *guard = hwnds.to_vec();
+    }
+}
+
+unsafe fn focused_own_control() -> isize {
+    let fg = GetForegroundWindow();
+    if fg.0.is_null() {
+        return 0;
+    }
+    let mut pid = 0u32;
+    let tid = GetWindowThreadProcessId(fg, Some(&mut pid));
+    if pid == 0 || pid != windows::Win32::System::Threading::GetCurrentProcessId() {
+        return 0;
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
+        let mut focus_pid = 0u32;
+        GetWindowThreadProcessId(info.hwndFocus, Some(&mut focus_pid));
+        if focus_pid == pid {
+            return info.hwndFocus.0 as isize;
+        }
+    }
+    let tracked = crate::focus::own_focused_hwnd();
+    if tracked != 0 {
+        tracked
+    } else {
+        fg.0 as isize
+    }
+}
+
+fn is_passthrough_hwnd(hwnd: isize) -> bool {
+    hwnd != 0
+        && PASSTHROUGH_HWNDS
+            .lock()
+            .ok()
+            .is_some_and(|list| list.contains(&hwnd))
+}
+
+unsafe fn is_passthrough_own() -> bool {
+    is_passthrough_hwnd(focused_own_control())
+}
+
+fn sandbox_mode_for_hwnd(hwnd: isize) -> Option<SandboxMode> {
+    if hwnd == 0 {
+        return None;
+    }
+    SANDBOX_HWNDS
+        .lock()
+        .ok()
+        .and_then(|list| list.iter().copied().find(|(h, _)| *h == hwnd).map(|(_, m)| m))
+}
+
+#[cfg(test)]
+fn mode_for_own_hwnd(
+    own_hwnd: isize,
+    passthrough: &[isize],
+    sandbox: &[(isize, SandboxMode)],
+    selected_mode: Mode,
+    base: Option<Mode>,
+) -> Option<Mode> {
+    if own_hwnd != 0 {
+        if passthrough.contains(&own_hwnd) {
+            return None;
+        }
+        if let Some((_, sb_mode)) = sandbox.iter().copied().find(|(h, _)| *h == own_hwnd) {
+            return Some(match sb_mode {
+                SandboxMode::FollowSelected => selected_mode,
+                SandboxMode::AlwaysAuto => Mode::Auto,
+            });
+        }
+    }
+    base
+}
+
+/// Mode active in the current app (`apps`), falling back to `mode()` when none.
+/// Returns `None` when RightType is off in this field/app or inside an own
+/// passthrough input box (Settings Search / phrase / snippet trigger).
 fn mode_here() -> Option<Mode> {
+    let own_hwnd = unsafe { focused_own_control() };
+    if own_hwnd != 0 {
+        if is_passthrough_hwnd(own_hwnd) {
+            return None;
+        }
+        if let Some(sb_mode) = sandbox_mode_for_hwnd(own_hwnd) {
+            return Some(match sb_mode {
+                SandboxMode::FollowSelected => mode(),
+                SandboxMode::AlwaysAuto => Mode::Auto,
+            });
+        }
+    }
     if crate::focus::field_is_off() {
         return None;
     }
@@ -1798,6 +1908,7 @@ fn completion_runtime_blocked(is_replay_or_mod: bool) -> bool {
         || HELD_REPLAYED.load(Ordering::Relaxed)
         || WORKER_TOOK_PENDING.load(Ordering::Relaxed)
         || manual::review_active()
+        || unsafe { is_passthrough_own() }
 }
 
 /// True when neither long-word nor remembered-line completion may run.
@@ -3955,7 +4066,8 @@ pub fn shift_tap_input(vk: Option<u16>, down: bool) {
     }
     let private = STATE.with(|s| s.try_borrow().map_or(true, |s| s.sensitive_app))
         || unsafe { safety::is_password_field() }
-        || crate::focus::is_password_field();
+        || crate::focus::is_password_field()
+        || unsafe { is_passthrough_own() };
     if private || crate::caretlist::is_open() || crate::palette::is_open() {
         return;
     }
@@ -4358,8 +4470,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     if !repeat {
         shortcut_keys_pressed(vk);
     }
-    if let Some(swallow) = hold_to_pick(vk, kb.scanCode as u16, repeat) {
-        return swallow;
+    if !unsafe { is_passthrough_own() } {
+        if let Some(swallow) = hold_to_pick(vk, kb.scanCode as u16, repeat) {
+            return swallow;
+        }
     }
     // A key-based flip sends a tagged Shift-up before it deletes text.
     // Another Backspace tap must still see Shift until the user's own key-up.
@@ -4583,6 +4697,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             && offer.focus_generation == crate::focus::generation()
             && offer.created.elapsed() < Duration::from_millis(crate::overlay::OFFER_MS.into());
         if enabled
+            && !unsafe { is_passthrough_own() }
             && vk == VK_TAB.0
             && tab_focus_ok
             && fresh
@@ -4612,6 +4727,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     // hint made at a Tab boundary is never taken by Tab), and not a password
     // field.
     if enabled
+        && !unsafe { is_passthrough_own() }
         && vk == VK_TAB.0
         && tab_focus_ok
         && !is_terminal_or_code
@@ -4636,6 +4752,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     }
     // Tab while a hint is showing for the word still being typed: flip it now.
     if enabled
+        && !unsafe { is_passthrough_own() }
         && vk == VK_TAB.0
         && tab_focus_ok
         && !is_terminal_or_code
@@ -9600,5 +9717,24 @@ mod tests {
         });
         super::set_remembers_lines(prev_lines);
         super::set_completes_thai(prev_words);
+    }
+
+    #[test]
+    fn owned_box_mode_routing_handles_passthrough_and_sandboxes() {
+        use super::{mode_for_own_hwnd, SandboxMode};
+        let pass = [101_isize, 102];
+        let sand = [(201_isize, SandboxMode::FollowSelected), (202, SandboxMode::AlwaysAuto)];
+
+        assert_eq!(mode_for_own_hwnd(101, &pass, &sand, Mode::Auto, Some(Mode::Auto)), None);
+        assert_eq!(mode_for_own_hwnd(201, &pass, &sand, Mode::Manual, Some(Mode::Auto)), Some(Mode::Manual));
+        assert_eq!(mode_for_own_hwnd(202, &pass, &sand, Mode::Manual, Some(Mode::Manual)), Some(Mode::Auto));
+        assert_eq!(mode_for_own_hwnd(999, &pass, &sand, Mode::Manual, Some(Mode::Suggest)), Some(Mode::Suggest));
+        assert_eq!(mode_for_own_hwnd(0, &pass, &sand, Mode::Manual, Some(Mode::Auto)), Some(Mode::Auto));
+
+        super::set_passthrough_hwnds(&[101]);
+        assert!(super::is_passthrough_hwnd(101));
+        assert!(!super::is_passthrough_hwnd(102));
+        super::set_passthrough_hwnds(&[]);
+        assert!(!super::is_passthrough_hwnd(101));
     }
 }

@@ -12,7 +12,9 @@ use righttype::i18n::{tr, T};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::HDC;
 
-use crate::ui::{self, pal, Gfx, Surface, TextStyle};
+use crate::icons;
+use crate::ui::{self, pal, ControlRect96, Gfx, Surface, TextStyle};
+use righttype::ui_layout::scale_text;
 
 const W: i32 = 840;
 const H: i32 = 480;
@@ -45,17 +47,33 @@ fn close(b: &Rc<ByApp>) {
     b.window.close();
 }
 
+fn col_widths(w96: i32, ts: u32) -> [i32; 6] {
+    let inner = (w96 - 2 * PAD - 28).max(400);
+    let num = scale_text(84, ts.min(125)).max(76).min(inner / 7);
+    let app = scale_text(150, ts.min(125)).max(136).min(inner / 3);
+    let note_w = (inner - app - 4 * num).max(120);
+    [app, num, num, num, num, note_w]
+}
+
 pub fn open() {
     if let Some(b) = CURRENT.with(|c| c.borrow_mut().take()) {
         close(&b);
     }
+    let started = std::time::Instant::now();
     ui::refresh();
+    let ts = ui::text_scale_pct();
+    let win_w = scale_text(W, ts.min(125)).max(W);
+    let head_h = scale_text(36, ts).max(36);
+    let foot_h = scale_text(42, ts).max(40);
+    let top_y = 16 + head_h + 10;
+    let table_h = (H - top_y - foot_h - 26).max(200);
+    let foot_y = top_y + table_h + 12;
+
     let mut window = nwg::Window::default();
     if nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
-        .size((W, H))
+        .flags(nwg::WindowFlags::WINDOW)
+        .size((win_w, H))
         .title(tr(T::ByAppTitle))
-        .topmost(true)
         .build(&mut window)
         .is_err()
     {
@@ -64,30 +82,31 @@ pub fn open() {
     let surface = Surface::attach(&window, 0x5254_0020, Box::new(paint));
     let s = &surface;
     let p = pal();
-    s.label(
+    let title_id = s.label(
         tr(T::ByAppTitle),
         TextStyle::Title,
-        (PAD, 16, W - 2 * PAD, 36),
+        (PAD, 16, win_w - 2 * PAD, head_h),
         p.bg,
         0,
     );
-    let num = 84;
+    let widths = col_widths(win_w, ts);
     let table = s.table(
         &[
-            (tr(T::ByAppApp), 150),
-            (tr(T::ByAppFixed), num),
-            (tr(T::ByAppRight), num),
-            (tr(T::ByAppWrong), num),
-            (tr(T::ByAppUndoneCol), num),
-            (tr(T::ByAppNote), W - 2 * PAD - 150 - 4 * num - 28),
+            (tr(T::ByAppApp), widths[0]),
+            (tr(T::ByAppFixed), widths[1]),
+            (tr(T::ByAppRight), widths[2]),
+            (tr(T::ByAppWrong), widths[3]),
+            (tr(T::ByAppUndoneCol), widths[4]),
+            (tr(T::ByAppNote), widths[5]),
         ],
-        (PAD, 62, W - 2 * PAD, H - 62 - 70),
+        (PAD, top_y, win_w - 2 * PAD, table_h),
         0,
     );
-    s.label(
+    s.set_table_empty_state(table, icons::APPS, tr(T::EmptyByAppTitle), tr(T::EmptyByAppSub));
+    let foot_id = s.label(
         tr(T::ByAppFoot),
         TextStyle::Small,
-        (PAD, H - 58, W - 2 * PAD, 40),
+        (PAD, foot_y, win_w - 2 * PAD, foot_h),
         p.bg,
         0,
     );
@@ -104,25 +123,29 @@ pub fn open() {
             ]
         })
         .collect();
-    let rows = if rows.is_empty() {
-        vec![vec![
-            tr(T::ByAppEmpty).to_string(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ]]
-    } else {
-        rows
-    };
     s.set_rows(table, &rows, None);
-    ui::size_and_center(surface.hwnd, W, H);
+    ui::size_and_center(surface.hwnd, win_w, H);
+    surface.enable_resize(620, 360);
     let b = Rc::new(ByApp {
         window,
         surface,
         handler: RefCell::new(None),
     });
+    let weak = Rc::downgrade(&b);
+    b.surface.on_relayout(move |w96, h96| {
+        let Some(b) = weak.upgrade() else { return };
+        let cw = (w96 - 2 * PAD).max(200);
+        let th = (h96 - top_y - foot_h - 26).max(120);
+        let fy = top_y + th + 12;
+        let updates: [ControlRect96; 3] = [
+            (title_id, (PAD, 16, cw, head_h)),
+            (table, (PAD, top_y, cw, th)),
+            (foot_id, (PAD, fy, cw, foot_h)),
+        ];
+        b.surface.move_controls(&updates);
+        b.surface.set_table_col_widths(table, &col_widths(w96, ts));
+    });
+    ui::present(b.surface.hwnd, "by app", started);
     let weak = Rc::downgrade(&b);
     let raw = nwg::bind_raw_event_handler(&b.window.handle, 0x5254_0021, move |_h, msg, w, _| {
         const WM_CLOSE: u32 = 0x0010;

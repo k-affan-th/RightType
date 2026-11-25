@@ -50,6 +50,8 @@ pub mod charsets;
 pub mod chatter;
 pub mod code;
 pub mod compat;
+#[cfg(all(windows, feature = "winos"))]
+pub mod d2d;
 pub mod decoder;
 pub mod deferred_edit;
 pub mod detect;

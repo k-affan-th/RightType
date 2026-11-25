@@ -9,35 +9,31 @@
 //! keyboard hook late). The search text is wiped when the list closes.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use native_windows_gui as nwg;
 use righttype::atcaret::{self, Command, Kind, Row};
 use righttype::chars::{Category, Group};
+use righttype::d2d::{self, Align, D2dCanvas, FontFace, LayeredD2d, VAlign};
 use righttype::i18n::{lang, tr, trf, Lang, T};
 use righttype::motion;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    DeleteObject, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, HDC, HGDIOBJ,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, KillTimer, PostMessageW, SetTimer, SetWindowPos, ShowWindow, HWND_TOPMOST,
-    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+    GetForegroundWindow, KillTimer, PostMessageW, SetTimer, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 use zeroize::Zeroize;
 
-use crate::ui::{self, pal, Gfx, Surface};
+use crate::ui::{self, pal};
 
 const W: i32 = 460;
 const PAD: i32 = 8;
+const SHADOW_96: i32 = 10;
 const SEARCH_H: i32 = 44;
 const ROW_H: i32 = 36;
 const FOOT_H: i32 = 26;
 /// One character's cell in the grid shown before anything is searched.
 const CELL: i32 = 44;
-const GRID_COLS: usize = ((W - 2 * PAD) / CELL) as usize;
 /// A key handed over by the hook (wParam: the key; lParam: its character).
 const WM_CARET_KEY: u32 = 0x8000 + 0x5A2;
 /// The search worker has rows (see [`RESULT`]).
@@ -46,9 +42,64 @@ const WM_CARET_ROWS: u32 = 0x8000 + 0x5A3;
 const FILTER_MS: u32 = 60;
 const TIMER_FILTER: usize = 1;
 const TIMER_WATCH: usize = 2;
-/// Animation frames (Windows' timer resolution, about 60 a second).
-const TIMER_ANIM: usize = 3;
-const FRAME_MS: u32 = 15;
+
+static VSYNC_PENDING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+fn vsync_pending() -> &'static Arc<AtomicBool> {
+    VSYNC_PENDING.get_or_init(|| Arc::new(AtomicBool::new(false)))
+}
+
+#[derive(Clone, Copy)]
+struct Metrics {
+    shadow: i32,
+    pad: i32,
+    search_h: i32,
+    row_h: i32,
+    foot_h: i32,
+    cell: i32,
+    card_w: i32,
+    grid_cols: usize,
+    body_px: f32,
+    dim_px: f32,
+    big_px: f32,
+    icon_px: f32,
+}
+
+fn metrics() -> Metrics {
+    let scale_y = |v: i32| ui::text_px(v).max(ui::px(v));
+    let shadow = ui::px(SHADOW_96);
+    let pad = ui::px(PAD);
+    let search_h = scale_y(SEARCH_H);
+    let row_h = scale_y(ROW_H);
+    let foot_h = scale_y(FOOT_H);
+    let cell = scale_y(CELL);
+    let ts = ui::text_scale_pct().min(150) as i32;
+    let card_w = (ui::px(W) as i64 * (100 + (ts - 100) / 2) as i64 / 100) as i32;
+    let grid_cols = ((card_w - 2 * pad) / cell).max(4) as usize;
+    Metrics {
+        shadow,
+        pad,
+        search_h,
+        row_h,
+        foot_h,
+        cell,
+        card_w,
+        grid_cols,
+        body_px: scale_y(14) as f32,
+        dim_px: scale_y(12) as f32,
+        big_px: scale_y(20) as f32,
+        icon_px: ui::px(16).max(12) as f32,
+    }
+}
+
+fn px_rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
+    RECT {
+        left: x,
+        top: y,
+        right: x + w.max(0),
+        bottom: y + h.max(0),
+    }
+}
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 /// The open list's window (0: closed).
@@ -80,7 +131,8 @@ pub(crate) fn takes_keys() -> bool {
 
 struct List {
     _window: nwg::Window,
-    surface: Rc<Surface>,
+    hwnd: HWND,
+    layered: RefCell<Option<LayeredD2d>>,
     _handler: Option<nwg::RawEventHandler>,
 }
 
@@ -112,8 +164,11 @@ struct State {
     slide_at: Option<std::time::Instant>,
     /// Opening (fade in, rise into place) or closing (fade out), since.
     fade: Option<(motion::Phase, std::time::Instant)>,
-    /// Where the window rests (screen pixels).
+    /// Where the card's top-left rests (screen pixels, excluding shadow margin).
+    rest_x: i32,
     rest_y: i32,
+    alpha: u8,
+    drop_px: i32,
     /// The text cursor's top and bottom, the top to use without one, and the
     /// work area's top and bottom: for placing the list again when its rows
     /// make it taller.
@@ -138,13 +193,13 @@ impl State {
         &self.rows[start..(start + atcaret::MAX_ROWS).min(self.rows.len())]
     }
 
-    fn footer_y(&self) -> i32 {
+    fn footer_y(&self, m: &Metrics) -> i32 {
         let count = if self.pages() > 1 {
             atcaret::MAX_ROWS
         } else {
             self.rows.len().max(1)
         };
-        SEARCH_H + PAD / 2 + count as i32 * ROW_H
+        m.search_h + m.pad / 2 + count as i32 * m.row_h
     }
 
     /// The highlight's row, part way through a slide.
@@ -237,23 +292,23 @@ pub fn key(vk: u16, ch: Option<char>) -> bool {
 }
 
 fn ensure() -> Option<HWND> {
-    if let Some(h) = LIST.with(|l| l.borrow().as_ref().map(|l| l.surface.hwnd)) {
+    if let Some(h) = LIST.with(|l| l.borrow().as_ref().map(|l| l.hwnd)) {
         return Some(h);
     }
     let mut window = nwg::Window::default();
     // Topmost, off the taskbar, never activated (the app keeps the focus),
-    // layered (it fades in and out).
+    // layered (premultiplied Direct2D fades in and out at 144 Hz).
     const EX: u32 = 0x0000_0008 | 0x0000_0080 | 0x0800_0000 | 0x0008_0000;
+    let m = metrics();
     nwg::Window::builder()
         .flags(nwg::WindowFlags::POPUP)
         .ex_flags(EX)
-        .size((ui::px(W), ui::px(SEARCH_H)))
+        .size((m.card_w + m.shadow * 2, m.search_h + m.shadow * 2))
         .position((-4000, -4000))
         .title(tr(T::CaretListTitle))
         .build(&mut window)
         .ok()?;
-    let surface = Surface::attach(&window, 0x5254_0022, Box::new(paint));
-    let hwnd = surface.hwnd;
+    let hwnd = HWND(window.handle.hwnd()? as _);
     let handler = nwg::bind_raw_event_handler(&window.handle, 0x5254_0023, |_h, msg, w, l| {
         const WM_TIMER: u32 = 0x0113;
         const WM_MOUSEACTIVATE: u32 = 0x0021;
@@ -283,13 +338,15 @@ fn ensure() -> Option<HWND> {
                 }
                 Some(0)
             }
-            WM_TIMER if w == TIMER_ANIM => {
+            m if m == ui::WM_APP_VSYNC => {
+                vsync_pending().store(false, Ordering::Release);
                 animate();
                 Some(0)
             }
             WM_MOUSEACTIVATE => Some(MA_NOACTIVATE),
             WM_LBUTTONUP => {
-                click_row(i32::from(l as i16), i32::from((l >> 16) as i16));
+                let sh = metrics().shadow;
+                click_row(i32::from(l as i16) - sh, i32::from((l >> 16) as i16) - sh);
                 Some(0)
             }
             _ => None,
@@ -299,7 +356,8 @@ fn ensure() -> Option<HWND> {
     LIST.with(|l| {
         *l.borrow_mut() = Some(List {
             _window: window,
-            surface,
+            hwnd,
+            layered: RefCell::new(None),
             _handler: handler,
         })
     });
@@ -340,14 +398,14 @@ fn open() {
     });
     TARGET.store(target.0 as isize, Ordering::Release);
     OPEN.store(hwnd.0 as isize, Ordering::Release);
-    // Under the text cursor; without one, near the top of the window.
+    let m = metrics();
     let caret = crate::caret::find_caret();
     unsafe {
         let mut wr = RECT::default();
         let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(target, &mut wr);
         let x = match caret {
             Some(c) => c.left,
-            None => wr.left + ((wr.right - wr.left) - ui::px(W)) / 2,
+            None => wr.left + ((wr.right - wr.left) - m.card_w) / 2,
         };
         // Kept on the screen the caret is on.
         let monitor = match caret {
@@ -364,43 +422,46 @@ fn open() {
             ),
         };
         let wa = ui::work_area(monitor);
-        let h = height(0);
-        let x = x.clamp(wa.left, (wa.right - ui::px(W)).max(wa.left));
+        let h = height(&m, 0);
+        let x = x.clamp(wa.left, (wa.right - m.card_w).max(wa.left));
         let caret_span = caret.map(|c| (c.top, c.bottom));
         let fallback_top = wr.top + ui::px(80);
         let work = (wa.top, wa.bottom);
         let y = righttype::summon::pane_top(caret_span, fallback_top, h, ui::px(4), work);
+        let animate = ui::animations_on();
+        let first = motion::frame(motion::Phase::Enter, 0);
+        let alpha = if animate { first.alpha } else { 255 };
+        let drop_px = if animate {
+            ui::px(first.drop_px.round() as i32)
+        } else {
+            0
+        };
         STATE.with(|s| {
             let mut s = s.borrow_mut();
+            s.rest_x = x;
             s.rest_y = y;
+            s.alpha = alpha;
+            s.drop_px = drop_px;
             s.caret_span = caret_span;
             s.fallback_top = fallback_top;
             s.work = work;
-            s.fade = Some((motion::Phase::Enter, std::time::Instant::now()));
+            s.fade = animate.then(|| (motion::Phase::Enter, std::time::Instant::now()));
         });
-        let first = motion::frame(motion::Phase::Enter, 0);
-        set_alpha(hwnd, first.alpha);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x,
-            y + ui::px(first.drop_px.round() as i32),
-            ui::px(W),
-            h,
-            SWP_NOACTIVATE,
-        );
-        round(hwnd, h);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(
             hwnd,
             windows::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE,
         );
         SetTimer(hwnd, TIMER_WATCH, 300, None);
-        SetTimer(hwnd, TIMER_ANIM, FRAME_MS, None);
+        if animate {
+            ui::vsync_subscribe_external(hwnd, vsync_pending());
+        }
     }
     // Show the categories or start the search carried over from the palette.
     refilter();
-    ui::redraw_all(hwnd);
+    redraw(hwnd);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
     crate::hook::e2e_trace(format!(
         "caret list: opened in {} ms",
         started.elapsed().as_millis()
@@ -414,17 +475,6 @@ fn open() {
     }
 }
 
-/// Round the window's corners to match the card drawn in it.
-fn round(hwnd: HWND, h: i32) {
-    unsafe {
-        let r = ui::px(16);
-        let rgn =
-            windows::Win32::Graphics::Gdi::CreateRoundRectRgn(0, 0, ui::px(W) + 1, h + 1, r, r);
-        windows::Win32::Graphics::Gdi::SetWindowRgn(hwnd, rgn, true);
-    }
-}
-
-/// The window's height for `rows` rows (screen pixels).
 /// The grid (nothing searched yet: the characters pinned and used lately,
 /// glyphs only) or the list.
 fn is_grid(s: &State) -> bool {
@@ -433,15 +483,15 @@ fn is_grid(s: &State) -> bool {
         && s.rows.first().is_some_and(|r| r.kind == Kind::Character)
 }
 
-/// The window's height for what it shows (screen pixels).
-fn height_now() -> i32 {
+/// The card's height for what it shows (screen pixels, excluding shadow).
+fn height_now(m: &Metrics) -> i32 {
     STATE.with(|s| {
         let s = s.borrow();
         if is_grid(&s) {
-            let lines = s.rows.len().div_ceil(GRID_COLS) as i32;
-            ui::px(SEARCH_H + PAD / 2 + lines * CELL + FOOT_H + PAD)
+            let lines = s.rows.len().div_ceil(m.grid_cols).max(1) as i32;
+            m.search_h + m.pad / 2 + lines * m.cell + m.foot_h + m.pad
         } else {
-            height(s.rows.len().min(atcaret::MAX_ROWS))
+            height(m, s.rows.len().min(atcaret::MAX_ROWS))
         }
     })
 }
@@ -453,13 +503,14 @@ thread_local! {
 
 /// What the grid shows: the characters used lately, then every one pinned.
 fn grid_rows() -> Vec<Row> {
+    let m = metrics();
     let mut chars: Vec<String> = RECENT.with(|r| r.borrow().clone());
     for c in crate::hook::char_sets().all_pinned() {
         if !chars.contains(&c) {
             chars.push(c);
         }
     }
-    chars.truncate(GRID_COLS * 4);
+    chars.truncate(m.grid_cols * 4);
     chars
         .into_iter()
         .map(|c| atcaret::Row::character(&c))
@@ -484,14 +535,14 @@ pub fn pin_start() -> bool {
         ok
     });
     if ok {
-        ui::redraw_all(HWND(hwnd as *mut _));
+        redraw(HWND(hwnd as *mut _));
     }
     ok
 }
 
-fn height(rows: usize) -> i32 {
+fn height(m: &Metrics, rows: usize) -> i32 {
     let rows = rows.max(1) as i32;
-    ui::px(SEARCH_H + rows * ROW_H + FOOT_H + PAD)
+    m.search_h + rows * m.row_h + m.foot_h + m.pad
 }
 
 /// A mouse click at screen point (`x`, `y`): outside the list it puts it
@@ -518,6 +569,7 @@ pub fn click_at(x: i32, y: i32) {
 fn close() {
     let hwnd = OPEN.swap(0, Ordering::AcqRel);
     TARGET.store(0, Ordering::Release);
+    let animate = ui::animations_on();
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.query.zeroize();
@@ -527,81 +579,90 @@ fn close() {
         s.armed = None;
         s.selected = 0;
         s.slide_at = None;
-        s.fade = Some((motion::Phase::Exit, std::time::Instant::now()));
+        s.fade = animate.then(|| (motion::Phase::Exit, std::time::Instant::now()));
     });
     if hwnd != 0 {
         unsafe {
             let h = HWND(hwnd as *mut _);
             let _ = KillTimer(h, TIMER_WATCH);
             let _ = KillTimer(h, TIMER_FILTER);
-            // It fades out (see `animate`); typing goes to the app at once.
-            SetTimer(h, TIMER_ANIM, FRAME_MS, None);
+            if animate {
+                ui::vsync_subscribe_external(h, vsync_pending());
+            } else {
+                ui::vsync_unsubscribe_external(h);
+                let _ = ShowWindow(h, SW_HIDE);
+            }
         }
     }
     crate::hook::trace_note("caret list: closed");
 }
 
-fn set_alpha(hwnd: HWND, alpha: u8) {
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(
-            hwnd,
-            windows::Win32::Foundation::COLORREF(0),
-            alpha,
-            windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA,
-        );
-    }
+fn present_now(hwnd: HWND) {
+    let m = metrics();
+    let (x, y, alpha) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.rest_x - m.shadow, s.rest_y + s.drop_px - m.shadow, s.alpha)
+    });
+    LIST.with(|l| {
+        if let Some(list) = l.borrow().as_ref() {
+            if let Some(surf) = list.layered.borrow().as_ref() {
+                surf.present(hwnd, x, y, alpha);
+            }
+        }
+    });
 }
 
-/// One animation frame: the fade (in or out) and the highlight's slide.
+/// One animation frame at 144 Hz VSync: the fade (in or out) and the highlight's slide.
 fn animate() {
-    let Some(hwnd) = LIST.with(|l| l.borrow().as_ref().map(|l| l.surface.hwnd)) else {
+    let Some(hwnd) = LIST.with(|l| l.borrow().as_ref().map(|l| l.hwnd)) else {
         return;
     };
-    let (fade, sliding, rest_y) = STATE.with(|s| {
+    let (fade, sliding) = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        // A slide that has settled is over.
         if s.slide_at
             .is_some_and(|at| at.elapsed().as_millis() as u32 >= motion::SLIDE_MS)
         {
             s.slide_at = None;
         }
-        (s.fade, s.slide_at.is_some(), s.rest_y)
+        (s.fade, s.slide_at.is_some())
     });
     let mut busy = sliding;
+    let mut need_present = false;
     if let Some((phase, since)) = fade {
         let f = motion::frame(phase, since.elapsed().as_millis() as u32);
-        set_alpha(hwnd, f.alpha);
-        unsafe {
-            if phase == motion::Phase::Enter {
-                let mut wr = RECT::default();
-                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wr);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    wr.left,
-                    rest_y + ui::px(f.drop_px.round() as i32),
-                    0,
-                    0,
-                    SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE,
-                );
-            }
+        let drop_px = if phase == motion::Phase::Enter {
+            ui::px(f.drop_px.round() as i32)
+        } else {
+            0
+        };
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.alpha = f.alpha;
+            s.drop_px = drop_px;
             if f.done {
-                STATE.with(|s| s.borrow_mut().fade = None);
-                if phase == motion::Phase::Exit {
+                s.fade = None;
+            }
+        });
+        need_present = true;
+        if f.done {
+            if phase == motion::Phase::Exit {
+                ui::vsync_unsubscribe_external(hwnd);
+                unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
-            } else {
-                busy = true;
+                return;
             }
+        } else {
+            busy = true;
         }
     }
     if sliding {
-        ui::redraw_all(hwnd);
+        redraw(hwnd);
+    } else if need_present {
+        present_now(hwnd);
     }
     if !busy {
-        unsafe {
-            let _ = KillTimer(hwnd, TIMER_ANIM);
-        }
+        ui::vsync_unsubscribe_external(hwnd);
     }
 }
 
@@ -633,22 +694,23 @@ fn on_key(vk: u16, ch: Option<char>) {
                 refilter();
             }
         }
-        ui::redraw_all(h);
+        redraw(h);
         return;
     }
     let grid = STATE.with(|s| is_grid(&s.borrow()));
     if grid && matches!(vk, 0x25..=0x28) {
+        let m = metrics();
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             let n = s.rows.len();
             s.selected = match vk {
                 0x25 => s.selected.saturating_sub(1),
                 0x27 => (s.selected + 1).min(n - 1),
-                0x26 => s.selected.saturating_sub(GRID_COLS),
-                _ => (s.selected + GRID_COLS).min(n - 1),
+                0x26 => s.selected.saturating_sub(m.grid_cols),
+                _ => (s.selected + m.grid_cols).min(n - 1),
             };
         });
-        ui::redraw_all(h);
+        redraw(h);
         return;
     }
     match (vk, ch) {
@@ -721,13 +783,11 @@ fn on_key(vk: u16, ch: Option<char>) {
                     s.slide_at = Some(std::time::Instant::now());
                 }
             });
-            unsafe {
-                SetTimer(h, TIMER_ANIM, FRAME_MS, None);
-            }
+            ui::vsync_subscribe_external(h, vsync_pending());
         }
         _ => {}
     }
-    ui::redraw_all(h);
+    redraw(h);
 }
 
 /// Apps with an equation editor (Alt+=) and superscript keys.
@@ -875,29 +935,22 @@ fn show_rows(generation: u64, rows: Vec<Row>) {
         }
         std::mem::take(&mut s.pick_pending)
     });
-    unsafe {
-        let h = HWND(hwnd as *mut _);
-        // The rows make the list taller than it was when it opened: place it
-        // again for the new height, so it does not run off the screen.
-        let height = height_now();
-        let (x, y) = STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            let y = righttype::summon::pane_top(
-                s.caret_span,
-                s.fallback_top,
-                height,
-                ui::px(4),
-                s.work,
-            );
-            s.rest_y = y;
-            let mut wr = RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut wr);
-            (wr.left, y)
-        });
-        let _ = SetWindowPos(h, HWND_TOPMOST, x, y, ui::px(W), height, SWP_NOACTIVATE);
-        round(h, height);
-        ui::redraw_all(h);
-    }
+    let m = metrics();
+    // The rows make the list taller than it was when it opened: place it
+    // again for the new height, so it does not run off the screen.
+    let height = height_now(&m);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let y = righttype::summon::pane_top(
+            s.caret_span,
+            s.fallback_top,
+            height,
+            ui::px(4),
+            s.work,
+        );
+        s.rest_y = y;
+    });
+    redraw(HWND(hwnd as *mut _));
     if pick_now {
         pick();
     }
@@ -941,10 +994,11 @@ fn change_page(delta: isize) {
     });
 }
 
-fn page_buttons(y: i32) -> (RECT, RECT) {
+fn page_buttons(m: &Metrics, y: i32) -> (RECT, RECT) {
+    let bw = ui::px(28);
     (
-        ui::rect(W - PAD - 112, y, 28, FOOT_H),
-        ui::rect(W - PAD - 28, y, 28, FOOT_H),
+        px_rect(m.card_w - m.pad - ui::px(112), y, bw, m.foot_h),
+        px_rect(m.card_w - m.pad - bw, y, bw, m.foot_h),
     )
 }
 
@@ -952,14 +1006,15 @@ fn click_row(x: i32, y: i32) {
     if unsafe { GetForegroundWindow() }.0 as isize != TARGET.load(Ordering::Acquire) {
         return;
     }
+    let m = metrics();
     let (delta, back) = STATE.with(|s| {
         let s = s.borrow();
         if s.pages() <= 1 || s.pinning || s.shown_gen != s.query_gen {
             return (0, false);
         }
         let contains = |r: RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
-        let y = s.footer_y();
-        let (prev, next) = page_buttons(y);
+        let y = s.footer_y(&m);
+        let (prev, next) = page_buttons(&m, y);
         let delta = if contains(prev) {
             -1
         } else if contains(next) {
@@ -967,7 +1022,7 @@ fn click_row(x: i32, y: i32) {
         } else {
             0
         };
-        let back = s.category.is_some() && contains(ui::rect(PAD, y, 146, FOOT_H));
+        let back = s.category.is_some() && contains(px_rect(m.pad, y, ui::px(146), m.foot_h));
         (delta, back)
     });
     if back {
@@ -977,7 +1032,7 @@ fn click_row(x: i32, y: i32) {
     if delta != 0 {
         change_page(delta);
         let hwnd = OPEN.load(Ordering::Acquire);
-        ui::redraw_all(HWND(hwnd as *mut _));
+        redraw(HWND(hwnd as *mut _));
         return;
     }
     let pickable = STATE.with(|s| {
@@ -986,13 +1041,15 @@ fn click_row(x: i32, y: i32) {
             return false;
         }
         let grid = is_grid(&s);
-        let top = SEARCH_H + PAD / 2;
+        let top = m.search_h + m.pad / 2;
+        let gap = ui::px(4);
+        let row_gap = ui::px(2);
         let Some(index) = (0..s.visible_rows().len()).find(|&i| {
             let rect = if grid {
-                let (col, line) = ((i % GRID_COLS) as i32, (i / GRID_COLS) as i32);
-                ui::rect(PAD + col * CELL, top + line * CELL, CELL - 4, CELL - 4)
+                let (col, line) = ((i % m.grid_cols) as i32, (i / m.grid_cols) as i32);
+                px_rect(m.pad + col * m.cell, top + line * m.cell, m.cell - gap, m.cell - gap)
             } else {
-                ui::rect(PAD, top + i as i32 * ROW_H, W - 2 * PAD, ROW_H - 2)
+                px_rect(m.pad, top + i as i32 * m.row_h, m.card_w - 2 * m.pad, m.row_h - row_gap)
             };
             (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
         }) else {
@@ -1045,7 +1102,7 @@ fn pick() {
             crate::hook::trace_note("caret list: command needs Enter again");
             let hwnd = OPEN.load(Ordering::Acquire);
             if hwnd != 0 {
-                ui::redraw_all(HWND(hwnd as *mut _));
+                redraw(HWND(hwnd as *mut _));
             }
             return;
         }
@@ -1063,11 +1120,12 @@ fn pick() {
         return;
     }
     if row.kind == Kind::Character {
+        let cols = metrics().grid_cols;
         RECENT.with(|r| {
             let mut r = r.borrow_mut();
             r.retain(|c| *c != row.text);
             r.insert(0, row.text.clone());
-            r.truncate(GRID_COLS);
+            r.truncate(cols);
         });
     }
     if matches!(row.kind, Kind::Snippet | Kind::EquationIn) {
@@ -1096,141 +1154,250 @@ const ICON_EQUATION: &str = "\u{E8EF}";
 const ICON_COMMAND: &str = "\u{E945}";
 const ICON_WARNING: &str = "\u{E7BA}";
 
-fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
+fn redraw(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let m = metrics();
+    let card_h = height_now(&m);
+    let win_w = m.card_w + m.shadow * 2;
+    let win_h = card_h + m.shadow * 2;
+    let (win_x, win_y, alpha) = STATE.with(|s| {
+        let s = s.borrow();
+        (
+            s.rest_x - m.shadow,
+            s.rest_y + s.drop_px - m.shadow,
+            s.alpha.max(1),
+        )
+    });
+    LIST.with(|l| {
+        let borrow = l.borrow();
+        let Some(list) = borrow.as_ref() else {
+            return;
+        };
+        let mut slot = list.layered.borrow_mut();
+        if slot.is_none() {
+            *slot = LayeredD2d::new(win_w, win_h);
+        }
+        let Some(surf) = slot.as_mut() else {
+            return;
+        };
+        if !surf.resize(win_w, win_h) {
+            return;
+        }
+        let Some(mut canvas) = surf.begin(true) else {
+            return;
+        };
+        paint_card(&mut canvas, &m, card_h);
+        if canvas.finish() {
+            surf.present(hwnd, win_x, win_y, alpha);
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_rc(
+    c: &mut D2dCanvas,
+    s: &str,
+    rc: RECT,
+    size_px: f32,
+    face: FontFace,
+    rgb: u32,
+    align: Align,
+    ellipsis: bool,
+) {
+    c.draw_text(
+        s,
+        rc.left as f32,
+        rc.top as f32,
+        (rc.right - rc.left) as f32,
+        (rc.bottom - rc.top) as f32,
+        size_px,
+        face,
+        rgb,
+        255,
+        align,
+        VAlign::Center,
+        false,
+        ellipsis,
+    );
+}
+
+fn paint_card(c: &mut D2dCanvas, m: &Metrics, card_h: i32) {
     let p = pal();
-    g.fill_round(rc, ui::px(8) as f32, p.border);
-    g.fill_round(ui::inset(rc, ui::px(1)), ui::px(7) as f32, p.surface);
-    let body = ui::make_font(14, 400);
-    let dim = ui::make_font(12, 400);
-    let big = ui::make_font(20, 400);
-    let icons = ui::make_icon_font(16);
-    let one = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
-    // An icon, or nothing where Windows has no icon font.
-    let icon = |s: &str, r: RECT, color| {
-        if let Some(f) = icons {
-            ui::text(hdc, s, r, f, color, DT_CENTER | one);
+    let hc = ui::is_high_contrast();
+    let radius = ui::pxf(8.0);
+    if !hc {
+        c.soft_shadow_round(
+            m.shadow as f32,
+            m.shadow as f32,
+            m.card_w as f32,
+            card_h as f32,
+            radius,
+            4.0,
+            8.0,
+            42,
+        );
+    }
+    c.fill_and_stroke_round(
+        m.shadow as f32,
+        m.shadow as f32,
+        m.card_w as f32,
+        card_h as f32,
+        radius,
+        p.surface,
+        if hc { 255 } else { 248 },
+        if hc { p.text } else { p.border },
+        255,
+        if hc { 2.0 } else { 1.0 },
+    );
+    c.set_origin(m.shadow as f32, m.shadow as f32);
+
+    let icon_face = d2d::icon_font_face();
+    let icon = |c: &mut D2dCanvas, s: &str, rc: RECT, color: u32| {
+        if let Some(iface) = icon_face {
+            draw_text_rc(c, s, rc, m.icon_px, iface, color, Align::Center, false);
         }
     };
+
     STATE.with(|s| {
         let s = s.borrow();
-        // The search line: a magnifier, then what is typed (or a hint).
-        let search = ui::rect(PAD, PAD, W - 2 * PAD, SEARCH_H - PAD);
-        g.fill_round(search, ui::px(6) as f32, p.inset);
-        icon(
-            ICON_SEARCH,
-            ui::rect(PAD + 4, PAD, 32, SEARCH_H - PAD),
-            p.text_dim,
+        let search_h = m.search_h - m.pad;
+        let search = px_rect(m.pad, m.pad, m.card_w - 2 * m.pad, search_h);
+        c.fill_round(
+            search.left as f32,
+            search.top as f32,
+            (search.right - search.left) as f32,
+            (search.bottom - search.top) as f32,
+            ui::pxf(6.0),
+            p.inset,
+            255,
         );
-        let text_x = if icons.is_some() { PAD + 38 } else { PAD + 12 };
-        let text_rc = ui::rect(text_x, PAD, W - PAD - 12 - text_x, SEARCH_H - PAD);
+        icon(c, ICON_SEARCH, px_rect(m.pad + ui::px(4), m.pad, ui::px(32), search_h), p.text_dim);
+        let text_x = if icon_face.is_some() {
+            m.pad + ui::px(38)
+        } else {
+            m.pad + ui::px(12)
+        };
+        let text_rc = px_rect(text_x, m.pad, m.card_w - m.pad - ui::px(12) - text_x, search_h);
         if s.query.is_empty() {
             let thai = lang() == Lang::Th;
             let hint = if let Some(category) = s.category {
                 let (en, th, _) = category.browse();
-                if thai {
-                    th
-                } else {
-                    en
-                }
+                if thai { th } else { en }
             } else if let Some(group) = s.group {
                 let (en, th, _, _) = group.browse();
-                if thai {
-                    th
-                } else {
-                    en
-                }
+                if thai { th } else { en }
             } else {
                 tr(T::CaretListHint)
             };
-            ui::text(hdc, hint, text_rc, body, p.text_dim, DT_LEFT | one);
+            draw_text_rc(c, hint, text_rc, m.body_px, FontFace::Body, p.text_dim, Align::Left, false);
         } else {
-            ui::text(
-                hdc,
-                &s.query,
-                text_rc,
-                body,
-                p.text,
-                DT_LEFT | one | DT_END_ELLIPSIS,
-            );
-            // A text cursor after it (drawn: not every font has a bar glyph).
-            let w = ui::measure_width(hdc, &s.query, body);
-            let x = (text_rc.left + w + ui::px(2)).min(text_rc.right);
-            let mid = (text_rc.top + text_rc.bottom) / 2;
-            ui::fill(
-                hdc,
-                RECT {
-                    left: x,
-                    top: mid - ui::px(9),
-                    right: x + ui::px(2).max(1),
-                    bottom: mid + ui::px(9),
-                },
+            draw_text_rc(c, &s.query, text_rc, m.body_px, FontFace::Body, p.text, Align::Left, true);
+            let (tw, _) = d2d::measure_text(&s.query, m.body_px, FontFace::Body, 4096.0, false);
+            let x = (text_rc.left as f32 + tw + 2.0).min(text_rc.right as f32);
+            let mid = (text_rc.top + text_rc.bottom) as f32 * 0.5;
+            let cur_h = (m.body_px * 1.2).max(14.0);
+            c.fill_round(
+                x,
+                mid - cur_h * 0.5,
+                ui::pxf(2.0).max(1.5),
+                cur_h,
+                1.0,
                 p.accent,
+                255,
             );
         }
-        let row_y = |i: f32| SEARCH_H + PAD / 2 + (i * ROW_H as f32).round() as i32;
+
+        let top_list = m.search_h + m.pad / 2;
+        let row_y = |i: f32| top_list + (i * m.row_h as f32).round() as i32;
         if s.rows.is_empty() && !s.query.is_empty() {
             icon(
+                c,
                 ICON_SEARCH,
-                ui::rect(PAD + 16, SEARCH_H, 32, ROW_H),
+                px_rect(m.pad + ui::px(16), m.search_h, ui::px(32), m.row_h),
                 p.text_dim,
             );
-            ui::text(
-                hdc,
+            draw_text_rc(
+                c,
                 tr(T::CaretListNone),
-                ui::rect(PAD + 56, SEARCH_H, W - 2 * PAD - 68, ROW_H),
-                body,
+                px_rect(m.pad + ui::px(56), m.search_h, m.card_w - 2 * m.pad - ui::px(68), m.row_h),
+                m.body_px,
+                FontFace::Body,
                 p.text_dim,
-                DT_LEFT | one,
+                Align::Left,
+                false,
             );
         }
-        // Recent and pinned characters have their own compact grid.
         if is_grid(&s) {
-            let top = SEARCH_H + PAD / 2;
+            let cell_gap = ui::px(4);
             for (i, row) in s.rows.iter().enumerate() {
-                let (col, line) = ((i % GRID_COLS) as i32, (i / GRID_COLS) as i32);
-                let cell = ui::rect(PAD + col * CELL, top + line * CELL, CELL - 4, CELL - 4);
+                let (col, line) = ((i % m.grid_cols) as i32, (i / m.grid_cols) as i32);
+                let cell = px_rect(
+                    m.pad + col * m.cell,
+                    top_list + line * m.cell,
+                    m.cell - cell_gap,
+                    m.cell - cell_gap,
+                );
                 let selected = i == s.selected;
                 if selected {
-                    g.fill_round(cell, ui::px(6) as f32, p.accent);
+                    c.fill_round(
+                        cell.left as f32,
+                        cell.top as f32,
+                        (cell.right - cell.left) as f32,
+                        (cell.bottom - cell.top) as f32,
+                        ui::pxf(6.0),
+                        p.accent,
+                        255,
+                    );
                 }
-                ui::text(
-                    hdc,
+                draw_text_rc(
+                    c,
                     &row.glyph,
                     cell,
-                    big,
+                    m.big_px,
+                    FontFace::Body,
                     if selected { p.on_accent } else { p.text },
-                    DT_CENTER | one,
+                    Align::Center,
+                    false,
                 );
             }
-            let lines = s.rows.len().div_ceil(GRID_COLS) as i32;
+            let lines = s.rows.len().div_ceil(m.grid_cols) as i32;
             let hint = if s.pinning {
-                let ch = s
-                    .rows
-                    .get(s.selected)
-                    .map(|r| r.text.as_str())
-                    .unwrap_or("");
+                let ch = s.rows.get(s.selected).map(|r| r.text.as_str()).unwrap_or("");
                 trf(T::CaretListPinHint, &[("ch", ch)])
             } else {
                 tr(T::CaretListKeysGrid).to_string()
             };
-            ui::text(
-                hdc,
+            draw_text_rc(
+                c,
                 &hint,
-                ui::rect(PAD + 12, top + lines * CELL, W - 2 * PAD - 24, FOOT_H),
-                dim,
+                px_rect(m.pad + ui::px(12), top_list + lines * m.cell, m.card_w - 2 * m.pad - ui::px(24), m.foot_h),
+                m.dim_px,
+                FontFace::Body,
                 if s.pinning { p.accent } else { p.text_dim },
-                DT_LEFT | one,
+                Align::Left,
+                true,
             );
             return;
         }
-        // The highlight, where its slide has got to.
+        let row_gap = ui::px(2);
         if !s.rows.is_empty() {
-            g.fill_round(
-                ui::rect(PAD, row_y(s.highlight()), W - 2 * PAD, ROW_H - 2),
-                ui::px(6) as f32,
+            let hl_y = row_y(s.highlight());
+            c.fill_round(
+                m.pad as f32,
+                hl_y as f32,
+                (m.card_w - 2 * m.pad) as f32,
+                (m.row_h - row_gap) as f32,
+                ui::pxf(6.0),
                 p.accent,
+                255,
             );
         }
+        let glyph_w = ui::px(56);
+        let label_off = ui::px(68);
+        let detail_w = ui::px(92);
+        let detail_off = ui::px(100);
         for (i, row) in s.visible_rows().iter().enumerate() {
             let y = row_y(i as f32);
             let selected = i == s.selected;
@@ -1239,195 +1406,134 @@ fn paint(g: &Gfx, hdc: HDC, rc: RECT, _page: u8) {
             } else {
                 (p.text, p.text_dim)
             };
-            let glyph_rc = ui::rect(PAD + 4, y, 56, ROW_H - 2);
-            let label_rc = ui::rect(PAD + 68, y, W - 2 * PAD - 68 - 96, ROW_H - 2);
-            let detail_rc = ui::rect(W - PAD - 100, y, 92, ROW_H - 2);
+            let rh = m.row_h - row_gap;
+            let glyph_rc = px_rect(m.pad + ui::px(4), y, glyph_w, rh);
+            let label_rc = px_rect(m.pad + label_off, y, m.card_w - 2 * m.pad - label_off - ui::px(96), rh);
+            let detail_rc = px_rect(m.card_w - m.pad - detail_off, y, detail_w, rh);
             match row.kind {
                 Kind::Character | Kind::Group(_) | Kind::Category(_) | Kind::Back => {
-                    ui::text(hdc, &row.glyph, glyph_rc, big, ink, DT_CENTER | one);
-                    ui::text(
-                        hdc,
-                        &row.label,
-                        label_rc,
-                        body,
-                        ink,
-                        DT_LEFT | one | DT_END_ELLIPSIS,
-                    );
-                    ui::text(
-                        hdc,
-                        &row.detail,
-                        detail_rc,
-                        dim,
-                        faint,
-                        DT_RIGHT | one | DT_END_ELLIPSIS,
-                    );
+                    draw_text_rc(c, &row.glyph, glyph_rc, m.big_px, FontFace::Body, ink, Align::Center, false);
+                    draw_text_rc(c, &row.label, label_rc, m.body_px, FontFace::Body, ink, Align::Left, true);
+                    draw_text_rc(c, &row.detail, detail_rc, m.dim_px, FontFace::Body, faint, Align::Right, true);
                 }
                 Kind::Snippet => {
-                    if icons.is_some() {
-                        icon(ICON_SNIPPET, glyph_rc, ink);
+                    if icon_face.is_some() {
+                        icon(c, ICON_SNIPPET, glyph_rc, ink);
                     } else {
-                        ui::text(hdc, "…", glyph_rc, big, ink, DT_CENTER | one);
+                        draw_text_rc(c, "…", glyph_rc, m.big_px, FontFace::Body, ink, Align::Center, false);
                     }
-                    ui::text(
-                        hdc,
-                        &row.label,
-                        label_rc,
-                        body,
-                        ink,
-                        DT_LEFT | one | DT_END_ELLIPSIS,
-                    );
-                    // The trigger, like a key cap, at the right.
-                    ui::text(
-                        hdc,
-                        &row.glyph,
-                        detail_rc,
-                        dim,
-                        faint,
-                        DT_RIGHT | one | DT_END_ELLIPSIS,
-                    );
+                    draw_text_rc(c, &row.label, label_rc, m.body_px, FontFace::Body, ink, Align::Left, true);
+                    draw_text_rc(c, &row.glyph, detail_rc, m.dim_px, FontFace::Body, faint, Align::Right, true);
                 }
                 Kind::Command => {
                     let armed = s.armed == Some(i);
-                    if icons.is_some() {
-                        icon(
-                            if armed { ICON_WARNING } else { ICON_COMMAND },
-                            glyph_rc,
-                            ink,
-                        );
+                    if icon_face.is_some() {
+                        icon(c, if armed { ICON_WARNING } else { ICON_COMMAND }, glyph_rc, ink);
                     } else {
-                        ui::text(hdc, "⌘", glyph_rc, big, ink, DT_CENTER | one);
+                        draw_text_rc(c, "⌘", glyph_rc, m.big_px, FontFace::Body, ink, Align::Center, false);
                     }
                     let label = if armed {
                         trf(T::CaretListAgain, &[("what", &row.label)])
                     } else {
                         row.label.clone()
                     };
-                    ui::text(
-                        hdc,
-                        &label,
-                        label_rc,
-                        body,
-                        ink,
-                        DT_LEFT | one | DT_END_ELLIPSIS,
-                    );
-                    ui::text(
-                        hdc,
-                        &row.detail,
-                        detail_rc,
-                        dim,
-                        faint,
-                        DT_RIGHT | one | DT_END_ELLIPSIS,
-                    );
+                    draw_text_rc(c, &label, label_rc, m.body_px, FontFace::Body, ink, Align::Left, true);
+                    draw_text_rc(c, &row.detail, detail_rc, m.dim_px, FontFace::Body, faint, Align::Right, true);
                 }
                 Kind::Equation | Kind::EquationIn => {
-                    // What the LaTeX writes, large; or, dim, why it cannot.
                     let ok = !row.text.is_empty();
-                    if icons.is_some() {
+                    if icon_face.is_some() {
                         icon(
+                            c,
                             if ok { ICON_EQUATION } else { ICON_WARNING },
                             glyph_rc,
                             if ok { ink } else { faint },
                         );
                     } else {
-                        ui::text(hdc, "∑", glyph_rc, big, ink, DT_CENTER | one);
+                        draw_text_rc(c, "∑", glyph_rc, m.big_px, FontFace::Body, ink, Align::Center, false);
                     }
-                    ui::text(
-                        hdc,
+                    draw_text_rc(
+                        c,
                         &row.label,
                         label_rc,
-                        if ok { big } else { body },
+                        if ok { m.big_px } else { m.body_px },
+                        FontFace::Body,
                         if ok { ink } else { faint },
-                        DT_LEFT | one | DT_END_ELLIPSIS,
+                        Align::Left,
+                        true,
                     );
-                    ui::text(
-                        hdc,
-                        &row.detail,
-                        detail_rc,
-                        dim,
-                        faint,
-                        DT_RIGHT | one | DT_END_ELLIPSIS,
-                    );
+                    draw_text_rc(c, &row.detail, detail_rc, m.dim_px, FontFace::Body, faint, Align::Right, true);
                 }
             }
         }
-        // How to use it, at the bottom.
-        let foot_y = s.footer_y();
+        let foot_y = s.footer_y(m);
         let pages = s.pages();
-        let on_command = s
-            .visible_rows()
-            .get(s.selected)
-            .is_some_and(|r| r.kind == Kind::Command);
+        let on_command = s.visible_rows().get(s.selected).is_some_and(|r| r.kind == Kind::Command);
         let pin_hint = s.pinning.then(|| {
-            let ch = s
-                .visible_rows()
-                .get(s.selected)
-                .map(|r| r.text.as_str())
-                .unwrap_or("");
+            let ch = s.visible_rows().get(s.selected).map(|r| r.text.as_str()).unwrap_or("");
             trf(T::CaretListPinHint, &[("ch", ch)])
         });
-        ui::text(
-            hdc,
-            pin_hint.as_deref().unwrap_or(tr(if on_command {
-                T::CaretListKeysRun
-            } else if pages > 1 {
-                if s.category.is_some() {
-                    T::CaretListPagesBack
-                } else {
-                    T::CaretListPages
-                }
-            } else if s.query.is_empty() {
-                if s.category.is_some() {
-                    T::CaretListCategoryKeys
-                } else {
-                    T::CaretListBrowseKeys
-                }
-            } else {
-                T::CaretListKeys
-            })),
-            ui::rect(
-                PAD + 12,
+        let foot_text = pin_hint.as_deref().unwrap_or(tr(if on_command {
+            T::CaretListKeysRun
+        } else if pages > 1 {
+            if s.category.is_some() { T::CaretListPagesBack } else { T::CaretListPages }
+        } else if s.query.is_empty() {
+            if s.category.is_some() { T::CaretListCategoryKeys } else { T::CaretListBrowseKeys }
+        } else {
+            T::CaretListKeys
+        }));
+        draw_text_rc(
+            c,
+            foot_text,
+            px_rect(
+                m.pad + ui::px(12),
                 foot_y,
-                W - 2 * PAD - if pages > 1 { 124 } else { 24 },
-                FOOT_H,
+                m.card_w - 2 * m.pad - ui::px(if pages > 1 { 124 } else { 24 }),
+                m.foot_h,
             ),
-            dim,
+            m.dim_px,
+            FontFace::Body,
             p.text_dim,
-            DT_LEFT | one,
+            Align::Left,
+            true,
         );
         if pages > 1 {
-            let (prev, next) = page_buttons(foot_y);
-            for (glyph, rect, enabled) in [("‹", prev, s.page > 0), ("›", next, s.page + 1 < pages)]
-            {
+            let (prev, next) = page_buttons(m, foot_y);
+            for (glyph, rect, enabled) in [("‹", prev, s.page > 0), ("›", next, s.page + 1 < pages)] {
                 if enabled {
-                    g.fill_round(rect, ui::px(4) as f32, p.inset);
+                    c.fill_round(
+                        rect.left as f32,
+                        rect.top as f32,
+                        (rect.right - rect.left) as f32,
+                        (rect.bottom - rect.top) as f32,
+                        ui::pxf(4.0),
+                        p.inset,
+                        255,
+                    );
                 }
-                ui::text(
-                    hdc,
+                draw_text_rc(
+                    c,
                     glyph,
                     rect,
-                    body,
+                    m.body_px,
+                    FontFace::Body,
                     if enabled { p.text } else { p.text_dim },
-                    DT_CENTER | one,
+                    Align::Center,
+                    false,
                 );
             }
-            ui::text(
-                hdc,
+            draw_text_rc(
+                c,
                 &format!("{}/{}", s.page + 1, pages),
-                ui::rect(W - PAD - 84, foot_y, 56, FOOT_H),
-                dim,
+                px_rect(m.card_w - m.pad - ui::px(84), foot_y, ui::px(56), m.foot_h),
+                m.dim_px,
+                FontFace::Body,
                 p.text_dim,
-                DT_CENTER | one,
+                Align::Center,
+                false,
             );
         }
     });
-    unsafe {
-        for f in [Some(body), Some(dim), Some(big), icons]
-            .into_iter()
-            .flatten()
-        {
-            let _ = DeleteObject(HGDIOBJ(f.0));
-        }
-    }
 }
 
 /// Open with a search already typed (debug renders).

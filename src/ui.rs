@@ -18,12 +18,13 @@
 //!   GDI+ and text with ClearType GDI.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+use righttype::d2d::{self, Align, D2dCanvas, FontFace, VAlign};
 use righttype::motion::{self, ScrollPhysics, Spring, SpringParams};
 use righttype::theme::{self, type_scale, AccentTemplate, ThemeTokens};
 use righttype::ui_layout::{Band, BandKind, LayoutResult, RuleLine};
@@ -37,26 +38,19 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, EndPaint,
-    GetViewportOrgEx, IntersectClipRect, MonitorFromRect, ScreenToClient, SelectClipRgn,
-    WindowFromDC, HBITMAP, PAINTSTRUCT, SRCCOPY,
+    GetClipBox, GetCurrentObject, GetObjectW, GetViewportOrgEx, IntersectClipRect,
+    MonitorFromRect, ScreenToClient, SelectClipRgn, WindowFromDC, BITMAP, COMPLEXREGION, HBITMAP,
+    LOGFONTW, OBJ_BITMAP, PAINTSTRUCT, SIMPLEREGION, SRCCOPY,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, InvalidateRect, SelectObject,
     SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
-    TRANSPARENT,
+    DRAW_TEXT_FORMAT, DT_BOTTOM, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT, HGDIOBJ,
+    OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-};
-use windows::Win32::Graphics::GdiPlus::{
-    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
-    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-    GdipDeletePen, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath, GdipSetPenEndCap,
-    GdipSetPenStartCap, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdiplusStartup,
-    GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound,
-    PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -84,6 +78,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_THICKFRAME,
 };
 use zeroize::Zeroize;
+
+/// Virtual page ID reserved for interactive live search results in Settings.
+pub const PAGE_SEARCH: u8 = 9;
 
 // ------------------------------------------------------------------ palette
 
@@ -586,10 +583,6 @@ pub fn colorref(rgb: Rgb) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
-fn argb(rgb: Rgb) -> u32 {
-    0xFF00_0000 | rgb
-}
-
 // ------------------------------------------------------------------ fonts
 
 /// The fonts one window uses, sized for the current DPI and Windows text scale.
@@ -625,6 +618,81 @@ impl Fonts {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FontMeta {
+    face: FontFace,
+    size_px: f32,
+}
+
+static FONT_META: OnceLock<Mutex<HashMap<isize, FontMeta>>> = OnceLock::new();
+
+fn register_font_meta(font: HFONT, face: FontFace, size_px: f32) {
+    if font.0.is_null() {
+        return;
+    }
+    let map = FONT_META.get_or_init(|| Mutex::new(HashMap::with_capacity(64)));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() > 512 {
+        guard.clear();
+    }
+    guard.insert(font.0 as isize, FontMeta { face, size_px });
+}
+
+fn unregister_font_meta(font: HFONT) {
+    if font.0.is_null() {
+        return;
+    }
+    if let Some(map) = FONT_META.get() {
+        map.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(font.0 as isize));
+    }
+}
+
+fn lookup_font_meta(font: HFONT) -> Option<FontMeta> {
+    if font.0.is_null() {
+        return None;
+    }
+    if let Some(meta) = FONT_META
+        .get()
+        .and_then(|m| m.lock().unwrap_or_else(|e| e.into_inner()).get(&(font.0 as isize)).copied())
+    {
+        return Some(meta);
+    }
+    // Fallback for external HFONTs passed through `ui::text`: read LOGFONTW once.
+    unsafe {
+        let mut lf = LOGFONTW::default();
+        if GetObjectW(
+            HGDIOBJ(font.0),
+            std::mem::size_of::<LOGFONTW>() as i32,
+            Some(&mut lf as *mut _ as *mut c_void),
+        ) > 0
+        {
+            let len = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(lf.lfFaceName.len());
+            let name = String::from_utf16_lossy(&lf.lfFaceName[..len]);
+            let bold = lf.lfWeight >= 600;
+            let face = if name.eq_ignore_ascii_case("Segoe Fluent Icons") {
+                FontFace::IconFluent
+            } else if name.eq_ignore_ascii_case("Segoe MDL2 Assets") {
+                FontFace::IconMdl2
+            } else if name.contains("Looped") {
+                if bold { FontFace::BodyBold } else { FontFace::Body }
+            } else if name.contains("IBM Plex") {
+                if bold { FontFace::TitleBold } else { FontFace::Title }
+            } else if bold {
+                FontFace::BodyBold
+            } else {
+                FontFace::Body
+            };
+            let size_px = lf.lfHeight.abs().max(1) as f32;
+            let meta = FontMeta { face, size_px };
+            register_font_meta(font, face, size_px);
+            return Some(meta);
+        }
+    }
+    None
+}
+
 impl Drop for Fonts {
     fn drop(&mut self) {
         for font in [
@@ -641,6 +709,7 @@ impl Drop for Fonts {
         .chain(self.icons)
         .chain(self.icons_small)
         {
+            unregister_font_meta(font);
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(font.0));
             }
@@ -648,17 +717,11 @@ impl Drop for Fonts {
     }
 }
 
-/// The interface typefaces (SIL OFL 1.1, `assets/fonts`), embedded in the binary:
-/// - **IBM Plex Sans Thai Looped** for body text, descriptions, controls, and capsules
-/// - **IBM Plex Sans Thai** (Loopless) for titles and subtitles
-///
-/// GDI registers each weight/cut under its own 31-char-safe family name.
-static FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexSansThai-Regular.ttf");
-static FONT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/IBMPlexSansThai-SemiBold.ttf");
-static FONT_LOOPED_REGULAR: &[u8] =
-    include_bytes!("../assets/fonts/IBMPlexSansThaiLooped-Regular.ttf");
-static FONT_LOOPED_SEMIBOLD: &[u8] =
-    include_bytes!("../assets/fonts/IBMPlexSansThaiLooped-SemiBold.ttf");
+/// The interface typefaces (SIL OFL 1.1, `assets/fonts`), embedded in the binary.
+static FONT_REGULAR: &[u8] = d2d::FONT_REGULAR;
+static FONT_SEMIBOLD: &[u8] = d2d::FONT_SEMIBOLD;
+static FONT_LOOPED_REGULAR: &[u8] = d2d::FONT_LOOPED_REGULAR;
+static FONT_LOOPED_SEMIBOLD: &[u8] = d2d::FONT_LOOPED_SEMIBOLD;
 const FACE_REGULAR: &str = "IBM Plex Sans Thai";
 const FACE_SEMIBOLD: &str = "IBM Plex Sans Thai SmBld";
 const FACE_LOOPED_REGULAR: &str = "IBM Plex Sans Thai Looped";
@@ -672,6 +735,7 @@ static FONTS_LOADED: AtomicBool = AtomicBool::new(false);
 /// Make the embedded typefaces available to this process (only). Safe to call
 /// multiple times; initialization runs once before any window or toast opens.
 pub fn load_fonts() {
+    let _ = d2d::init();
     let ok = *FONTS_INIT.get_or_init(|| {
         let mut loaded = true;
         for data in [
@@ -722,7 +786,7 @@ pub fn make_font_styled(
     };
     let face: Vec<u16> = format!("{face}\0").encode_utf16().collect();
     let height = text_px_at(size, dpi, text_scale).max(1);
-    unsafe {
+    let hfont = unsafe {
         CreateFontW(
             -height,
             0,
@@ -739,7 +803,15 @@ pub fn make_font_styled(
             0,
             PCWSTR(face.as_ptr()),
         )
-    }
+    };
+    let dw_face = match (looped, weight >= 600) {
+        (true, true) => FontFace::BodyBold,
+        (true, false) => FontFace::Body,
+        (false, true) => FontFace::TitleBold,
+        (false, false) => FontFace::Title,
+    };
+    register_font_meta(hfont, dw_face, height as f32);
+    hfont
 }
 
 /// A body/control font (Looped) at `size` 96-DPI pixels scaled by current DPI
@@ -823,10 +895,12 @@ pub fn make_icon_font(size: i32) -> Option<HFONT> {
 
 /// The icon font at `size` 96-DPI pixels on a display of `dpi`, if Windows has one.
 pub fn make_icon_font_at(size: i32, dpi: u32) -> Option<HFONT> {
-    let face: Vec<u16> = format!("{}\0", icon_face()?).encode_utf16().collect();
-    Some(unsafe {
+    let face_name = icon_face()?;
+    let face: Vec<u16> = format!("{face_name}\0").encode_utf16().collect();
+    let h = px_at(size, dpi).max(1);
+    let hfont = unsafe {
         CreateFontW(
-            -px_at(size, dpi).max(1),
+            -h,
             0,
             0,
             0,
@@ -841,7 +915,14 @@ pub fn make_icon_font_at(size: i32, dpi: u32) -> Option<HFONT> {
             0,
             PCWSTR(face.as_ptr()),
         )
-    })
+    };
+    let dw_face = if face_name.eq_ignore_ascii_case("Segoe Fluent Icons") {
+        FontFace::IconFluent
+    } else {
+        FontFace::IconMdl2
+    };
+    register_font_meta(hfont, dw_face, h as f32);
+    Some(hfont)
 }
 
 // ------------------------------------------------------------------ show
@@ -949,18 +1030,35 @@ pub fn apply_frame(hwnd: HWND) {
             &round as *const i32 as _,
             4,
         );
-        // Windows 11: caption the same colour as the window, so the title bar
-        // and the content read as one surface. In High Contrast keep Windows'
-        // system caption color (`DWMWA_COLOR_DEFAULT`).
-        let caption = if is_high_contrast() {
+        let p = pal();
+        let hc = is_high_contrast();
+        let caption = if hc {
             COLORREF(0xFFFF_FFFF)
         } else {
-            colorref(pal().bg)
+            colorref(p.bg)
         };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWINDOWATTRIBUTE(35), // DWMWA_CAPTION_COLOR
             &caption as *const COLORREF as _,
+            4,
+        );
+        let bcol = if hc {
+            COLORREF(0xFFFF_FFFF)
+        } else {
+            colorref(if is_dark() { p.border } else { p.hairline })
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(34), // DWMWA_BORDER_COLOR
+            &bcol as *const COLORREF as _,
+            4,
+        );
+        let backdrop: i32 = if hc { 1 } else { 2 }; // DWMSBT_NONE / DWMSBT_MAINWINDOW (Win11 22H2+)
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(38), // DWMWA_SYSTEMBACKDROP_TYPE
+            &backdrop as *const i32 as _,
             4,
         );
     }
@@ -1013,20 +1111,6 @@ pub fn redraw_all(hwnd: HWND) {
     }
 }
 
-// ------------------------------------------------------------------ GDI+
-
-pub(crate) fn gdiplus() -> bool {
-    static STARTED: OnceLock<bool> = OnceLock::new();
-    *STARTED.get_or_init(|| unsafe {
-        let mut token = 0usize;
-        let input = GdiplusStartupInput {
-            GdiplusVersion: 1,
-            ..Default::default()
-        };
-        GdiplusStartup(&mut token, &input, std::ptr::null_mut()).0 == 0
-    })
-}
-
 /// A table's column header is a control of its own. The theme draws its
 /// text in a dim grey, so the header is painted here (`header_proc`) in the
 /// interface colours. Safe to call again for the same table.
@@ -1075,60 +1159,92 @@ unsafe extern "system" fn header_proc(
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut client = RECT::default();
             let _ = GetClientRect(hwnd, &mut client);
-            let p = pal();
-            fill(hdc, client, p.surface);
-            let font = make_font(type_scale::CAPTION, 600);
-            let count = SendMessageW(hwnd, HDM_GETITEMCOUNT, WPARAM(0), LPARAM(0))
-                .0
-                .max(0);
-            for i in 0..count as usize {
-                let mut rc = RECT::default();
-                SendMessageW(
-                    hwnd,
-                    HDM_GETITEMRECT,
-                    WPARAM(i),
-                    LPARAM(&mut rc as *mut _ as isize),
-                );
-                let mut buf = [0u16; 128];
-                let mut item = HDITEMW {
-                    mask: HDI_TEXT,
-                    pszText: windows::core::PWSTR(buf.as_mut_ptr()),
-                    cchTextMax: buf.len() as i32,
-                    ..Default::default()
+            let cw = client.right - client.left;
+            let ch = client.bottom - client.top;
+            if cw > 0 && ch > 0 {
+                let p = pal();
+                let mem = CreateCompatibleDC(hdc);
+                let bmp = CreateCompatibleBitmap(hdc, cw, ch);
+                let (dc, old) = if mem.is_invalid() || bmp.is_invalid() {
+                    if !bmp.is_invalid() {
+                        let _ = DeleteObject(HGDIOBJ(bmp.0));
+                    }
+                    if !mem.is_invalid() {
+                        let _ = DeleteDC(mem);
+                    }
+                    (hdc, None)
+                } else {
+                    (mem, Some(SelectObject(mem, HGDIOBJ(bmp.0))))
                 };
-                SendMessageW(
-                    hwnd,
-                    HDM_GETITEMW,
-                    WPARAM(i),
-                    LPARAM(&mut item as *mut _ as isize),
-                );
-                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                let title = String::from_utf16_lossy(&buf[..len]);
-                text(
-                    hdc,
-                    &title,
-                    RECT {
-                        left: rc.left + px(10),
-                        right: rc.right - px(6),
-                        ..rc
-                    },
-                    font,
-                    p.text_dim,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
+                if let Some(g) = Gfx::new(dc) {
+                    fill(dc, client, p.surface);
+                    let font_px = text_px(type_scale::CAPTION).max(1) as f32;
+                    let count = SendMessageW(hwnd, HDM_GETITEMCOUNT, WPARAM(0), LPARAM(0))
+                        .0
+                        .max(0);
+                    for i in 0..count as usize {
+                        let mut rc = RECT::default();
+                        SendMessageW(
+                            hwnd,
+                            HDM_GETITEMRECT,
+                            WPARAM(i),
+                            LPARAM(&mut rc as *mut _ as isize),
+                        );
+                        let mut buf = [0u16; 128];
+                        let mut item = HDITEMW {
+                            mask: HDI_TEXT,
+                            pszText: windows::core::PWSTR(buf.as_mut_ptr()),
+                            cchTextMax: buf.len() as i32,
+                            ..Default::default()
+                        };
+                        SendMessageW(
+                            hwnd,
+                            HDM_GETITEMW,
+                            WPARAM(i),
+                            LPARAM(&mut item as *mut _ as isize),
+                        );
+                        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                        let title = String::from_utf16_lossy(&buf[..len]);
+                        let tx_rc = RECT {
+                            left: rc.left + px(10),
+                            right: rc.right - px(6),
+                            ..rc
+                        };
+                        g.draw_text(
+                            &title,
+                            tx_rc,
+                            font_px,
+                            FontFace::BodyBold,
+                            p.text_dim,
+                            Align::Left,
+                            VAlign::Center,
+                            false,
+                            true,
+                        );
+                    }
+                    let rule_h = px(1).max(1);
+                    fill(
+                        dc,
+                        RECT {
+                            left: client.left,
+                            top: client.bottom - rule_h,
+                            right: client.right,
+                            bottom: client.bottom,
+                        },
+                        p.hairline,
+                    );
+                }
+                if let Some(old) = old {
+                    let _ = BitBlt(hdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
+                    SelectObject(mem, old);
+                }
+                if !bmp.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                }
+                if !mem.is_invalid() {
+                    let _ = DeleteDC(mem);
+                }
             }
-            let rule_h = px(1).max(1);
-            fill(
-                hdc,
-                RECT {
-                    left: client.left,
-                    top: client.bottom - rule_h,
-                    right: client.right,
-                    bottom: client.bottom,
-                },
-                p.hairline,
-            );
-            let _ = DeleteObject(HGDIOBJ(font.0));
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -1136,46 +1252,132 @@ unsafe extern "system" fn header_proc(
     }
 }
 
-/// Anti-aliased shapes on one device context.
+struct ActiveD2d {
+    dc_raw: isize,
+    canvas: D2dCanvas,
+}
+
+thread_local! {
+    static ACTIVE_D2D: RefCell<Vec<ActiveD2d>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_active_d2d<R>(hdc: HDC, f: impl FnOnce(&mut D2dCanvas) -> R) -> Option<R> {
+    let raw = hdc.0 as isize;
+    ACTIVE_D2D.with(|cell| {
+        let mut stack = cell.borrow_mut();
+        let entry = stack.iter_mut().rfind(|a| a.dc_raw == raw)?;
+        Some(f(&mut entry.canvas))
+    })
+}
+
+unsafe fn dc_full_extent(hdc: HDC) -> (i32, i32) {
+    let win = WindowFromDC(hdc);
+    if !win.0.is_null() {
+        let mut crc = RECT::default();
+        if windows::Win32::UI::WindowsAndMessaging::GetClientRect(win, &mut crc).is_ok() {
+            let w = crc.right - crc.left;
+            let h = crc.bottom - crc.top;
+            if w > 0 && h > 0 {
+                return (w, h);
+            }
+        }
+    }
+    let hbmp = GetCurrentObject(hdc, OBJ_BITMAP);
+    if !hbmp.is_invalid() {
+        let mut bm = BITMAP::default();
+        if GetObjectW(
+            hbmp,
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut c_void),
+        ) > 0
+            && bm.bmWidth > 0
+            && bm.bmHeight != 0
+        {
+            return (bm.bmWidth, bm.bmHeight.abs());
+        }
+    }
+    let mut cb = RECT::default();
+    let _ = GetClipBox(hdc, &mut cb);
+    ((cb.right - cb.left).max(1), (cb.bottom - cb.top).max(1))
+}
+
+/// Anti-aliased Direct2D + DirectWrite graphics context bound to one device context.
 pub struct Gfx {
-    g: *mut GpGraphics,
+    dc_raw: isize,
+    owns: bool,
 }
 
 impl Gfx {
     pub fn new(hdc: HDC) -> Option<Gfx> {
-        if !gdiplus() {
+        if hdc.is_invalid() {
             return None;
         }
-        let mut g = std::ptr::null_mut();
+        let raw = hdc.0 as isize;
+        let already = ACTIVE_D2D.with(|cell| cell.borrow().iter().any(|a| a.dc_raw == raw));
+        if already {
+            return Some(Gfx {
+                dc_raw: raw,
+                owns: false,
+            });
+        }
         unsafe {
-            if GdipCreateFromHDC(hdc, &mut g).0 != 0 || g.is_null() {
+            let (w, h) = dc_full_extent(hdc);
+            if w <= 0 || h <= 0 {
                 return None;
             }
-            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+            let mut org = POINT::default();
+            let _ = GetViewportOrgEx(hdc, &mut org);
+            let mut cb = RECT::default();
+            let kind = GetClipBox(hdc, &mut cb);
+            let clip = if kind == SIMPLEREGION || kind == COMPLEXREGION {
+                let cx = (cb.left + org.x).clamp(0, w);
+                let cy = (cb.top + org.y).clamp(0, h);
+                let cr = (cb.right + org.x).clamp(cx, w);
+                let cb_y = (cb.bottom + org.y).clamp(cy, h);
+                if cx == 0 && cy == 0 && cr == w && cb_y == h {
+                    None
+                } else {
+                    Some((cx, cy, cr - cx, cb_y - cy))
+                }
+            } else {
+                None
+            };
+            let canvas = D2dCanvas::begin_opaque(hdc, w, h, clip, org.x as f32, org.y as f32)?;
+            ACTIVE_D2D.with(|cell| {
+                cell.borrow_mut().push(ActiveD2d {
+                    dc_raw: raw,
+                    canvas,
+                });
+            });
         }
-        Some(Gfx { g })
+        Some(Gfx {
+            dc_raw: raw,
+            owns: true,
+        })
     }
 
-    pub(crate) fn path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut GpPath {
-        let mut path = std::ptr::null_mut();
-        unsafe {
-            GdipCreatePath(FillModeAlternate, &mut path);
-            let d = (r * 2.0).min(w).min(h).max(0.0);
-            if d <= 0.5 {
-                GdipAddPathArc(path, x, y, 0.0, 0.0, 180.0, 90.0);
-                GdipAddPathArc(path, x + w, y, 0.0, 0.0, 270.0, 90.0);
-                GdipAddPathArc(path, x + w, y + h, 0.0, 0.0, 0.0, 90.0);
-                GdipAddPathArc(path, x, y + h, 0.0, 0.0, 90.0, 90.0);
-            } else {
-                GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-                GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-                GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-                GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    fn with_canvas(&self, f: impl FnOnce(&mut D2dCanvas)) {
+        ACTIVE_D2D.with(|cell| {
+            let mut stack = cell.borrow_mut();
+            if let Some(entry) = stack.iter_mut().rfind(|a| a.dc_raw == self.dc_raw) {
+                f(&mut entry.canvas);
             }
-            GdipClosePathFigure(path);
-        }
-        path
+        });
+    }
+
+    /// Fill an axis-aligned rectangle.
+    #[allow(dead_code)]
+    pub fn fill_rect(&self, rc: RECT, color: Rgb) {
+        self.with_canvas(|c| {
+            c.fill_rect(
+                rc.left as f32,
+                rc.top as f32,
+                (rc.right - rc.left) as f32,
+                (rc.bottom - rc.top) as f32,
+                color,
+                255,
+            );
+        });
     }
 
     /// Fill a rounded rectangle; coordinates are device pixels, `r` too.
@@ -1185,114 +1387,153 @@ impl Gfx {
 
     /// Fill a rounded rectangle with explicit 0..=255 alpha; coordinates are device pixels.
     pub fn fill_round_alpha(&self, rc: RECT, r: f32, color: Rgb, alpha: u8) {
-        unsafe {
-            let path = Self::path(
+        self.with_canvas(|c| {
+            c.fill_round(
                 rc.left as f32,
                 rc.top as f32,
                 (rc.right - rc.left) as f32,
                 (rc.bottom - rc.top) as f32,
                 r,
+                color,
+                alpha,
             );
-            let mut brush: *mut GpSolidFill = std::ptr::null_mut();
-            let col = ((alpha as u32) << 24) | (color & 0x00FF_FFFF);
-            GdipCreateSolidFill(col, &mut brush);
-            GdipFillPath(self.g, brush as *mut GpBrush, path);
-            GdipDeleteBrush(brush as *mut GpBrush);
-            GdipDeletePath(path);
-        }
+        });
     }
 
     /// Outline a rounded rectangle with a `width`-pixel line inside `rc`.
     pub fn stroke_round(&self, rc: RECT, r: f32, width: f32, color: Rgb) {
-        unsafe {
-            let inset = width / 2.0;
-            let path = Self::path(
-                rc.left as f32 + inset,
-                rc.top as f32 + inset,
-                (rc.right - rc.left) as f32 - width,
-                (rc.bottom - rc.top) as f32 - width,
-                (r - inset).max(0.0),
+        self.with_canvas(|c| {
+            c.stroke_round(
+                rc.left as f32,
+                rc.top as f32,
+                (rc.right - rc.left) as f32,
+                (rc.bottom - rc.top) as f32,
+                r,
+                width,
+                color,
+                255,
             );
-            let mut pen: *mut GpPen = std::ptr::null_mut();
-            GdipCreatePen1(argb(color), width, UnitPixel, &mut pen);
-            GdipDrawPath(self.g, pen, path);
-            GdipDeletePen(pen);
-            GdipDeletePath(path);
-        }
+        });
     }
 
-    /// A check mark drawn as two rounded strokes inside `rc`: a font's own
-    /// "✓" reads as a "V" at this size.
+    /// Fill and pixel-snap stroke a rounded rectangle cleanly (no corner bleed).
+    pub fn fill_and_stroke_round(
+        &self,
+        rc: RECT,
+        r: f32,
+        fill_col: Rgb,
+        border_col: Rgb,
+        stroke_w: f32,
+    ) {
+        self.with_canvas(|c| {
+            c.fill_and_stroke_round(
+                rc.left as f32,
+                rc.top as f32,
+                (rc.right - rc.left) as f32,
+                (rc.bottom - rc.top) as f32,
+                r,
+                fill_col,
+                255,
+                border_col,
+                255,
+                stroke_w,
+            );
+        });
+    }
+
+    /// Draw an anti-aliased line segment.
+    #[allow(dead_code)]
+    pub fn draw_line(&self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgb) {
+        self.with_canvas(|c| c.draw_line(x1, y1, x2, y2, width, color, 255));
+    }
+
+    /// Access the underlying Direct2D canvas (e.g., for custom gradients or hero stages).
+    #[allow(dead_code)]
+    pub fn with_d2d(&self, f: impl FnOnce(&mut D2dCanvas)) {
+        self.with_canvas(f);
+    }
+
+    /// Draw DirectWrite text directly on the active Direct2D canvas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text(
+        &self,
+        s: &str,
+        rc: RECT,
+        size_px: f32,
+        face: FontFace,
+        color: Rgb,
+        align: Align,
+        valign: VAlign,
+        wrap: bool,
+        ellipsis: bool,
+    ) {
+        self.with_canvas(|c| {
+            c.draw_text(
+                s,
+                rc.left as f32,
+                rc.top as f32,
+                (rc.right - rc.left) as f32,
+                (rc.bottom - rc.top) as f32,
+                size_px,
+                face,
+                color,
+                255,
+                align,
+                valign,
+                wrap,
+                ellipsis,
+            );
+        });
+    }
+
+    /// A check mark drawn as two antialiased strokes inside `rc`.
     #[allow(dead_code)]
     pub fn check_mark(&self, rc: RECT, color: Rgb) {
         let (x, y) = (rc.left as f32, rc.top as f32);
         let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
         let at = |fx: f32, fy: f32| (x + w * fx, y + h * fy);
         let (a, b, c) = (at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.34));
-        unsafe {
-            let mut pen: *mut GpPen = std::ptr::null_mut();
-            GdipCreatePen1(argb(color), (h * 0.11).max(1.5), UnitPixel, &mut pen);
-            GdipSetPenStartCap(pen, LineCapRound);
-            GdipSetPenEndCap(pen, LineCapRound);
-            GdipDrawLine(self.g, pen, a.0, a.1, b.0, b.1);
-            GdipDrawLine(self.g, pen, b.0, b.1, c.0, c.1);
-            GdipDeletePen(pen);
-        }
+        let sw = (h * 0.11).max(1.5);
+        self.with_canvas(|cv| {
+            cv.draw_line(a.0, a.1, b.0, b.1, sw, color, 255);
+            cv.draw_line(b.0, b.1, c.0, c.1, sw, color, 255);
+            cv.fill_circle(b.0, b.1, sw * 0.5, color, 255);
+        });
     }
 
     pub fn fill_circle(&self, cx: f32, cy: f32, radius: f32, color: Rgb) {
-        unsafe {
-            let mut brush: *mut GpSolidFill = std::ptr::null_mut();
-            GdipCreateSolidFill(argb(color), &mut brush);
-            GdipFillEllipse(
-                self.g,
-                brush as *mut GpBrush,
-                cx - radius,
-                cy - radius,
-                radius * 2.0,
-                radius * 2.0,
-            );
-            GdipDeleteBrush(brush as *mut GpBrush);
-        }
+        self.with_canvas(|c| c.fill_circle(cx, cy, radius, color, 255));
     }
 
     /// Outline a circle centered at `(cx, cy)`.
     pub fn stroke_circle(&self, cx: f32, cy: f32, radius: f32, width: f32, color: Rgb) {
-        unsafe {
-            let d = (radius * 2.0).max(1.0);
-            let mut path = std::ptr::null_mut();
-            GdipCreatePath(FillModeAlternate, &mut path);
-            GdipAddPathArc(path, cx - radius, cy - radius, d, d, 0.0, 360.0);
-            GdipClosePathFigure(path);
-            let mut pen: *mut GpPen = std::ptr::null_mut();
-            GdipCreatePen1(argb(color), width, UnitPixel, &mut pen);
-            GdipDrawPath(self.g, pen, path);
-            GdipDeletePen(pen);
-            GdipDeletePath(path);
-        }
+        self.with_canvas(|c| c.stroke_circle(cx, cy, radius, width, color, 255));
     }
 
     /// Fill the left semicircle of a circle centered at `(cx, cy)` (contrast dot glyph).
     pub fn fill_half_circle_left(&self, cx: f32, cy: f32, radius: f32, color: Rgb) {
-        unsafe {
-            let d = (radius * 2.0).max(1.0);
-            let mut path = std::ptr::null_mut();
-            GdipCreatePath(FillModeAlternate, &mut path);
-            GdipAddPathArc(path, cx - radius, cy - radius, d, d, 90.0, 180.0);
-            GdipClosePathFigure(path);
-            let mut brush: *mut GpSolidFill = std::ptr::null_mut();
-            GdipCreateSolidFill(argb(color), &mut brush);
-            GdipFillPath(self.g, brush as *mut GpBrush, path);
-            GdipDeleteBrush(brush as *mut GpBrush);
-            GdipDeletePath(path);
-        }
+        self.with_canvas(|c| {
+            c.push_clip(cx - radius - 1.0, cy - radius - 1.0, radius + 1.0, radius * 2.0 + 2.0);
+            c.fill_circle(cx, cy, radius, color, 255);
+            c.pop_clip();
+        });
     }
 }
 
 impl Drop for Gfx {
     fn drop(&mut self) {
-        unsafe {
-            GdipDeleteGraphics(self.g);
+        if !self.owns {
+            return;
+        }
+        let popped = ACTIVE_D2D.with(|cell| {
+            let mut stack = cell.borrow_mut();
+            stack
+                .iter()
+                .rposition(|a| a.dc_raw == self.dc_raw)
+                .map(|idx| stack.remove(idx))
+        });
+        if let Some(item) = popped {
+            let _ = item.canvas.finish();
         }
     }
 }
@@ -1300,6 +1541,23 @@ impl Drop for Gfx {
 // ------------------------------------------------------------------ text
 
 pub fn fill(hdc: HDC, rc: RECT, color: Rgb) {
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+    if with_active_d2d(hdc, |c| {
+        c.fill_rect(
+            rc.left as f32,
+            rc.top as f32,
+            (rc.right - rc.left) as f32,
+            (rc.bottom - rc.top) as f32,
+            color,
+            255,
+        );
+    })
+    .is_some()
+    {
+        return;
+    }
     unsafe {
         let brush = CreateSolidBrush(colorref(color));
         FillRect(hdc, &rc, brush);
@@ -1316,6 +1574,50 @@ pub fn text(
     color: Rgb,
     flags: DRAW_TEXT_FORMAT,
 ) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
+    if let Some(meta) = lookup_font_meta(font) {
+        let single = (flags.0 & DT_SINGLELINE.0) != 0;
+        let wrap = !single && (flags.0 & DT_WORDBREAK.0) != 0;
+        let avail_w = (rc.right - rc.left).max(1) as f32;
+        if let Some(h_used) = with_active_d2d(hdc, |c| {
+            let align = if (flags.0 & DT_CENTER.0) != 0 {
+                Align::Center
+            } else if (flags.0 & DT_RIGHT.0) != 0 {
+                Align::Right
+            } else {
+                Align::Left
+            };
+            let valign = if (flags.0 & DT_VCENTER.0) != 0 {
+                VAlign::Center
+            } else if (flags.0 & DT_BOTTOM.0) != 0 {
+                VAlign::Bottom
+            } else {
+                VAlign::Top
+            };
+            let ellipsis = (flags.0 & DT_END_ELLIPSIS.0) != 0;
+            c.draw_text(
+                s,
+                rc.left as f32,
+                rc.top as f32,
+                (rc.right - rc.left) as f32,
+                (rc.bottom - rc.top) as f32,
+                meta.size_px,
+                meta.face,
+                color,
+                255,
+                align,
+                valign,
+                wrap,
+                ellipsis,
+            );
+            let (_, mh) = d2d::measure_text(s, meta.size_px, meta.face, avail_w, wrap);
+            mh.ceil() as i32
+        }) {
+            return h_used;
+        }
+    }
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     if wide.is_empty() {
         return 0;
@@ -1416,9 +1718,7 @@ pub fn paint_icon_tile(g: &Gfx, hdc: HDC, rc: RECT, icon: char, tone: Tone, font
         }
     };
     if let Some(edge) = border_col {
-        g.fill_round(rc, r, edge);
-        let d = px(1).max(1);
-        g.fill_round(inset(rc, d), (r - d as f32).max(2.0), fill_col);
+        g.fill_and_stroke_round(rc, r, fill_col, edge, pxf(1.0).max(1.0));
     } else {
         g.fill_round(rc, r, fill_col);
     }
@@ -1462,9 +1762,7 @@ pub fn paint_badge(g: &Gfx, hdc: HDC, rc: RECT, label: &str, tone: Tone, fonts: 
         }
     };
     if let Some(edge) = border_col {
-        g.fill_round(rc, r, edge);
-        let d = px(1).max(1);
-        g.fill_round(inset(rc, d), (r - d as f32).max(2.0), fill_col);
+        g.fill_and_stroke_round(rc, r, fill_col, edge, pxf(1.0).max(1.0));
     } else {
         g.fill_round(rc, r, fill_col);
     }
@@ -1550,6 +1848,16 @@ pub fn text_width_at(s: &str, size: i32, weight: i32, dpi: u32) -> i32 {
     if s.is_empty() {
         return 0;
     }
+    let height = text_px_at(size, dpi, 100).max(1) as f32;
+    let face = if weight >= 600 {
+        FontFace::BodyBold
+    } else {
+        FontFace::Body
+    };
+    let (w, _) = d2d::measure_text(s, height, face, 16_384.0, false);
+    if w > 0.0 {
+        return w.ceil() as i32;
+    }
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     let font = make_font_at(size, weight, dpi);
     let mut rc = RECT::default();
@@ -1564,6 +1872,7 @@ pub fn text_width_at(s: &str, size: i32, weight: i32, dpi: u32) -> i32 {
         );
         SelectObject(hdc, old);
         windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc);
+        unregister_font_meta(font);
         let _ = DeleteObject(HGDIOBJ(font.0));
     }
     wide.zeroize();
@@ -1575,6 +1884,12 @@ pub fn text_width_at(s: &str, size: i32, weight: i32, dpi: u32) -> i32 {
 pub fn measure_width(hdc: HDC, s: &str, font: HFONT) -> i32 {
     if s.is_empty() {
         return 0;
+    }
+    if let Some(meta) = lookup_font_meta(font) {
+        let (w, _) = d2d::measure_text(s, meta.size_px, meta.face, 16_384.0, false);
+        if w > 0.0 {
+            return w.ceil() as i32;
+        }
     }
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     let mut m = RECT::default();
@@ -1594,6 +1909,12 @@ pub fn measure_width(hdc: HDC, s: &str, font: HFONT) -> i32 {
 pub fn measure(hdc: HDC, s: &str, width: i32, font: HFONT) -> i32 {
     if s.is_empty() {
         return 0;
+    }
+    if let Some(meta) = lookup_font_meta(font) {
+        let (_, h) = d2d::measure_text(s, meta.size_px, meta.face, width.max(1) as f32, true);
+        if h > 0.0 {
+            return h.ceil() as i32;
+        }
     }
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     let mut rc = RECT {
@@ -1699,42 +2020,11 @@ impl MenuItemSpec {
         self
     }
 
+    #[allow(dead_code)]
     pub fn separator_before(mut self, sep: bool) -> Self {
         self.separator_before = sep;
         self
     }
-}
-
-/// One typed-vs-result cell in a Figure band.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FigureCell {
-    pub label: String,
-    pub content: String,
-    pub underline_content: bool,
-    pub dim_content: bool,
-    pub note: Option<String>,
-}
-
-/// One boxed option inside a Figure's states strip.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FigureState {
-    pub label: String,
-    pub content: String,
-    pub note: Option<String>,
-    pub chosen: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FigurePart {
-    Cell(FigureCell),
-    Arrow { via_key: Option<String> },
-    States(Vec<FigureState>),
-}
-
-/// Visual before-and-after or multi-state diagram rendered inside a Figure band.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FigureSpec {
-    pub parts: Vec<FigurePart>,
 }
 
 #[derive(Clone)]
@@ -1906,11 +2196,25 @@ type ChangeHandler = Rc<dyn Fn(u16)>;
 type RelayoutHandler = Rc<dyn Fn(i32, i32)>;
 type HoldHandler = Rc<dyn Fn(u16, bool)>;
 type MenuPickHandler = Rc<dyn Fn(u16, usize)>;
+type VsyncFrameHandler = Rc<dyn Fn() -> bool>;
+type ShortcutHandler = Rc<dyn Fn(u16, bool) -> bool>;
 /// `(control_id, (x, y, w, h))` in 96-DPI logical units.
 pub type ControlRect96 = (u16, (i32, i32, i32, i32));
 
-const WM_APP_VSYNC: u32 = 0x8052;
+pub const WM_APP_VSYNC: u32 = 0x8052;
 const VSYNC_FALLBACK_FRAME: std::time::Duration = std::time::Duration::from_micros(6944);
+
+/// Subscribe an external layered/popup window to the 144 Hz DWM VSync pulse.
+#[allow(dead_code)]
+pub fn vsync_subscribe_external(hwnd: HWND, pending: &Arc<AtomicBool>) {
+    vsync_subscribe(hwnd, pending);
+}
+
+/// Unsubscribe an external window from the 144 Hz DWM VSync pulse.
+#[allow(dead_code)]
+pub fn vsync_unsubscribe_external(hwnd: HWND) {
+    vsync_unsubscribe(hwnd, None);
+}
 
 struct VsyncTarget {
     hwnd_raw: isize,
@@ -2062,6 +2366,8 @@ pub struct Surface {
     on_relayout: RefCell<Option<RelayoutHandler>>,
     on_hold: RefCell<Option<HoldHandler>>,
     on_menu_pick: RefCell<Option<MenuPickHandler>>,
+    on_vsync_frame: RefCell<Option<VsyncFrameHandler>>,
+    on_shortcut: RefCell<Option<ShortcutHandler>>,
     min_size_96: std::cell::Cell<(i32, i32)>,
     in_relayout: std::cell::Cell<bool>,
     vsync_pending: Arc<AtomicBool>,
@@ -2115,6 +2421,8 @@ pub struct Surface {
     /// The popover control, once made, and the info button it is open for
     /// (`None` while closed).
     popover: RefCell<(Option<u16>, Option<u16>)>,
+    /// Control IDs placed onto virtual [`PAGE_SEARCH`] without mutating home `c.page`.
+    search_placed: RefCell<HashSet<u16>>,
     /// Last appearance snapshot actually applied to this surface's child controls.
     applied_pal: RefCell<Palette>,
     applied_ts: std::cell::Cell<u32>,
@@ -2499,6 +2807,8 @@ impl Surface {
             on_relayout: RefCell::new(None),
             on_hold: RefCell::new(None),
             on_menu_pick: RefCell::new(None),
+            on_vsync_frame: RefCell::new(None),
+            on_shortcut: RefCell::new(None),
             min_size_96: std::cell::Cell::new((0, 0)),
             in_relayout: std::cell::Cell::new(false),
             vsync_pending: Arc::new(AtomicBool::new(false)),
@@ -2537,6 +2847,7 @@ impl Surface {
             kind_tint_tables: RefCell::new(HashMap::new()),
             faded: RefCell::new(HashMap::new()),
             popover: RefCell::new((None, None)),
+            search_placed: RefCell::new(HashSet::new()),
             applied_pal: RefCell::new(pal().clone()),
             applied_ts: std::cell::Cell::new(text_scale_pct()),
             applied_hc: std::cell::Cell::new(is_high_contrast()),
@@ -2566,6 +2877,8 @@ impl Surface {
         self.on_relayout.borrow_mut().take();
         self.on_hold.borrow_mut().take();
         self.on_menu_pick.borrow_mut().take();
+        self.on_vsync_frame.borrow_mut().take();
+        self.on_shortcut.borrow_mut().take();
         self.switch_springs.borrow_mut().clear();
         self.hover_springs.borrow_mut().clear();
         self.seg_anims.borrow_mut().clear();
@@ -2612,9 +2925,19 @@ impl Surface {
         *self.on_menu_pick.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// Current scroll offset of the active page in device pixels.
-    pub fn scroll_dev(&self) -> i32 {
-        self.scroll_dev.get()
+    /// Called on every 144 Hz VSync tick while active; return `true` to keep ticking.
+    pub fn on_vsync_frame(&self, f: impl Fn() -> bool + 'static) {
+        *self.on_vsync_frame.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Wake the 144 Hz VSync bus for custom animated stage rendering.
+    pub fn request_vsync(&self) {
+        self.ensure_vsync();
+    }
+
+    /// Called on `WM_KEYDOWN` for `Esc` (`0x1B`) or `Ctrl+F` (`0x46`); return `true` if handled.
+    pub fn on_shortcut(&self, f: impl Fn(u16, bool) -> bool + 'static) {
+        *self.on_shortcut.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Release the cached off-screen backbuffer, if allocated.
@@ -2932,6 +3255,7 @@ impl Surface {
                 if is_table {
                     self.retheme_table(hwnd);
                 } else if is_edit {
+                    self.apply_edit_margins(hwnd);
                     if new_hc {
                         let _ = SetWindowTheme(
                             hwnd,
@@ -3089,8 +3413,8 @@ impl Surface {
                     vis_rc.right,
                     vis_rc.bottom,
                 );
-                fill(mem, vis_rc, pal().surface);
                 if let Some(g) = Gfx::new(mem) {
+                    fill(mem, vis_rc, pal().surface);
                     let _paint_guard = PaintGuard::enter(self.hwnd, chunk_y, vis_rc);
                     (self.painter)(&g, mem, client, self.page.get());
                 }
@@ -3185,8 +3509,8 @@ impl Surface {
         }
         let _ = SelectClipRgn(mem, None);
         let _ = IntersectClipRect(mem, vis_blit.left, vis_blit.top, vis_blit.right, vis_blit.bottom);
-        fill(mem, vis_blit, pal().surface);
         if let Some(g) = Gfx::new(mem) {
+            fill(mem, vis_blit, pal().surface);
             let _paint_guard = PaintGuard::enter(self.hwnd, eff_scroll, vis_blit);
             (self.painter)(&g, mem, client, self.page.get());
         }
@@ -3252,17 +3576,15 @@ impl Surface {
         let bar_strip_w = px_at(14, dpi).max(12);
         let bar_left = (cw - bar_strip_w).max(0);
         if self.canvas_hwnd().is_some() && blit.left >= bar_left {
-            fill(hdc, blit, pal().surface);
             if let Some(g) = Gfx::new(hdc) {
+                fill(hdc, blit, pal().surface);
                 self.paint_scroll_thumb(&g, rc);
             }
-        } else {
+        } else if let Some(g) = Gfx::new(hdc) {
             fill(hdc, blit, pal().bg);
-            if let Some(g) = Gfx::new(hdc) {
-                let _paint_guard = PaintGuard::enter(self.hwnd, -self.canvas_y_dev(), blit);
-                (self.painter)(&g, hdc, rc, self.page.get());
-                self.paint_scroll_thumb(&g, rc);
-            }
+            let _paint_guard = PaintGuard::enter(self.hwnd, -self.canvas_y_dev(), blit);
+            (self.painter)(&g, hdc, rc, self.page.get());
+            self.paint_scroll_thumb(&g, rc);
         }
         if used_mem {
             let _ = SelectClipRgn(hdc, None);
@@ -3610,6 +3932,22 @@ impl Surface {
                 SetTextColor(hdc, colorref(pal().text));
                 Some(LRESULT(self.brush(bg).0 as isize))
             }
+            WM_KEYDOWN => {
+                let vk = w as u16;
+                let ctrl = unsafe {
+                    (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) as u16
+                        & 0x8000)
+                        != 0
+                };
+                if vk == 0x1B || (ctrl && vk == b'F' as u16) {
+                    if let Some(cb) = self.on_shortcut.borrow().clone() {
+                        if cb(vk, ctrl) {
+                            return Some(LRESULT(0));
+                        }
+                    }
+                }
+                None
+            }
             WM_NCDESTROY => {
                 let _ = KillTimer(self.hwnd, BAR_FADE_TIMER_ID);
                 self.detach();
@@ -3710,14 +4048,18 @@ impl Surface {
                 .0 & LVIS_SELECTED
                     != 0;
                 if selected {
-                    let bar_w = px(2).max(2);
+                    let bar_w = px(3).max(2);
                     let bar = RECT {
-                        left: lv.nmcd.rc.left,
-                        top: lv.nmcd.rc.top + px(2),
-                        right: lv.nmcd.rc.left + bar_w,
-                        bottom: lv.nmcd.rc.bottom - px(2),
+                        left: lv.nmcd.rc.left + px(2),
+                        top: lv.nmcd.rc.top + px(3),
+                        right: lv.nmcd.rc.left + px(2) + bar_w,
+                        bottom: lv.nmcd.rc.bottom - px(3),
                     };
-                    fill(lv.nmcd.hdc, bar, p.accent);
+                    if let Some(g) = Gfx::new(lv.nmcd.hdc) {
+                        g.fill_round(bar, pxf(1.5), p.accent);
+                    } else {
+                        fill(lv.nmcd.hdc, bar, p.accent);
+                    }
                 }
                 CDRF_DODEFAULT
             }
@@ -4035,7 +4377,9 @@ impl Surface {
                 .borrow()
                 .iter()
                 .filter(|c| {
-                    (c.page == 0 || c.page == page) && !c.hidden && seg_groups.contains(&c.seg_group)
+                    self.is_control_on_page(c, page)
+                        && !c.hidden
+                        && seg_groups.contains(&c.seg_group)
                 })
                 .map(|c| c.hwnd)
                 .collect();
@@ -4076,6 +4420,12 @@ impl Surface {
             };
             unsafe {
                 let _ = InvalidateRect(self.hwnd, Some(&strip), false);
+            }
+        }
+
+        if let Some(cb) = self.on_vsync_frame.borrow().clone() {
+            if cb() {
+                any_active = true;
             }
         }
 
@@ -4187,6 +4537,9 @@ impl Surface {
             if !has_relayout {
                 self.place(c);
             }
+            if matches!(c.kind, Kind::Edit) {
+                self.apply_edit_margins(c.hwnd);
+            }
             let font = self.font_for(&c.kind);
             SendMessageW(c.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
         }
@@ -4274,11 +4627,30 @@ impl Surface {
         Self::defer_move(&to_move, false);
     }
 
+    #[inline]
+    fn is_control_on_page(&self, c: &Control, page: u8) -> bool {
+        if c.page == 0 {
+            return true;
+        }
+        if page == PAGE_SEARCH {
+            c.page == PAGE_SEARCH || self.search_placed.borrow().contains(&c.id)
+        } else {
+            c.page == page
+        }
+    }
+
     /// Apply a pure [`LayoutResult`] to `page`: stores page height, updates `placed`
     /// coordinates, shows active-page placed controls, hides `result.hidden`, and moves
     /// controls cleanly in one `DeferWindowPos` batch.
     pub fn apply_layout(&self, result: &LayoutResult, page: u8) {
         self.set_page_height(page, result.height);
+        if page == PAGE_SEARCH {
+            let mut sp = self.search_placed.borrow_mut();
+            sp.clear();
+            for p in &result.placed {
+                sp.insert(p.id);
+            }
+        }
         let has_canvas = self.canvas_hwnd().is_some();
         let pane_left = if has_canvas {
             self.scroll_pane_left_dev()
@@ -4333,6 +4705,9 @@ impl Surface {
                 }
             }
             for &hid in &result.hidden {
+                if page == PAGE_SEARCH {
+                    self.search_placed.borrow_mut().remove(&hid);
+                }
                 if let Some(c) = controls.iter_mut().find(|c| c.id == hid) {
                     c.hidden = true;
                     ops.push((
@@ -4643,7 +5018,7 @@ impl Surface {
                 let controls = self.controls.borrow();
                 controls
                     .iter()
-                    .filter(|c| !c.hidden && c.page != 0 && c.page == page)
+                    .filter(|c| !c.hidden && c.page != 0 && self.is_control_on_page(c, page))
                     .map(|c| {
                         (
                             c.hwnd,
@@ -4747,11 +5122,12 @@ impl Surface {
     /// Bring a control of the shown page into view (keyboard focus moved to
     /// it): scroll as little as needed.
     pub fn scroll_into_view(&self, hwnd: HWND) {
+        let cur_page = self.page.get();
         let Some((y96, h96)) = self
             .controls
             .borrow()
             .iter()
-            .find(|c| c.hwnd == hwnd && !c.hidden && c.page == self.page.get() && c.page != 0)
+            .find(|c| c.hwnd == hwnd && !c.hidden && c.page != 0 && self.is_control_on_page(c, cur_page))
             .map(|c| (c.rc96.1, c.rc96.3))
         else {
             return;
@@ -5052,10 +5428,15 @@ impl Surface {
     unsafe fn paint_popover(&self, hdc: HDC, rc: RECT, body: &str) {
         self.with_cached_ctl_dc(hdc, rc, |hdc, rc| {
             let p = pal();
-            fill(hdc, rc, p.bg);
             let Some(g) = Gfx::new(hdc) else { return };
-            g.fill_round(rc, pxf(8.0), p.border);
-            g.fill_round(inset(rc, px(1)), pxf(7.0), p.surface_hover);
+            fill(hdc, rc, p.bg);
+            g.fill_and_stroke_round(
+                rc,
+                pxf(8.0),
+                p.surface_hover,
+                p.border,
+                pxf(1.0).max(1.0),
+            );
             let f = self.fonts.borrow();
             let pad = px(14);
             text(
@@ -5194,7 +5575,6 @@ impl Surface {
         let gap = px(4);
         let plus_w = px(8);
         let cap_r = pxf(theme::radii::CONTROL as f32);
-        let cap_inner_r = pxf((theme::radii::CONTROL - 1).max(2) as f32);
         let widths: Vec<i32> = keys
             .iter()
             .map(|k| (measure_width(hdc, k, key_font) + pad * 2).max(cap_min))
@@ -5241,14 +5621,19 @@ impl Surface {
                 right: x + w,
                 bottom: top + cap_h,
             };
-            g.fill_round(cap, cap_r, p.keycap_border);
+            g.fill_and_stroke_round(
+                cap,
+                cap_r,
+                p.keycap,
+                p.keycap_border,
+                pxf(1.0).max(1.0),
+            );
             let inner = RECT {
                 left: cap.left + px(1),
                 top: cap.top + px(1),
                 right: cap.right - px(1),
                 bottom: cap.bottom - px(2),
             };
-            g.fill_round(inner, cap_inner_r, p.keycap);
             text(
                 hdc,
                 k,
@@ -5284,8 +5669,8 @@ impl Surface {
         let label = window_text(nm.hdr.hwnd_from);
         let p = pal();
         let f = self.fonts.borrow();
-        fill(hdc, rc, bg);
         let Some(g) = Gfx::new(hdc) else { return };
+        fill(hdc, rc, bg);
         let radius = pxf(theme::radii::CONTROL as f32);
         let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
         let id = nm.hdr.id_from as u16;
@@ -5320,8 +5705,7 @@ impl Surface {
                     .round()
                     .clamp(0.0, 100.0) as u8;
                 let edge = blend(p.border, fillc, eff_fade);
-                g.fill_round(rc, radius, edge);
-                g.fill_round(inset(rc, px(1)), radius, fillc);
+                g.fill_and_stroke_round(rc, radius, fillc, edge, pxf(1.0).max(1.0));
                 let ink = if pressed {
                     p.btn_text
                 } else {
@@ -5639,11 +6023,12 @@ impl Surface {
                 } else {
                     blend(p.button, p.button_hover, hover_pct)
                 };
-                g.fill_round(rc, radius, if disabled { p.hairline } else { p.border });
-                g.fill_round(
-                    inset(rc, px(1).max(1)),
-                    pxf((theme::radii::CONTROL - 1).max(2) as f32),
+                g.fill_and_stroke_round(
+                    rc,
+                    radius,
                     fillc,
+                    if disabled { p.hairline } else { p.border },
+                    pxf(1.0).max(1.0),
                 );
                 let mut tx = rc.left + px(12);
                 if let Some(swatch) = items.get(*selected).and_then(|i| i.swatch) {
@@ -5655,8 +6040,7 @@ impl Surface {
                         right: tx + sz,
                         bottom: sy + sz,
                     };
-                    g.fill_round(sw_rc, pxf(3.0), p.border);
-                    g.fill_round(inset(sw_rc, px(1).max(1)), pxf(2.0), swatch);
+                    g.fill_and_stroke_round(sw_rc, pxf(3.0), swatch, p.border, pxf(1.0).max(1.0));
                     tx += sz + px(8);
                 }
                 let chev_rc = RECT {
@@ -5712,12 +6096,7 @@ impl Surface {
                 } else {
                     p.text
                 };
-                g.fill_round(rc, radius, edge);
-                g.fill_round(
-                    inset(rc, px(1).max(1)),
-                    pxf((theme::radii::CONTROL - 1).max(2) as f32),
-                    fillc,
-                );
+                g.fill_and_stroke_round(rc, radius, fillc, edge, pxf(1.0).max(1.0));
                 let pad_x = px(10);
                 let dot_r = pxf(6.0);
                 let cx = rc.left as f32 + pad_x as f32 + dot_r;
@@ -5754,10 +6133,18 @@ impl Surface {
                     None
                 };
                 if disabled {
-                    if checked {
+                    let fg = if hc {
+                        p.disabled
+                    } else if checked {
+                        g.fill_and_stroke_round(pill, thumb_r, p.surface, p.hairline, pxf(1.0).max(1.0));
+                        p.text_dim
+                    } else {
+                        blend(p.text_dim, p.seg_track, 32)
+                    };
+                    if hc && checked {
                         g.fill_round(pill, thumb_r, p.button);
                     }
-                    label_with_icon(hdc, &f, &label, *icon, pill, f.body, p.disabled);
+                    label_with_icon(hdc, &f, &label, *icon, pill, f.body, fg);
                 } else if let Some((sx, sw)) = gliding {
                     let pill_l = (pxf(sx.pos) - pxf(my_rc96.0 as f32)).round() as i32 + px(1).max(1);
                     let pill_r =
@@ -5989,8 +6376,13 @@ impl Surface {
                         right: x + cap_w,
                         bottom: top + cap_h,
                     };
-                    g.fill_round(cap, pxf(4.0), p.keycap_border);
-                    g.fill_round(inset(cap, px(1)), pxf(3.0), p.keycap);
+                    g.fill_and_stroke_round(
+                        cap,
+                        pxf(4.0),
+                        p.keycap,
+                        p.keycap_border,
+                        pxf(1.0).max(1.0),
+                    );
                     text(
                         hdc,
                         number,
@@ -6588,6 +6980,22 @@ impl Surface {
         )
     }
 
+    fn apply_edit_margins(&self, hwnd: HWND) {
+        const EM_SETMARGINS: u32 = 0x00D3;
+        const EC_LEFTMARGIN: usize = 0x0001;
+        const EC_RIGHTMARGIN: usize = 0x0002;
+        let m = (px_at(8, self.dpi.get().max(1)).clamp(4, 24)) as usize;
+        let lp = ((m << 16) | m) as isize;
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_SETMARGINS,
+                WPARAM(EC_LEFTMARGIN | EC_RIGHTMARGIN),
+                LPARAM(lp),
+            );
+        }
+    }
+
     /// A one-line text box.
     pub fn line_edit(&self, s: &str, rc: (i32, i32, i32, i32), page: u8) -> u16 {
         const ES_AUTOHSCROLL: u32 = 0x80;
@@ -6600,11 +7008,13 @@ impl Surface {
             pal().inset,
             page,
         );
+        let hwnd = self.hwnd_of(id);
+        self.apply_edit_margins(hwnd);
         if is_high_contrast() {
             let empty_w: Vec<u16> = "\0".encode_utf16().collect();
             unsafe {
                 let _ = SetWindowTheme(
-                    self.hwnd_of(id),
+                    hwnd,
                     PCWSTR(empty_w.as_ptr()),
                     PCWSTR(empty_w.as_ptr()),
                 );
@@ -6612,7 +7022,7 @@ impl Surface {
         } else if is_dark() {
             let theme: Vec<u16> = "DarkMode_Explorer\0".encode_utf16().collect();
             unsafe {
-                let _ = SetWindowTheme(self.hwnd_of(id), PCWSTR(theme.as_ptr()), PCWSTR::null());
+                let _ = SetWindowTheme(hwnd, PCWSTR(theme.as_ptr()), PCWSTR::null());
             }
         }
         id
@@ -6648,6 +7058,7 @@ impl Surface {
             page,
         );
         let hwnd = self.hwnd_of(id);
+        self.apply_edit_margins(hwnd);
         if is_high_contrast() {
             let empty_w: Vec<u16> = "\0".encode_utf16().collect();
             unsafe {
@@ -6669,7 +7080,6 @@ impl Surface {
         const LVS_SINGLESEL: u32 = 0x4;
         const LVS_SHOWSELALWAYS: u32 = 0x8;
         const LVS_NOSORTHEADER: u32 = 0x8000;
-        const WS_BORDER: u32 = 0x0080_0000;
         const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
         const LVS_EX_FULLROWSELECT: usize = 0x20;
         const LVS_EX_DOUBLEBUFFER: usize = 0x0001_0000;
@@ -6684,7 +7094,6 @@ impl Surface {
                 | LVS_SINGLESEL
                 | LVS_SHOWSELALWAYS
                 | LVS_NOSORTHEADER
-                | WS_BORDER
                 | WS_TABSTOP
                 | WS_GROUP,
             rc,
@@ -7095,6 +7504,7 @@ impl Surface {
         self.close_popover();
         self.stop_scroll_anim();
         self.invalidate_canvas_cache();
+        self.search_placed.borrow_mut().clear();
         let prev_page = self.page.replace(page);
         let scrolled = self.scroll_dev.replace(0) != 0;
         self.overscroll_dev.set(0);
@@ -7123,7 +7533,7 @@ impl Surface {
         let mut ops: Vec<(HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS)> = Vec::new();
         let dpi = self.dpi.get().max(1);
         for c in self.controls.borrow().iter() {
-            if c.page != 0 && c.page != page {
+            if !self.is_control_on_page(c, page) {
                 ops.push((
                     c.hwnd,
                     0,
@@ -7172,7 +7582,7 @@ impl Surface {
             SendMessageW(self.hwnd, WM_SETREDRAW, WPARAM(0), LPARAM(0));
         }
         for c in self.controls.borrow().iter() {
-            let show = (c.page == 0 || c.page == page)
+            let show = self.is_control_on_page(c, page)
                 && !c.hidden
                 && !matches!(c.kind, Kind::Popover { .. });
             unsafe {
@@ -7255,8 +7665,7 @@ pub fn card(g: &Gfx, rc: RECT) {
     } else {
         p.hairline
     };
-    g.fill_round(rc, r, edge);
-    g.fill_round(inset(rc, px(1).max(1)), (r - 1.0).max(2.0), p.surface);
+    g.fill_and_stroke_round(rc, r, p.surface, edge, pxf(1.0).max(1.0));
 }
 
 /// A hairline between two card rows.
@@ -7289,12 +7698,39 @@ unsafe extern "system" fn child_no_erase_proc(
     id: usize,
     _data: usize,
 ) -> LRESULT {
+    const WM_CHAR: u32 = 0x0102;
     if msg == WM_NCDESTROY {
         let _ = RemoveWindowSubclass(hwnd, Some(child_no_erase_proc), id);
         return DefSubclassProc(hwnd, msg, w, l);
     }
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
+    }
+    if msg == WM_KEYDOWN {
+        let vk = w.0 as u16;
+        let ctrl = (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) as u16
+            & 0x8000)
+            != 0;
+        if vk == 0x1B || (ctrl && vk == b'F' as u16) {
+            if let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) {
+                if let Some(surf) = find_surface(parent) {
+                    if let Some(cb) = surf.on_shortcut.borrow().clone() {
+                        if cb(vk, ctrl) {
+                            return LRESULT(0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if msg == WM_CHAR && (w.0 == 0x1B || w.0 == 0x06) {
+        if let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) {
+            if let Some(surf) = find_surface(parent) {
+                if surf.on_shortcut.borrow().is_some() {
+                    return LRESULT(0);
+                }
+            }
+        }
     }
     DefSubclassProc(hwnd, msg, w, l)
 }
@@ -7355,14 +7791,33 @@ unsafe extern "system" fn table_empty_proc(
                             };
                             let p = pal();
                             fill(mem, lrc, p.surface);
-                            let fonts = Fonts::new();
                             if let Some(g) = Gfx::new(mem) {
+                                fill(mem, lrc, p.surface);
                                 let icon_sz = px(32);
                                 let pad = px(16);
-                                let tw = (bw - pad * 2).max(40);
-                                let th = measure(mem, &spec.title, tw, fonts.body_strong);
-                                let sh = measure(mem, &spec.sub, tw, fonts.small);
-                                let has_icon = fonts.icons.is_some() && spec.icon != '\0';
+                                let tw = (bw - pad * 2).max(40) as f32;
+                                let title_px = text_px(type_scale::BODY).max(1) as f32;
+                                let sub_px = text_px(type_scale::CAPTION).max(1) as f32;
+                                let th = d2d::measure_text(
+                                    &spec.title,
+                                    title_px,
+                                    FontFace::BodyBold,
+                                    tw,
+                                    true,
+                                )
+                                .1
+                                .ceil() as i32;
+                                let sh = d2d::measure_text(
+                                    &spec.sub,
+                                    sub_px,
+                                    FontFace::Body,
+                                    tw,
+                                    true,
+                                )
+                                .1
+                                .ceil() as i32;
+                                let icon_face = d2d::icon_font_face();
+                                let has_icon = icon_face.is_some() && spec.icon != '\0';
                                 let block_h =
                                     if has_icon { icon_sz + px(8) } else { 0 } + th + px(4) + sh;
                                 let mut y = ((bh - block_h) / 2).max(px(8));
@@ -7373,11 +7828,31 @@ unsafe extern "system" fn table_empty_proc(
                                         right: (bw + icon_sz) / 2,
                                         bottom: y + icon_sz,
                                     };
-                                    paint_icon_tile(&g, mem, irc, spec.icon, Tone::Neutral, &fonts);
+                                    let tile_r = pxf(theme::radii::CONTROL as f32);
+                                    let hc = is_high_contrast();
+                                    g.fill_and_stroke_round(
+                                        irc,
+                                        tile_r,
+                                        if hc { p.surface } else { p.inset },
+                                        if hc { p.border } else { p.hairline },
+                                        pxf(1.0).max(1.0),
+                                    );
+                                    if let Some(iface) = icon_face {
+                                        g.draw_text(
+                                            &spec.icon.to_string(),
+                                            irc,
+                                            px(16).max(1) as f32,
+                                            iface,
+                                            if hc { p.text } else { p.text_dim },
+                                            Align::Center,
+                                            VAlign::Center,
+                                            false,
+                                            false,
+                                        );
+                                    }
                                     y += icon_sz + px(8);
                                 }
-                                text(
-                                    mem,
+                                g.draw_text(
                                     &spec.title,
                                     RECT {
                                         left: pad,
@@ -7385,13 +7860,16 @@ unsafe extern "system" fn table_empty_proc(
                                         right: bw - pad,
                                         bottom: y + th,
                                     },
-                                    fonts.body_strong,
+                                    title_px,
+                                    FontFace::BodyBold,
                                     p.text,
-                                    DT_CENTER | DT_WORDBREAK,
+                                    Align::Center,
+                                    VAlign::Top,
+                                    true,
+                                    false,
                                 );
                                 y += th + px(4);
-                                text(
-                                    mem,
+                                g.draw_text(
                                     &spec.sub,
                                     RECT {
                                         left: pad,
@@ -7399,9 +7877,13 @@ unsafe extern "system" fn table_empty_proc(
                                         right: bw - pad,
                                         bottom: (y + sh).min(bh - px(4)),
                                     },
-                                    fonts.small,
+                                    sub_px,
+                                    FontFace::Body,
                                     p.text_dim,
-                                    DT_CENTER | DT_WORDBREAK,
+                                    Align::Center,
+                                    VAlign::Top,
+                                    true,
+                                    false,
                                 );
                             }
                             let _ =
@@ -7643,16 +8125,15 @@ pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine],
                 }
             }
             BandKind::SegmentTrack => {
-                g.fill_round(rc, ctl_r, p.border);
-                g.fill_round(inset(rc, px(1).max(1)), (ctl_r - 1.0).max(2.0), p.seg_track);
+                g.fill_and_stroke_round(rc, ctl_r, p.seg_track, p.border, pxf(1.0).max(1.0));
             }
             BandKind::Card => {
-                g.fill_round(rc, surf_r, p.bg);
-                g.stroke_round(
+                g.fill_and_stroke_round(
                     rc,
                     surf_r,
-                    pxf(1.0).max(1.0),
+                    p.bg,
                     if hc { p.border } else { p.hairline },
+                    pxf(1.0).max(1.0),
                 );
             }
             BandKind::IconTile | BandKind::Badge => {}
@@ -7660,303 +8141,11 @@ pub fn paint_layout_bands(g: &Gfx, hdc: HDC, bands: &[Band], rules: &[RuleLine],
     }
 }
 
-/// Paint a Figure diagram (before -> after cells, arrows, or boxed states) centred inside `rc`.
-pub fn paint_figure(g: &Gfx, hdc: HDC, rc: RECT, spec: &FigureSpec, fonts: &Fonts) {
-    if rc.right <= rc.left || rc.bottom <= rc.top || spec.parts.is_empty() {
-        return;
-    }
-    let p = pal();
-    let surf_r = pxf(theme::radii::SURFACE as f32);
-    g.fill_round(rc, surf_r, p.bg);
-    if is_high_contrast() {
-        g.stroke_round(rc, surf_r, pxf(1.0).max(1.0), p.border);
-    }
-    let inner_pad_x = px(14);
-    let avail_w = ((rc.right - rc.left) - inner_pad_x * 2).max(40);
-    let part_gap = px(12);
-    let state_gap = px(10);
-
-    let mut part_widths = Vec::with_capacity(spec.parts.len());
-    for part in &spec.parts {
-        let w = match part {
-            FigurePart::Cell(cell) => {
-                let lw = measure_width(hdc, &cell.label, fonts.micro);
-                let cw = measure_width(hdc, &cell.content, fonts.subtitle) + px(6);
-                let nw = cell
-                    .note
-                    .as_deref()
-                    .map(|n| measure_width(hdc, n, fonts.micro))
-                    .unwrap_or(0);
-                lw.max(cw).max(nw).max(px(68)) + px(8)
-            }
-            FigurePart::Arrow { via_key } => {
-                let kw = via_key
-                    .as_deref()
-                    .map(|k| measure_width(hdc, k, fonts.micro) + px(12))
-                    .unwrap_or(0);
-                kw.max(px(28))
-            }
-            FigurePart::States(states) => {
-                let max_bw: i32 = states
-                    .iter()
-                    .map(|st| {
-                        let lw = measure_width(hdc, &st.label, fonts.micro);
-                        let cw = measure_width(hdc, &st.content, fonts.subtitle);
-                        let nw = st
-                            .note
-                            .as_deref()
-                            .map(|n| measure_width(hdc, n, fonts.micro))
-                            .unwrap_or(0);
-                        (lw.max(cw).max(nw) + px(24)).max(px(80))
-                    })
-                    .max()
-                    .unwrap_or(px(80));
-                let n = states.len() as i32;
-                max_bw * n + (n - 1).max(0) * state_gap
-            }
-        };
-        part_widths.push(w);
-    }
-
-    let n_parts = spec.parts.len() as i32;
-    let gaps_n = (n_parts - 1).max(0);
-    let mut effective_gap = part_gap;
-    if gaps_n > 0 && gaps_n * effective_gap > avail_w / 3 {
-        effective_gap = (avail_w / 3 / gaps_n).max(2);
-    }
-    let total_gaps = gaps_n * effective_gap;
-    let content_avail = (avail_w - total_gaps).max(n_parts * 16);
-    let raw_parts_sum: i32 = part_widths.iter().sum();
-    let scaled_widths: Vec<i32> = part_widths
-        .iter()
-        .map(|&raw_w| {
-            if raw_parts_sum > content_avail && raw_parts_sum > 0 {
-                (raw_w * content_avail / raw_parts_sum).max(16)
-            } else {
-                raw_w
-            }
-        })
-        .collect();
-    let total_w = (scaled_widths.iter().sum::<i32>() + total_gaps).min(avail_w);
-    let start_x = rc.left + ((rc.right - rc.left) - total_w) / 2;
-
-    let avail_h = (rc.bottom - rc.top - px(8)).max(12);
-    let mut label_h = text_px(18);
-    let mut content_h = text_px(28);
-    let mut note_h = text_px(18);
-    let raw_h = label_h + content_h + note_h;
-    if raw_h > avail_h && raw_h > 0 {
-        label_h = (label_h * avail_h / raw_h).max(4);
-        content_h = (content_h * avail_h / raw_h).max(4);
-        note_h = (avail_h - label_h - content_h).max(4);
-        if label_h + content_h + note_h > avail_h {
-            content_h = (avail_h - label_h - note_h).max(4);
-        }
-    }
-    let fig_inner_h = label_h + content_h + note_h;
-    let top_y = rc.top + ((rc.bottom - rc.top) - fig_inner_h).max(px(8)) / 2;
-
-    let mut x = start_x;
-    for (part, w) in spec.parts.iter().zip(scaled_widths) {
-        match part {
-            FigurePart::Cell(cell) => {
-                text(
-                    hdc,
-                    &cell.label,
-                    RECT {
-                        left: x,
-                        top: top_y,
-                        right: x + w,
-                        bottom: top_y + label_h,
-                    },
-                    fonts.micro,
-                    p.text_dim,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                let c_rc = RECT {
-                    left: x,
-                    top: top_y + label_h,
-                    right: x + w,
-                    bottom: top_y + label_h + content_h,
-                };
-                text(
-                    hdc,
-                    &cell.content,
-                    c_rc,
-                    fonts.subtitle,
-                    if cell.dim_content { p.text_dim } else { p.text },
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                if cell.underline_content && !cell.content.is_empty() {
-                    let cw = measure_width(hdc, &cell.content, fonts.subtitle).min(w);
-                    let ul_x = x + (w - cw) / 2;
-                    let ul_h = px(2).max(2);
-                    fill(
-                        hdc,
-                        RECT {
-                            left: ul_x,
-                            top: c_rc.bottom - ul_h - px(1),
-                            right: ul_x + cw,
-                            bottom: c_rc.bottom - px(1),
-                        },
-                        p.accent,
-                    );
-                }
-                if let Some(note) = &cell.note {
-                    text(
-                        hdc,
-                        note,
-                        RECT {
-                            left: x,
-                            top: top_y + label_h + content_h,
-                            right: x + w,
-                            bottom: top_y + fig_inner_h,
-                        },
-                        fonts.micro,
-                        p.text_dim,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-                }
-            }
-            FigurePart::Arrow { via_key } => {
-                if let Some(key) = via_key {
-                    text(
-                        hdc,
-                        key,
-                        RECT {
-                            left: x,
-                            top: top_y,
-                            right: x + w,
-                            bottom: top_y + label_h,
-                        },
-                        fonts.micro,
-                        p.text_dim,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-                }
-                text(
-                    hdc,
-                    "→",
-                    RECT {
-                        left: x,
-                        top: top_y + label_h,
-                        right: x + w,
-                        bottom: top_y + label_h + content_h,
-                    },
-                    fonts.subtitle,
-                    p.text_dim,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-            }
-            FigurePart::States(states) if !states.is_empty() => {
-                let n = states.len();
-                let single_each = (w - (n as i32 - 1).max(0) * state_gap) / n as i32;
-                let wrap = n >= 2 && single_each < px(84);
-                let rows: Vec<&[FigureState]> = if wrap {
-                    let mid = n.div_ceil(2);
-                    vec![&states[..mid], &states[mid..]]
-                } else {
-                    vec![states.as_slice()]
-                };
-                let area_top = rc.top + px(6);
-                let area_bot = rc.bottom - px(6);
-                let row_gap = px(6);
-                let row_count = rows.len() as i32;
-                let row_h = ((area_bot - area_top - (row_count - 1) * row_gap) / row_count).max(12);
-                for (r_idx, row) in rows.iter().enumerate() {
-                    let rn = row.len() as i32;
-                    let gaps = (rn - 1).max(0) * state_gap;
-                    let each_w = ((w - gaps) / rn).max(16);
-                    let r_top = area_top + r_idx as i32 * (row_h + row_gap);
-                    let r_bot = (r_top + row_h).min(area_bot);
-                    let bh = (r_bot - r_top).max(12);
-                    let (b_label_h, b_content_h, b_note_h, b_top_y) = if rows.len() == 1 {
-                        (label_h, content_h, note_h, top_y)
-                    } else {
-                        let avail_b = (bh - px(4)).max(12);
-                        let lh = (label_h * avail_b / fig_inner_h.max(1)).max(4);
-                        let ch = (content_h * avail_b / fig_inner_h.max(1)).max(4);
-                        let nh = (avail_b - lh - ch).max(4);
-                        let total_b = lh + ch + nh;
-                        (lh, ch, nh, r_top + ((bh - total_b) / 2).max(2))
-                    };
-                    let mut sx = x;
-                    for st in *row {
-                        let box_rc = RECT {
-                            left: sx,
-                            top: r_top,
-                            right: (sx + each_w).min(rc.right - px(6)),
-                            bottom: r_bot,
-                        };
-                        if box_rc.right > box_rc.left + px(4) {
-                            g.fill_round(box_rc, surf_r, p.surface);
-                            if st.chosen {
-                                g.stroke_round(box_rc, surf_r, pxf(1.5).max(1.5), p.accent);
-                            } else {
-                                g.stroke_round(box_rc, surf_r, pxf(1.0).max(1.0), p.hairline);
-                            }
-                            let t_left = box_rc.left + px(4);
-                            let t_right = box_rc.right - px(4);
-                            if t_right > t_left {
-                                text(
-                                    hdc,
-                                    &st.label,
-                                    RECT {
-                                        left: t_left,
-                                        top: b_top_y,
-                                        right: t_right,
-                                        bottom: b_top_y + b_label_h,
-                                    },
-                                    fonts.micro,
-                                    if st.chosen { p.accent } else { p.text_dim },
-                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                                );
-                                text(
-                                    hdc,
-                                    &st.content,
-                                    RECT {
-                                        left: t_left,
-                                        top: b_top_y + b_label_h,
-                                        right: t_right,
-                                        bottom: b_top_y + b_label_h + b_content_h,
-                                    },
-                                    fonts.subtitle,
-                                    p.text,
-                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                                );
-                                if let Some(note) = &st.note {
-                                    text(
-                                        hdc,
-                                        note,
-                                        RECT {
-                                            left: t_left,
-                                            top: b_top_y + b_label_h + b_content_h,
-                                            right: t_right,
-                                            bottom: b_top_y + b_label_h + b_content_h + b_note_h,
-                                        },
-                                        fonts.micro,
-                                        p.text_dim,
-                                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                                    );
-                                }
-                            }
-                        }
-                        sx += each_w + state_gap;
-                    }
-                }
-            }
-            FigurePart::States(_) => {}
-        }
-        x += w + effective_gap;
-    }
-}
-
 /// A text field's frame, drawn around an edit control at `rc`.
 pub fn field(g: &Gfx, rc: RECT) {
     let p = pal();
     let r = pxf(theme::radii::CONTROL as f32);
-    g.fill_round(rc, r, p.border);
-    g.fill_round(inset(rc, px(1)), (r - 1.0).max(2.0), p.inset);
+    g.fill_and_stroke_round(rc, r, p.inset, p.border, pxf(1.0).max(1.0));
 }
 
 // ------------------------------------------------------------ themed popup menu
@@ -8215,8 +8404,8 @@ impl PopupMenuState {
         let px_d = |v: i32| px_at(v, dpi);
         let pxf_d = |v: f32| v * dpi.max(96) as f32 / 96.0;
 
-        fill(dc, rc, p.surface);
         if let Some(g) = Gfx::new(dc) {
+            fill(dc, rc, p.surface);
             let inset_x = px_d(4);
             let pad_inner = px_d(10);
             let inner_r = pxf_d(theme::radii::CONTROL_INNER as f32);
@@ -8427,15 +8616,14 @@ impl PopupMenuState {
             } else {
                 p.hairline
             };
-            let bw = if hc { px_d(2).max(2) } else { 1 };
-            let e = bw / 2;
+            let bw = if hc { px_d(2).max(2) as f32 } else { 1.0 };
             let edge_rc = RECT {
-                left: e,
-                top: e,
-                right: (cw - 1 - e).max(e + 1),
-                bottom: (ch - 1 - e).max(e + 1),
+                left: 0,
+                top: 0,
+                right: cw,
+                bottom: ch,
             };
-            g.stroke_round(edge_rc, pxf_d(theme::radii::SURFACE as f32), bw as f32, border_col);
+            g.stroke_round(edge_rc, pxf_d(theme::radii::SURFACE as f32), bw, border_col);
         }
 
         if let Some(old) = old {
@@ -9016,54 +9204,13 @@ mod tests {
     }
 
     #[test]
-    fn paint_figure_and_layout_bands_render_safely_on_memory_dc() {
+    fn layout_bands_render_safely_on_memory_dc() {
         load_fonts();
-        let fonts = Fonts::new();
-        let spec = FigureSpec {
-            parts: vec![
-                FigurePart::Cell(FigureCell {
-                    label: "You typed".into(),
-                    content: "l;ylfu".into(),
-                    underline_content: false,
-                    dim_content: true,
-                    note: None,
-                }),
-                FigurePart::Arrow {
-                    via_key: Some("Tab".into()),
-                },
-                FigurePart::Cell(FigureCell {
-                    label: "Fixed".into(),
-                    content: "สวัสดี".into(),
-                    underline_content: true,
-                    dim_content: false,
-                    note: Some("Thai".into()),
-                }),
-                FigurePart::States(vec![
-                    FigureState {
-                        label: "Off".into(),
-                        content: "abcd".into(),
-                        note: None,
-                        chosen: false,
-                    },
-                    FigureState {
-                        label: "On (chosen)".into(),
-                        content: "ฟหกด".into(),
-                        note: Some("Active".into()),
-                        chosen: true,
-                    },
-                ]),
-            ],
-        };
         let bands = vec![
             Band {
                 kind: BandKind::SegmentTrack,
                 rc: (10, 10, 200, 32),
                 tag: 1,
-            },
-            Band {
-                kind: BandKind::Figure,
-                rc: (10, 50, 520, 84),
-                tag: 2,
             },
             Band {
                 kind: BandKind::Warning,
@@ -9084,18 +9231,6 @@ mod tests {
             let old = SelectObject(mem, HGDIOBJ(bmp.0));
             if let Some(g) = Gfx::new(mem) {
                 paint_layout_bands(&g, mem, &bands, &rules, 0);
-                paint_figure(
-                    &g,
-                    mem,
-                    RECT {
-                        left: 10,
-                        top: 50,
-                        right: 530,
-                        bottom: 134,
-                    },
-                    &spec,
-                    &fonts,
-                );
             }
             SelectObject(mem, old);
             let _ = DeleteObject(HGDIOBJ(bmp.0));

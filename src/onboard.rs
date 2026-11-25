@@ -21,7 +21,6 @@ use crate::{config, hook};
 
 const W: i32 = 560;
 const X: i32 = 32;
-const CW: i32 = W - 2 * X;
 const ROW: i32 = 46;
 
 struct Welcome {
@@ -34,34 +33,76 @@ struct Welcome {
 }
 
 /// Vertical layout shared by the controls and the background painter.
+#[derive(Clone, Copy)]
 struct Layout {
+    w: i32,
+    cw: i32,
+    row: i32,
     example_y: Option<i32>,
+    example_h: i32,
+    field_y: i32,
+    field_h: i32,
+    lang_w: i32,
+    tour_w: i32,
+    start_w: i32,
+    btn_h: i32,
     keys_y: i32,
     rows: usize,
     height: i32,
 }
 
 fn layout(first_run: bool) -> Layout {
+    use righttype::ui_layout::scale_text;
+    let ts = ui::text_scale_pct();
+    let w = scale_text(W, ts.min(135)).max(W);
+    let cw = w - 2 * X;
+    let row = scale_text(ROW, ts).max(ROW);
+    let lang_w = scale_text(80, ts).max(80);
+    let tour_w = scale_text(214, ts).max(214);
+    let start_w = scale_text(150, ts).max(150);
+    let btn_h = scale_text(36, ts).max(36);
     if first_run {
         // Language switch row, headline, sub, keyboards line, then the example.
-        let example_y = 196;
-        // Room for the practice box and its live result under the example.
-        let keys_y = example_y + 72 + 74 + 44 + 34;
+        let example_y = scale_text(196, ts.min(125)).max(196);
+        let example_h = scale_text(72, ts).max(72);
+        let field_y = example_y + example_h + scale_text(32, ts).max(32);
+        let field_h = scale_text(38, ts).max(38);
+        let keys_y = field_y + field_h + scale_text(78, ts).max(78);
         let rows = 4;
         Layout {
+            w,
+            cw,
+            row,
             example_y: Some(example_y),
+            example_h,
+            field_y,
+            field_h,
+            lang_w,
+            tour_w,
+            start_w,
+            btn_h,
             keys_y,
             rows,
-            height: keys_y + rows as i32 * ROW + 8 + 112 + 24,
+            height: keys_y + rows as i32 * row + 8 + 56 + btn_h + 36,
         }
     } else {
-        let keys_y = 84;
+        let keys_y = scale_text(84, ts.min(125)).max(84);
         let rows = hotkey_rows().len();
         Layout {
+            w,
+            cw,
+            row,
             example_y: None,
+            example_h: 0,
+            field_y: 0,
+            field_h: 0,
+            lang_w,
+            tour_w,
+            start_w,
+            btn_h,
             keys_y,
             rows,
-            height: keys_y + rows as i32 * ROW + 8 + 112,
+            height: keys_y + rows as i32 * row + 8 + 56 + btn_h + 24,
         }
     }
 }
@@ -81,20 +122,18 @@ pub fn show(first_run: bool) {
     let mut window = nwg::Window::default();
     let _ = nwg::Window::builder()
         .flags(nwg::WindowFlags::WINDOW)
-        .size((W, lay.height))
+        .size((lay.w, lay.height))
         .title(tr(if first_run {
             T::WelcomeTitle
         } else {
             T::HelpTitle
         }))
-        .topmost(true)
         .build(&mut window);
 
-    let paint_layout = layout(first_run);
     let surface = Surface::attach(
         &window,
         0x5254_0011,
-        Box::new(move |g, hdc, rc, _| paint(g, hdc, rc, &paint_layout)),
+        Box::new(move |g, hdc, rc, _| paint(g, hdc, rc, &lay)),
     );
     let s = &surface;
     let p = pal();
@@ -106,16 +145,30 @@ pub fn show(first_run: bool) {
     if let Some(example_y) = lay.example_y {
         // Interface language: preselected from Windows, one tap to change.
         let th_on = righttype::i18n::lang() == righttype::i18n::Lang::Th;
-        lang_en = Some(s.button_icon("English", '\0', !th_on, (X + CW - 164, 12, 80, 32), p.bg, 0));
-        lang_th = Some(s.button_icon("ไทย", '\0', th_on, (X + CW - 80, 12, 80, 32), p.bg, 0));
+        lang_en = Some(s.button_icon(
+            "English",
+            '\0',
+            !th_on,
+            (X + lay.cw - 2 * lay.lang_w - 4, 12, lay.lang_w, 32),
+            p.bg,
+            0,
+        ));
+        lang_th = Some(s.button_icon(
+            "ไทย",
+            '\0',
+            th_on,
+            (X + lay.cw - lay.lang_w, 12, lay.lang_w, 32),
+            p.bg,
+            0,
+        ));
         s.label(
             tr(T::WelcomeHeadline),
             TextStyle::Title,
-            (X, 52, CW, 44),
+            (X, 52, lay.cw, 44),
             p.bg,
             0,
         );
-        s.label(tr(T::WelcomeSub), TextStyle::Dim, (X, 102, CW, 48), p.bg, 0);
+        s.label(tr(T::WelcomeSub), TextStyle::Dim, (X, 102, lay.cw, 48), p.bg, 0);
         let (thai, english) = crate::health::keyboard_counts();
         let kb = format!(
             "{} {thai} · {} {english}",
@@ -127,11 +180,11 @@ pub fn show(first_run: bool) {
         } else {
             trf(T::WelcomeKeyboards, &[("kb", &kb)])
         };
-        s.label(&kb_line, TextStyle::Dim, (X, 152, CW, 36), p.bg, 0);
+        s.label(&kb_line, TextStyle::Dim, (X, 152, lay.cw, 36), p.bg, 0);
         s.label(
             tr(T::WelcomeExample),
             TextStyle::Subtitle,
-            (X + 24, example_y + 20, CW - 48, 32),
+            (X + 24, example_y + 18, lay.cw - 48, lay.example_h - 32),
             p.surface,
             0,
         );
@@ -145,17 +198,23 @@ pub fn show(first_run: bool) {
                 T::WelcomeTryManual
             }),
             TextStyle::Dim,
-            (X, example_y + 84, CW, 24),
+            (X, lay.field_y - 24, lay.cw, 22),
             p.bg,
             0,
         );
-        try_edit = Some(s.edit("", (X, example_y + 110, CW, 34), 0));
+        try_edit = Some(s.edit("", (X + 6, lay.field_y + 5, lay.cw - 12, lay.field_h - 10), 0));
         // Filled in by the timer below once the word has (or has not) changed.
-        try_result = Some(s.label("", TextStyle::State, (X, example_y + 150, CW, 36), p.bg, 0));
+        try_result = Some(s.label(
+            "",
+            TextStyle::State,
+            (X, lay.field_y + lay.field_h + 6, lay.cw, 38),
+            p.bg,
+            0,
+        ));
         s.label(
             tr(T::HeadHotkeys),
             TextStyle::Section(icons::HOTKEYS),
-            (X, lay.keys_y - 32, CW, 24),
+            (X, lay.keys_y - 32, lay.cw, 24),
             p.bg,
             0,
         );
@@ -163,7 +222,7 @@ pub fn show(first_run: bool) {
         s.label(
             tr(T::HelpHeadline),
             TextStyle::Title,
-            (X, 26, CW, 40),
+            (X, 26, lay.cw, 40),
             p.bg,
             0,
         );
@@ -172,18 +231,18 @@ pub fn show(first_run: bool) {
     // received that hotkey (first run only; see the timer below).
     let mut rows: Vec<(u16, Action, String, String)> = Vec::new();
     for (i, (action, keys)) in hotkey_rows().into_iter().take(lay.rows).enumerate() {
-        let y = lay.keys_y + 4 + i as i32 * ROW;
+        let y = lay.keys_y + 4 + i as i32 * lay.row;
         let label = tr(action).to_string();
         let id = s.label(
             &format!("{label}\t{keys}"),
             TextStyle::Keys,
-            (X + 20, y + 8, CW - 40, 30),
+            (X + 20, y + 8, lay.cw - 40, lay.row - 12),
             p.surface,
             0,
         );
         rows.push((id, Action::ALL[i], label, keys));
     }
-    let foot_y = lay.keys_y + lay.rows as i32 * ROW + 8 + 20;
+    let foot_y = lay.keys_y + lay.rows as i32 * lay.row + 8 + 20;
     let mode = tr(match hook::mode() {
         hook::Mode::Auto => T::ModeAuto,
         hook::Mode::Suggest => T::ModeSuggest,
@@ -194,7 +253,7 @@ pub fn show(first_run: bool) {
     s.label(
         &trf(T::WelcomeMode, &[("mode", mode)]),
         TextStyle::Dim,
-        (X, foot_y, if first_run { CW } else { CW - 170 }, 50),
+        (X, foot_y, if first_run { lay.cw } else { lay.cw - lay.start_w - 20 }, 50),
         p.bg,
         0,
     );
@@ -203,7 +262,7 @@ pub fn show(first_run: bool) {
             tr(T::BtnWelcomeTour),
             icons::HOTKEYS,
             true,
-            (X + CW - 214, foot_y + 56, 214, 36),
+            (X + lay.cw - lay.tour_w, foot_y + 56, lay.tour_w, lay.btn_h),
             p.bg,
             0,
         )
@@ -222,15 +281,20 @@ pub fn show(first_run: bool) {
         // With a tour offered, "Get started" is the quiet choice.
         !first_run,
         if first_run {
-            (X + CW - 214 - 12 - 150, foot_y + 56, 150, 36)
+            (
+                X + lay.cw - lay.tour_w - 12 - lay.start_w,
+                foot_y + 56,
+                lay.start_w,
+                lay.btn_h,
+            )
         } else {
-            (X + CW - 150, foot_y + 4, 150, 36)
+            (X + lay.cw - lay.start_w, foot_y + 4, lay.start_w, lay.btn_h)
         },
         p.bg,
         0,
     );
 
-    ui::size_and_center(surface.hwnd, W, lay.height);
+    ui::size_and_center(surface.hwnd, lay.w, lay.height);
     let win = Rc::new(Welcome {
         window,
         surface,
@@ -391,12 +455,12 @@ fn close(win: &Rc<Welcome>) {
 
 fn paint(g: &Gfx, hdc: HDC, _rc: RECT, lay: &Layout) {
     if let Some(example_y) = lay.example_y {
-        card(g, rect(X, example_y, CW, 72));
+        card(g, rect(X, example_y, lay.cw, lay.example_h));
         // The box to try it in, framed like the other fields.
-        field(g, rect(X - 2, example_y + 104, CW + 4, 38));
+        field(g, rect(X, lay.field_y, lay.cw, lay.field_h));
     }
-    card(g, rect(X, lay.keys_y, CW, lay.rows as i32 * ROW + 8));
+    card(g, rect(X, lay.keys_y, lay.cw, lay.rows as i32 * lay.row + 8));
     for i in 1..lay.rows as i32 {
-        divider(hdc, X + 16, lay.keys_y + 4 + i * ROW - 1, CW - 32);
+        divider(hdc, X + 16, lay.keys_y + 4 + i * lay.row - 1, lay.cw - 32);
     }
 }

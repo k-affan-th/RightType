@@ -768,9 +768,15 @@ impl LiquidInkController {
     /// A controller with no window yet: the overlay is created by
     /// [`Self::trigger_morph`], on the thread that calls it.
     pub fn new() -> Option<Self> {
-        let dcomp_supported = platform::probe_direct_composition();
-        let dwrite_supported = platform::probe_direct_write();
+        #[cfg(feature = "winos")]
+        let d2d_supported = crate::d2d::init();
+        #[cfg(not(feature = "winos"))]
         let d2d_supported = platform::probe_direct2d();
+        #[cfg(feature = "winos")]
+        let dwrite_supported = d2d_supported;
+        #[cfg(not(feature = "winos"))]
+        let dwrite_supported = platform::probe_direct_write();
+        let dcomp_supported = platform::probe_direct_composition();
         let inner = ControllerInner {
             state: Mutex::new(MorphState {
                 status: MorphStatus::Idle,
@@ -1079,6 +1085,29 @@ impl LiquidInkController {
         let bmp = if still && veil.style != InkStyle::Chip {
             compose_still_frame(width, height, veil.accent)
         } else {
+            #[cfg(feature = "winos")]
+            {
+                if let Some(d2d_bmp) = platform::compose_effect_d2d(
+                    veil.style,
+                    width,
+                    height,
+                    veil.colour,
+                    veil.accent,
+                    elapsed_ms,
+                ) {
+                    Some(d2d_bmp)
+                } else {
+                    compose_effect_frame(
+                        veil.style,
+                        width,
+                        height,
+                        veil.colour,
+                        veil.accent,
+                        elapsed_ms,
+                    )
+                }
+            }
+            #[cfg(not(feature = "winos"))]
             compose_effect_frame(
                 veil.style,
                 width,
@@ -1438,8 +1467,19 @@ mod platform {
             size: *mut SIZE,
         ) -> i32;
         fn GdiFlush() -> i32;
-        fn GetPixel(hdc: *mut c_void, x: i32, y: i32) -> u32;
+        fn BitBlt(
+            hdc_dest: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: *mut c_void,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
     }
+    const SRCCOPY: u32 = 0x00CC_0020;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -1590,56 +1630,47 @@ mod platform {
     }
 
     pub fn probe_direct_composition() -> bool {
-        let dcomp_dll: [u16; 10] = [
-            b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16, b'p' as u16, b'.' as u16,
-            b'd' as u16, b'l' as u16, b'l' as u16, 0,
-        ];
-        unsafe {
-            let hmod = LoadLibraryW(dcomp_dll.as_ptr());
-            if hmod.is_null() {
-                return false;
+        static DCOMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *DCOMP.get_or_init(|| {
+            let dcomp_dll: [u16; 10] = [
+                b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16, b'p' as u16, b'.' as u16,
+                b'd' as u16, b'l' as u16, b'l' as u16, 0,
+            ];
+            unsafe {
+                let hmod = LoadLibraryW(dcomp_dll.as_ptr());
+                if hmod.is_null() {
+                    return false;
+                }
+                let proc_name = b"DCompositionCreateDevice\0";
+                let pfn = GetProcAddress(hmod, proc_name.as_ptr());
+                let available = !pfn.is_null();
+                FreeLibrary(hmod);
+                available
             }
-            let proc_name = b"DCompositionCreateDevice\0";
-            let pfn = GetProcAddress(hmod, proc_name.as_ptr());
-            let available = !pfn.is_null();
-            FreeLibrary(hmod);
-            available
-        }
+        })
     }
 
+    #[allow(dead_code)]
     pub fn probe_direct_write() -> bool {
-        let dwrite_dll: [u16; 11] = [
-            b'd' as u16, b'w' as u16, b'r' as u16, b'i' as u16, b't' as u16, b'e' as u16,
-            b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
-        ];
-        unsafe {
-            let hmod = LoadLibraryW(dwrite_dll.as_ptr());
-            if hmod.is_null() {
-                return false;
-            }
-            let proc_name = b"DWriteCreateFactory\0";
-            let pfn = GetProcAddress(hmod, proc_name.as_ptr());
-            let available = !pfn.is_null();
-            FreeLibrary(hmod);
-            available
+        #[cfg(feature = "winos")]
+        {
+            crate::d2d::init()
+        }
+        #[cfg(not(feature = "winos"))]
+        {
+            false
         }
     }
 
+    #[allow(dead_code)]
     pub fn probe_direct2d() -> bool {
-        let d2d_dll: [u16; 9] = [
-            b'd' as u16, b'2' as u16, b'd' as u16, b'1' as u16, b'.' as u16,
-            b'd' as u16, b'l' as u16, b'l' as u16, 0,
-        ];
-        unsafe {
-            let hmod = LoadLibraryW(d2d_dll.as_ptr());
-            if hmod.is_null() {
-                return false;
-            }
-            let proc_name = b"D2D1CreateFactory\0";
-            let pfn = GetProcAddress(hmod, proc_name.as_ptr());
-            let available = !pfn.is_null();
-            FreeLibrary(hmod);
-            available
+        #[cfg(feature = "winos")]
+        {
+            crate::d2d::init()
+        }
+        #[cfg(not(feature = "winos"))]
+        {
+            false
         }
     }
 
@@ -1748,7 +1779,7 @@ mod platform {
             None => false,
         };
         if !flushed {
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            std::thread::sleep(std::time::Duration::from_millis(7));
         }
     }
 
@@ -1907,6 +1938,10 @@ mod platform {
         if old_text.is_empty() && new_text.is_empty() {
             return None;
         }
+        #[cfg(feature = "winos")]
+        if let Some(bmp) = compose_chip_d2d(old_text, new_text, line_height, frame) {
+            return Some(bmp);
+        }
         let mut old: Vec<u16> = old_text.encode_utf16().collect();
         let mut new: Vec<u16> = new_text.encode_utf16().collect();
         let px = (line_height * 0.8).clamp(13.0, 36.0).round() as i32;
@@ -1938,6 +1973,219 @@ mod platform {
             new.zeroize();
             composed
         }
+    }
+
+    #[cfg(feature = "winos")]
+    fn compose_chip_d2d(
+        old_text: &str,
+        new_text: &str,
+        line_height: f32,
+        frame: MorphFrameValues,
+    ) -> Option<MorphBitmap> {
+        use crate::d2d::{measure_text as dw_measure, Align, FontFace, LayeredD2d, VAlign};
+
+        let px_f = (line_height * 0.8).clamp(13.0, 36.0);
+        let px = px_f.round() as i32;
+        let (ow, oh) = if old_text.is_empty() {
+            (0.0, 0.0)
+        } else {
+            dw_measure(old_text, px_f, FontFace::Body, MAX_WIDTH as f32, false)
+        };
+        let (nw, nh) = if new_text.is_empty() {
+            (0.0, 0.0)
+        } else {
+            dw_measure(new_text, px_f, FontFace::BodyBold, MAX_WIDTH as f32, false)
+        };
+        let pad_x = (px / 2).max(6);
+        let pad_y = (px / 4).max(3);
+        let text_h = oh.max(nh).ceil() as i32;
+        let text_h = text_h.max(px);
+        let width = (ow.max(nw).ceil() as i32 + 2 * pad_x).clamp(2 * pad_x + 1, MAX_WIDTH);
+        let height = text_h + 2 * pad_y + 4;
+        let radius = (height as f32 / 3.0).min(10.0);
+
+        thread_local! {
+            static CHIP_SURF: std::cell::RefCell<Option<LayeredD2d>> =
+                const { std::cell::RefCell::new(None) };
+        }
+
+        CHIP_SURF.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = LayeredD2d::new(width, height);
+            }
+            let surf = slot.as_mut()?;
+            if !surf.resize(width, height) {
+                return None;
+            }
+            let mut canvas = surf.begin(true)?;
+            // Edge-to-edge rounded chip (#202024 @ 93% alpha) with crisp 1px rim border.
+            canvas.fill_and_stroke_round(
+                0.0,
+                0.0,
+                width as f32,
+                height as f32,
+                radius,
+                0x202024,
+                237,
+                0x3E3E46,
+                195,
+                1.0,
+            );
+            let inner_x = pad_x as f32;
+            let inner_w = (width - 2 * pad_x).max(1) as f32;
+            canvas.push_clip(inner_x - 1.0, 1.0, inner_w + 2.0, (height - 2) as f32);
+            let old_a = (frame.old_alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+            if !old_text.is_empty() && old_a > 2 {
+                canvas.draw_text(
+                    old_text,
+                    inner_x,
+                    frame.old_y_offset,
+                    inner_w,
+                    height as f32,
+                    px_f,
+                    FontFace::Body,
+                    0xB0B0B8,
+                    old_a,
+                    Align::Center,
+                    VAlign::Center,
+                    false,
+                    true,
+                );
+            }
+            let new_a = (frame.new_alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+            if !new_text.is_empty() && new_a > 2 {
+                canvas.draw_text(
+                    new_text,
+                    inner_x,
+                    frame.new_y_offset,
+                    inner_w,
+                    height as f32,
+                    px_f,
+                    FontFace::BodyBold,
+                    0xFFFFFF,
+                    new_a,
+                    Align::Center,
+                    VAlign::Center,
+                    false,
+                    true,
+                );
+            }
+            canvas.pop_clip();
+            if !canvas.finish() {
+                return None;
+            }
+            unsafe {
+                GdiFlush();
+            }
+            Some(MorphBitmap {
+                width,
+                height,
+                pixels: surf.pixels().to_vec(),
+            })
+        })
+    }
+
+    #[cfg(feature = "winos")]
+    pub fn compose_effect_d2d(
+        style: InkStyle,
+        width: i32,
+        height: i32,
+        _colour: (u8, u8, u8),
+        accent: (u8, u8, u8),
+        elapsed_ms: u64,
+    ) -> Option<MorphBitmap> {
+        use crate::d2d::LayeredD2d;
+
+        if width < 1 || height < 1 {
+            return None;
+        }
+        let dur = style.duration_ms();
+        if elapsed_ms >= dur {
+            return None;
+        }
+        if !matches!(
+            style,
+            InkStyle::Underline | InkStyle::Highlight | InkStyle::Shine
+        ) {
+            return None;
+        }
+        let accent_rgb = ((accent.0 as u32) << 16) | ((accent.1 as u32) << 8) | accent.2 as u32;
+        let t = (elapsed_ms as f32 / dur.max(1) as f32).clamp(0.0, 1.0);
+
+        thread_local! {
+            static EFF_SURF: std::cell::RefCell<Option<LayeredD2d>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        EFF_SURF.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = LayeredD2d::new(width, height);
+            }
+            let surf = slot.as_mut()?;
+            if !surf.resize(width, height) {
+                return None;
+            }
+            let mut canvas = surf.begin(true)?;
+            let wf = width as f32;
+            let hf = height as f32;
+            match style {
+                InkStyle::Underline => {
+                    let ease_in = crate::liquid_ink::cubic_bezier_ease_out((t / 0.14).clamp(0.0, 1.0));
+                    let fade_out = 1.0 - ((t - 0.18) / 0.82).clamp(0.0, 1.0).powi(2);
+                    let a = (ease_in * fade_out * 225.0).round().clamp(0.0, 255.0) as u8;
+                    if a > 1 {
+                        let pad = 2.0f32.min(wf * 0.1);
+                        let line_w = ((wf - pad * 2.0) * ease_in).max(4.0);
+                        let bar_h = (hf * 0.12).clamp(2.5, 4.5);
+                        let y = hf - bar_h - 1.5;
+                        canvas.fill_round(pad, y, line_w, bar_h, bar_h * 0.5, accent_rgb, a);
+                    }
+                }
+                InkStyle::Highlight => {
+                    let ease_in = crate::liquid_ink::cubic_bezier_ease_out((t / 0.18).clamp(0.0, 1.0));
+                    let fade_out = 1.0 - ((t - 0.25) / 0.75).clamp(0.0, 1.0).powi(2);
+                    let a = (ease_in * fade_out * 92.0).round().clamp(0.0, 255.0) as u8;
+                    if a > 1 {
+                        canvas.fill_round(0.0, 1.0, wf, (hf - 2.0).max(4.0), (hf * 0.22).min(7.0), accent_rgb, a);
+                    }
+                }
+                InkStyle::Shine => {
+                    let cx_frac = -0.25 + t * 1.5;
+                    let half = 0.28f32;
+                    let peak = (1.0 - (2.0 * t - 1.0).powi(2)).clamp(0.15, 1.0);
+                    let max_a = (132.0 * peak).round().clamp(0.0, 140.0) as u8;
+                    canvas.fill_round_linear_gradient(
+                        0.0,
+                        1.0,
+                        wf,
+                        (hf - 2.0).max(4.0),
+                        (hf * 0.22).min(7.0),
+                        (cx_frac - half, 0.0),
+                        (cx_frac + half, 0.32),
+                        &[
+                            (0.0, accent_rgb, 0),
+                            (0.35, accent_rgb, max_a / 2),
+                            (0.5, accent_rgb, max_a),
+                            (0.65, accent_rgb, max_a / 2),
+                            (1.0, accent_rgb, 0),
+                        ],
+                    );
+                }
+                _ => {}
+            }
+            if !canvas.finish() {
+                return None;
+            }
+            unsafe {
+                GdiFlush();
+            }
+            Some(MorphBitmap {
+                width,
+                height,
+                pixels: surf.pixels().to_vec(),
+            })
+        })
     }
 
     unsafe fn compose_with(
@@ -2060,44 +2308,76 @@ mod platform {
         present(hwnd, &bitmap, x, y);
     }
 
-    /// The colour of the text box beside the cursor: what most of a few
-    /// points just right of it show. `None` when the screen cannot be read.
+    /// The colour of the text box beside the cursor sampled via one tiny `BitBlt`.
     pub fn background_beside(metrics: MorphMetrics) -> Option<(u8, u8, u8)> {
-        let height = metrics.line_height.round().max(4.0) as i32;
-        let x = metrics.caret_x + 3;
-        let points = [
-            (x, metrics.caret_y + 1),
-            (x, metrics.caret_y + height - 2),
-            (x + 2, metrics.caret_y + 1),
-            (x + 2, metrics.caret_y + height - 2),
-            (x + 1, metrics.caret_y + height / 2),
-        ];
-        let mut seen: Vec<(u32, u8)> = Vec::new();
+        let height = metrics.line_height.round().clamp(4.0, 256.0) as i32;
+        let base_x = metrics.caret_x + 3;
+        let mut patch = Canvas::new(4, height)?;
         unsafe {
             let screen = GetDC(std::ptr::null_mut());
             if screen.is_null() {
                 return None;
             }
-            for (px, py) in points {
-                let colour = GetPixel(screen, px, py);
-                if colour == 0xFFFF_FFFF {
-                    continue;
-                }
-                match seen.iter_mut().find(|(c, _)| *c == colour) {
-                    Some((_, n)) => *n += 1,
-                    None => seen.push((colour, 1)),
-                }
-            }
+            let ok = BitBlt(
+                patch.dc,
+                0,
+                0,
+                4,
+                height,
+                screen,
+                base_x,
+                metrics.caret_y,
+                SRCCOPY,
+            );
             ReleaseDC(std::ptr::null_mut(), screen);
+            if ok == 0 {
+                return None;
+            }
         }
-        let (colour, _) = seen.into_iter().max_by_key(|(_, n)| *n)?;
-        // COLORREF is 0x00BBGGRR.
-        Some((colour as u8, (colour >> 8) as u8, (colour >> 16) as u8))
+        let px_slice = patch.pixels();
+        let coords = [
+            (0usize, 1i32),
+            (0, (height - 2).max(0)),
+            (2, 1),
+            (2, (height - 2).max(0)),
+            (1, height / 2),
+        ];
+        let mut seen: Vec<(u32, u8)> = Vec::new();
+        for (lx, ly) in coords {
+            let ly = (ly as usize).min(height as usize - 1);
+            let bgra = px_slice[ly * 4 + lx] & 0x00FF_FFFF;
+            match seen.iter_mut().find(|(c, _)| *c == bgra) {
+                Some((_, n)) => *n += 1,
+                None => seen.push((bgra, 1)),
+            }
+        }
+        let (bgra, _) = seen.into_iter().max_by_key(|(_, n)| *n)?;
+        Some((
+            ((bgra >> 16) & 0xFF) as u8,
+            ((bgra >> 8) & 0xFF) as u8,
+            (bgra & 0xFF) as u8,
+        ))
     }
 
     /// How wide `text` is in the chip's font at `px` pixels: a stand-in for
     /// the app's own font, which RightType cannot know.
     pub fn measure_text(text: &str, px: f32) -> Option<i32> {
+        if text.is_empty() {
+            return Some(0);
+        }
+        #[cfg(feature = "winos")]
+        {
+            let (w, _) = crate::d2d::measure_text(
+                text,
+                px.max(1.0),
+                crate::d2d::FontFace::Body,
+                MAX_WIDTH as f32,
+                false,
+            );
+            if w > 0.0 {
+                return Some(w.ceil() as i32);
+            }
+        }
         let mut text: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             let font = CreateFontW(
@@ -2120,17 +2400,13 @@ mod platform {
                 text.zeroize();
                 return None;
             }
-            let measured = if text.is_empty() {
-                Some(0)
-            } else {
-                Canvas::new(1, 1).map(|probe| {
-                    let previous = SelectObject(probe.dc, font);
-                    let mut size = SIZE::default();
-                    GetTextExtentPoint32W(probe.dc, text.as_ptr(), text.len() as i32, &mut size);
-                    SelectObject(probe.dc, previous);
-                    size.cx
-                })
-            };
+            let measured = Canvas::new(1, 1).map(|probe| {
+                let previous = SelectObject(probe.dc, font);
+                let mut size = SIZE::default();
+                GetTextExtentPoint32W(probe.dc, text.as_ptr(), text.len() as i32, &mut size);
+                SelectObject(probe.dc, previous);
+                size.cx
+            });
             DeleteObject(font);
             text.zeroize();
             measured
@@ -2139,8 +2415,43 @@ mod platform {
 
     /// Show `bitmap` in the overlay window with its top-left at (`x`, `y`).
     pub fn present(hwnd: isize, bitmap: &MorphBitmap, x: i32, y: i32) {
-        if hwnd == 0 {
+        if hwnd == 0 || bitmap.width <= 0 || bitmap.height <= 0 {
             return;
+        }
+        #[cfg(feature = "winos")]
+        {
+            thread_local! {
+                static PRES_SURF: std::cell::RefCell<Option<crate::d2d::LayeredD2d>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            let ok = PRES_SURF.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.is_none() {
+                    *slot = crate::d2d::LayeredD2d::new(bitmap.width, bitmap.height);
+                }
+                let Some(surf) = slot.as_mut() else {
+                    return false;
+                };
+                if !surf.resize(bitmap.width, bitmap.height) {
+                    return false;
+                }
+                let len = (bitmap.width * bitmap.height) as usize;
+                if bitmap.pixels.len() < len {
+                    return false;
+                }
+                surf.pixels_mut()[..len].copy_from_slice(&bitmap.pixels[..len]);
+                let ok = surf.present(windows::Win32::Foundation::HWND(hwnd as *mut c_void), x, y, 255);
+                if ok {
+                    unsafe {
+                        ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE);
+                    }
+                }
+                ok
+            });
+            if ok {
+                flush_dwm();
+                return;
+            }
         }
         let Some(mut canvas) = Canvas::new(bitmap.width, bitmap.height) else {
             return;
@@ -2277,6 +2588,334 @@ mod platform {
         _metrics: MorphMetrics,
         _frame: MorphFrameValues,
     ) {
+    }
+}
+
+#[cfg(all(windows, feature = "winos"))]
+/// Render an interactive 144 Hz Direct2D Hero Stage showcasing `style` on `sample_after`
+/// (or morphing `sample_before` -> `sample_after` for `Chip`), shared with Settings Page 2.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_stage_effect(
+    canvas: &mut crate::d2d::D2dCanvas,
+    style: Option<InkStyle>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    font_px: f32,
+    elapsed_ms: u64,
+    accent: u32,
+    dark: bool,
+    sample_before: &str,
+    sample_after: &str,
+    word_bg: u32,
+    text_col: u32,
+    dim_col: u32,
+) {
+    use crate::d2d::{measure_text as dw_measure, Align, FontFace, VAlign};
+
+    if w <= 12.0 || h <= 12.0 {
+        return;
+    }
+    let prefix = "hello ";
+    let gap = 4.0f32;
+    let (pre_w, _) = dw_measure(prefix, font_px, FontFace::Body, w, false);
+    let (word_w, word_h) = dw_measure(sample_after, font_px, FontFace::BodyBold, w, false);
+    let total_w = pre_w + gap + word_w;
+    let left_x = x + ((w - total_w) * 0.5).max(12.0);
+    let word_x = left_x + pre_w + gap;
+    let line_h = (word_h * 1.25).clamp(font_px + 6.0, h * 0.65);
+    let word_top = y + (h - line_h) * 0.52;
+    let pad_x = 8.0f32;
+    let pad_y = 4.0f32;
+    let pill_x = (word_x - pad_x).max(x + 4.0);
+    let pill_w = (word_w + pad_x * 2.0).min(w - (pill_x - x) - 4.0).max(8.0);
+    let pill_y = (word_top - pad_y).max(y + 4.0);
+    let pill_h = (line_h + pad_y * 2.0).min(h - 8.0);
+    let pill_r = (pill_h * 0.28).min(8.0);
+
+    // Subtle before->after caption above/below or dimmed mistyped prefix.
+    canvas.draw_text(
+        prefix,
+        left_x,
+        word_top,
+        pre_w + 4.0,
+        line_h,
+        font_px,
+        FontFace::Body,
+        dim_col,
+        215,
+        Align::Left,
+        VAlign::Center,
+        false,
+        false,
+    );
+
+    let cycle_ms: u64 = 1600;
+    let cyc = elapsed_ms % cycle_ms;
+
+    // Highlight sits behind the glyphs.
+    if matches!(style, Some(InkStyle::Highlight)) {
+        let dur = InkStyle::Highlight.duration_ms().max(1);
+        if cyc < dur {
+            let t = cyc as f32 / dur as f32;
+            let ease_in = cubic_bezier_ease_out((t / 0.18).clamp(0.0, 1.0));
+            let fade_out = 1.0 - ((t - 0.25) / 0.75).clamp(0.0, 1.0).powi(2);
+            let a = (ease_in * fade_out * (if dark { 105.0 } else { 85.0 }))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            if a > 1 {
+                canvas.fill_round(pill_x, pill_y, pill_w, pill_h, pill_r, accent, a);
+            }
+        }
+    }
+
+    // Word glyphs (with Wipe/Fade/Grain modulation when active).
+    match style {
+        Some(InkStyle::Fade) => {
+            let cover = veil_phase(cyc % 1100)
+                .map(|(c, rev)| if rev { 1.0 - c } else { 1.0 })
+                .unwrap_or(0.0);
+            let word_a = ((1.0 - cover * 0.85) * 255.0).round() as u8;
+            canvas.draw_text(
+                sample_after,
+                word_x,
+                word_top,
+                word_w + 4.0,
+                line_h,
+                font_px,
+                FontFace::BodyBold,
+                text_col,
+                word_a,
+                Align::Left,
+                VAlign::Center,
+                false,
+                false,
+            );
+        }
+        Some(InkStyle::Wipe) => {
+            let phase = (cyc % 1100) as f32 / 750.0;
+            let rev = phase.clamp(0.0, 1.0);
+            canvas.draw_text(
+                sample_before,
+                word_x,
+                word_top,
+                word_w + 4.0,
+                line_h,
+                font_px,
+                FontFace::Body,
+                dim_col,
+                ((1.0 - rev) * 180.0).round() as u8,
+                Align::Left,
+                VAlign::Center,
+                false,
+                false,
+            );
+            canvas.push_clip(pill_x, pill_y, (pill_w * rev).max(1.0), pill_h);
+            canvas.draw_text(
+                sample_after,
+                word_x,
+                word_top,
+                word_w + 4.0,
+                line_h,
+                font_px,
+                FontFace::BodyBold,
+                text_col,
+                255,
+                Align::Left,
+                VAlign::Center,
+                false,
+                false,
+            );
+            canvas.pop_clip();
+            if rev > 0.02 && rev < 0.98 {
+                let edge_x = word_x + word_w * rev;
+                canvas.draw_line(edge_x, pill_y + 2.0, edge_x, pill_y + pill_h - 2.0, 2.0, accent, 200);
+            }
+        }
+        Some(InkStyle::Grain) => {
+            canvas.draw_text(
+                sample_after,
+                word_x,
+                word_top,
+                word_w + 4.0,
+                line_h,
+                font_px,
+                FontFace::BodyBold,
+                text_col,
+                255,
+                Align::Left,
+                VAlign::Center,
+                false,
+                false,
+            );
+            if let Some((cov, rev)) = veil_phase(cyc % 1100) {
+                let dots = 12;
+                let cell_w = pill_w / dots as f32;
+                for i in 0..dots {
+                    let frac = i as f32 / dots as f32;
+                    let order = if rev { 1.0 - frac } else { frac };
+                    let alpha = ((cov * 1.3 - order * 0.6).clamp(0.0, 1.0) * 180.0).round() as u8;
+                    if alpha > 8 {
+                        canvas.fill_round(
+                            pill_x + i as f32 * cell_w + 1.0,
+                            pill_y + 2.0,
+                            (cell_w - 2.0).max(2.0),
+                            pill_h - 4.0,
+                            3.0,
+                            word_bg,
+                            alpha,
+                        );
+                    }
+                }
+            }
+        }
+        _ => {
+            canvas.draw_text(
+                sample_after,
+                word_x,
+                word_top,
+                word_w + 4.0,
+                line_h,
+                font_px,
+                FontFace::BodyBold,
+                text_col,
+                255,
+                Align::Left,
+                VAlign::Center,
+                false,
+                false,
+            );
+        }
+    }
+
+    // Foreground in-place effects / floating Chip.
+    match style {
+        None => {}
+        Some(InkStyle::Underline) => {
+            let dur = InkStyle::Underline.duration_ms().max(1);
+            if cyc < dur {
+                let t = cyc as f32 / dur as f32;
+                let ease_in = cubic_bezier_ease_out((t / 0.16).clamp(0.0, 1.0));
+                let fade_out = 1.0 - ((t - 0.22) / 0.78).clamp(0.0, 1.0).powi(2);
+                let a = (ease_in * fade_out * 235.0).round().clamp(0.0, 255.0) as u8;
+                if a > 2 {
+                    canvas.fill_round(
+                        word_x,
+                        word_top + line_h - 3.5,
+                        (word_w * ease_in).max(4.0),
+                        3.0,
+                        1.5,
+                        accent,
+                        a,
+                    );
+                }
+            }
+        }
+        Some(InkStyle::Shine) => {
+            let dur = InkStyle::Shine.duration_ms().max(1);
+            if cyc < dur {
+                let t = cyc as f32 / dur as f32;
+                let cx_frac = -0.2 + t * 1.4;
+                let half = 0.28f32;
+                let peak = (1.0 - (2.0 * t - 1.0).powi(2)).clamp(0.2, 1.0);
+                let max_a = (132.0 * peak).round().clamp(0.0, 138.0) as u8;
+                canvas.fill_round_linear_gradient(
+                    pill_x,
+                    pill_y,
+                    pill_w,
+                    pill_h,
+                    pill_r,
+                    (cx_frac - half, 0.0),
+                    (cx_frac + half, 0.35),
+                    &[
+                        (0.0, accent, 0),
+                        (0.35, accent, max_a / 2),
+                        (0.5, accent, max_a),
+                        (0.65, accent, max_a / 2),
+                        (1.0, accent, 0),
+                    ],
+                );
+            }
+        }
+        Some(InkStyle::Chip) => {
+            let local = cyc % 1200;
+            let prog = (local as f32 / 140.0).clamp(0.0, 1.0);
+            let frame = morph_animation_frame(prog);
+            let fade = if local > 850 {
+                1.0 - ((local - 850) as f32 / 350.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let chip_a = (fade * 237.0).round().clamp(0.0, 255.0) as u8;
+            if chip_a > 6 {
+                let chip_h = (line_h * 0.92).clamp(22.0, 30.0);
+                let chip_w = (pill_w + 16.0).min(w - 16.0);
+                let chip_x = (word_x + word_w * 0.5 - chip_w * 0.5).clamp(x + 8.0, x + w - chip_w - 8.0);
+                let chip_y = (word_top - chip_h - 4.0).max(y + 4.0);
+                let chip_r = (chip_h * 0.33).min(9.0);
+                canvas.soft_shadow_round(chip_x, chip_y, chip_w, chip_h, chip_r, 3.0, 6.0, (fade * 36.0) as u8);
+                canvas.fill_and_stroke_round(
+                    chip_x,
+                    chip_y,
+                    chip_w,
+                    chip_h,
+                    chip_r,
+                    0x202024,
+                    chip_a,
+                    0x4A4A56,
+                    chip_a,
+                    1.0,
+                );
+                let old_a = (frame.old_alpha * fade * 255.0).round().clamp(0.0, 255.0) as u8;
+                let new_a = (frame.new_alpha * fade * 255.0).round().clamp(0.0, 255.0) as u8;
+                let sub_px = (font_px * 0.85).clamp(11.0, 16.0);
+                canvas.push_clip(chip_x + 4.0, chip_y + 1.0, chip_w - 8.0, chip_h - 2.0);
+                if old_a > 2 {
+                    canvas.draw_text(
+                        sample_before,
+                        chip_x + 6.0,
+                        chip_y + frame.old_y_offset,
+                        chip_w - 12.0,
+                        chip_h,
+                        sub_px,
+                        FontFace::Body,
+                        0xB0B0B8,
+                        old_a,
+                        Align::Center,
+                        VAlign::Center,
+                        false,
+                        true,
+                    );
+                }
+                if new_a > 2 {
+                    canvas.draw_text(
+                        sample_after,
+                        chip_x + 6.0,
+                        chip_y + frame.new_y_offset,
+                        chip_w - 12.0,
+                        chip_h,
+                        sub_px,
+                        FontFace::BodyBold,
+                        0xFFFFFF,
+                        new_a,
+                        Align::Center,
+                        VAlign::Center,
+                        false,
+                        true,
+                    );
+                }
+                canvas.pop_clip();
+            }
+        }
+        _ => {}
+    }
+
+    // Animated typing caret right after the word.
+    let caret_on = (elapsed_ms / 530) % 2 == 0;
+    if caret_on {
+        let cx = (word_x + word_w + 3.0).min(x + w - 6.0);
+        canvas.fill_round(cx, word_top + 2.0, 2.0, line_h - 4.0, 1.0, accent, 235);
     }
 }
 

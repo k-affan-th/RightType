@@ -966,6 +966,44 @@ texts! {
     FigCapsDisNote => "turned off", "ปิดใช้งาน";
     HealthAllOkTitle => "Everything is ready", "ทุกอย่างพร้อมใช้งาน";
     HealthIssuesTitle => "{n} items need attention", "มี {n} รายการที่ควรตรวจ";
+
+    // v3 Settings Search, Hero Stage, Live Sandboxes, Apps & Rules, Tray & Secondary Windows
+    SearchPlaceholder => "Search settings… (Ctrl+F)", "ค้นหาตั้งค่า… (Ctrl+F)";
+    SearchHeading => "Search results", "ผลการค้นหา";
+    SearchMatchCount => "{n} matching settings", "พบ {n} รายการที่ตรงกัน";
+    SearchEmpty => "No matching settings. Try another word or press Esc.", "ไม่พบการตั้งค่าที่ตรงกัน ลองคำอื่นหรือกด Esc";
+    SearchEmptyTitle => "No settings match \"{q}\"", "ไม่พบการตั้งค่าสำหรับ \"{q}\"";
+    SandboxTryTitle => "Try typing here", "ลองพิมพ์ทดสอบที่นี่";
+    SandboxTryHint => "Type l;ylfu + Space (follows your selected mode)", "ลองพิมพ์ l;ylfu + เว้นวรรค (ทำตามโหมดที่เลือกอยู่)";
+    SandboxEffectTitle => "Test the effect live", "ทดลองพิมพ์ดูเอฟเฟกต์จริง";
+    SandboxEffectHint => "Always auto-converts here: type l;ylfu + Space", "ช่องนี้แปลงอัตโนมัติเสมอ ลองพิมพ์ l;ylfu + เว้นวรรค";
+    FxChipOff => "Off", "ปิด";
+    FxChipUnderline => "Underline", "ขีดเส้นใต้";
+    FxChipHighlight => "Highlight", "ไฮไลต์";
+    FxChipShine => "Shine", "แสงวิ่ง";
+    FxChipChip => "Pill card", "ชิปคำ";
+    FxLabMenu => "Lab…", "เพิ่มเติม…";
+    HeroStageCaption => "Live effect stage", "เวทีแสดงเอฟเฟกต์สด";
+    TabAppsRules => "Apps & rules", "แอปและโหมด";
+    AppsFilterMine => "Your apps", "แอปของคุณ";
+    AppsFilterAll => "All / Built-in", "ทั้งหมด / ในตัว";
+    BtnBrowseExe => "Browse .exe…", "เลือกไฟล์ .exe…";
+    AppsStartKbHeading => "Starting keyboard", "ภาษาเริ่มต้น";
+    KbDefault => "Don't change", "ไม่เปลี่ยนอัตโนมัติ";
+    KbEnglish => "English", "ภาษาอังกฤษ";
+    KbThai => "Thai", "ภาษาไทย";
+    AppsEmptyMineTitle => "No app rules yet", "ยังไม่มีกฎเฉพาะแอป";
+    AppsEmptyMineSub => "Add a running app, browse for an .exe, or switch to All / Built-in.", "เพิ่มแอปที่กำลังเปิด เลือกไฟล์ .exe หรือสลับเป็น ทั้งหมด / ในตัว";
+    BtnNewSnippet => "New", "สร้างใหม่";
+    BtnClearConfirm => "Confirm clear?", "กดซ้ำเพื่อล้างทั้งหมด";
+    HealthShowDetails => "Show details", "ดูรายละเอียด";
+    HealthHideDetails => "Hide details", "ซ่อนรายละเอียด";
+    TrayKeyMap => "Keyboard map…", "แผนผังแป้นพิมพ์…";
+    TrayPractice => "Typing practice…", "ฝึกพิมพ์…";
+    EmptyByAppTitle => "No per-app counts yet", "ยังไม่มีสถิติแยกตามแอป";
+    EmptyByAppSub => "Counts appear automatically as RightType fixes words in your apps.", "สถิติจะแสดงโดยอัตโนมัติเมื่อมีการแก้คำในแอปต่าง ๆ";
+    ExePickerFilter => "Programs (*.exe)", "โปรแกรม (*.exe)";
+    ExePickerAll => "All files (*.*)", "ไฟล์ทั้งหมด (*.*)";
 }
 
 /// `key` in the current interface language.
