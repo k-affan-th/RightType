@@ -2,7 +2,7 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [2.7.0] - 2026-11-24
+## [2.7.0] - 2026-11-29
 
 ### Added
 
@@ -17,6 +17,7 @@ All notable changes to RightType. Versions follow [Semantic Versioning](https://
 
 - **Zero-space bilingual recovery & keycap-physics healing**: Handles code-switched Thai/English runs without spaces, technical/scientific units, and single-key adjacent slips across US/UK QWERTY, Dvorak, Colemak, Kedmanee, Pattachote, and Manoonchai.
 - **Flicker-free Chromium selection replacement**: Replaces completed words in a single batch in supported Chromium/Electron inputs while falling back safely in Google Docs, terminals, and password fields.
+- **Direct2D/DirectWrite UI & smooth scrolling**: Migrated Settings, Tour, and secondary windows to hardware-accelerated Direct2D/DirectWrite with themed menus, 144 Hz VSync spring-physics scrolling over a cached ScrollCanvas, a unified cursor-effect dropdown, and crisp Direct2D Support QR rendering.
 
 ## [2.6.9] — 2026-11-10
 

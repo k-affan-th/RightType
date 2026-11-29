@@ -13,8 +13,6 @@
 #     tools/
 #       chocolateyInstall.ps1
 #       chocolateyUninstall.ps1
-#       VERIFICATION.txt
-#       LICENSE.txt
 
 param(
     [Parameter(Mandatory)][string]$Version,
@@ -109,18 +107,6 @@ $installContent = $installTemplate.Replace("__VERSION__", $Version).Replace("__S
 # 3. tools/chocolateyUninstall.ps1
 $uninstallPath = Join-Path $templateDir "tools/chocolateyUninstall.ps1"
 Copy-Item $uninstallPath (Join-Path $toolsDir "chocolateyUninstall.ps1") -Force
-
-# 4. tools/VERIFICATION.txt
-$verTemplate = Get-Content (Join-Path $templateDir "tools/VERIFICATION.txt.template") -Raw -Encoding utf8
-$verContent = $verTemplate.Replace("__VERSION__", $Version).Replace("__SHA256_X64__", $shaX64)
-[IO.File]::WriteAllText((Join-Path $toolsDir "VERIFICATION.txt"), $verContent, $utf8)
-
-# 5. tools/LICENSE.txt (copied from repo root LICENSE-MIT)
-$licenseSource = Join-Path $root "LICENSE-MIT"
-if (-not (Test-Path $licenseSource)) {
-    $licenseSource = Join-Path $templateDir "tools/LICENSE.txt"
-}
-Copy-Item $licenseSource (Join-Path $toolsDir "LICENSE.txt") -Force
 
 Write-Host "Chocolatey package files staged in $packageDir"
 Get-ChildItem -Recurse $packageDir | Format-Table FullName, Length -AutoSize

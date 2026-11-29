@@ -449,8 +449,6 @@ $nuspecFile = Join-Path $chocoPkgDir "righttype.nuspec"
 $toolsDir = Join-Path $chocoPkgDir "tools"
 $installPs1 = Join-Path $toolsDir "chocolateyInstall.ps1"
 $uninstallPs1 = Join-Path $toolsDir "chocolateyUninstall.ps1"
-$verFileChoco = Join-Path $toolsDir "VERIFICATION.txt"
-$licenseFileChoco = Join-Path $toolsDir "LICENSE.txt"
 $nupkgFile = Join-Path $chocoDist "righttype.$Version.nupkg"
 
 # Check 1: nuspec XML and metadata
@@ -485,7 +483,7 @@ if (-not (Test-Path $nuspecFile)) {
 
 # Check 2: Tools directory and staged files
 $toolsExist = $true
-foreach ($t in @($installPs1, $uninstallPs1, $verFileChoco, $licenseFileChoco)) {
+foreach ($t in @($installPs1, $uninstallPs1)) {
     if (-not (Test-Path $t)) {
         $chocoErrors.Add("Missing tools file: $([System.IO.Path]::GetFileName($t))")
         $toolsExist = $false
@@ -494,7 +492,7 @@ foreach ($t in @($installPs1, $uninstallPs1, $verFileChoco, $licenseFileChoco)) 
 }
 
 if ($toolsExist) {
-    Write-CheckOk "All tools files exist (Install, Uninstall, VERIFICATION, LICENSE)"
+    Write-CheckOk "All tools files exist (Install, Uninstall)"
 
     # Check 3: chocolateyInstall.ps1 silent args and checksum
     $instScript = Get-Content $installPs1 -Raw -Encoding utf8
@@ -540,24 +538,6 @@ if ($toolsExist) {
         Write-CheckOk "chocolateyUninstall.ps1 uninstaller script verified"
     }
 
-    # Check 5: VERIFICATION.txt contains version and matching hash
-    $verTxt = Get-Content $verFileChoco -Raw -Encoding utf8
-    if ($verTxt -notmatch [regex]::Escape($Version) -or
-        $verTxt -notmatch "RightType-$([regex]::Escape($Version))-setup\.exe") {
-        $chocoErrors.Add("VERIFICATION.txt missing version or installer filename reference")
-        $chocoPass = $false
-    } else {
-        Write-CheckOk "VERIFICATION.txt metadata verified"
-    }
-
-    # Check 6: LICENSE.txt non-empty
-    $licItem = Get-Item $licenseFileChoco
-    if ($licItem.Length -lt 100) {
-        $chocoErrors.Add("LICENSE.txt in tools is too small ($($licItem.Length) bytes)")
-        $chocoPass = $false
-    } else {
-        Write-CheckOk "LICENSE.txt verified ($($licItem.Length) bytes)"
-    }
 
     $chocoNotes.Add("tools & silent args verified")
 }

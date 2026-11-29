@@ -7,9 +7,8 @@
     <authors>k-affan-th</authors>
     <owners>k-affan-th</owners>
     <projectUrl>https://github.com/k-affan-th/RightType</projectUrl>
-    <iconUrl>https://raw.githubusercontent.com/k-affan-th/RightType/main/assets/icon.png</iconUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/k-affan-th/RightType@v__VERSION__/docs/img/icon.png</iconUrl>
     <packageSourceUrl>https://github.com/k-affan-th/RightType/tree/main/packaging/choco</packageSourceUrl>
-    <projectSourceUrl>https://github.com/k-affan-th/RightType</projectSourceUrl>
     <docsUrl>https://github.com/k-affan-th/RightType#readme</docsUrl>
     <bugTrackerUrl>https://github.com/k-affan-th/RightType/issues</bugTrackerUrl>
     <licenseUrl>https://github.com/k-affan-th/RightType/blob/main/LICENSE-MIT</licenseUrl>
