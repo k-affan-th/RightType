@@ -96,10 +96,6 @@ pub struct Config {
     /// The typist's snippets (trigger → text, and which keyboard).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snippets: Vec<SnippetConfig>,
-    /// Legacy auto-bracket option kept readable from older `config.toml` files; never written.
-    #[allow(dead_code)]
-    #[serde(default, skip_serializing)]
-    pub auto_bracket: bool,
     /// Wave 1: Liquid-Ink caret morph on corrections. Opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_liquid_ink: bool,
@@ -304,7 +300,6 @@ impl Default for Config {
             rest_reminder: false,
             guard_fake_keyboards: true,
             snippets: Vec::new(),
-            auto_bracket: false,
             enable_liquid_ink: false,
             liquid_ink_style: String::new(),
             offer_style: String::new(),
@@ -693,7 +688,6 @@ pub fn snapshot() -> Config {
         fix_hyphens: hook::fixes_hyphens(),
         live_typing: hook::live_typing(),
         live_typing_in_editors: hook::live_typing_in_editors(),
-        auto_bracket: false,
         enable_liquid_ink: righttype::feedback::liquid_ink(),
         liquid_ink_style: match righttype::liquid_ink::style() {
             righttype::liquid_ink::InkStyle::Underline => String::new(),
@@ -939,17 +933,8 @@ thai_layout = \"pattachote\"
     }
 
     #[test]
-    fn auto_bracket_defaults_to_false() {
-        let cfg = Config::default();
-        assert!(!cfg.auto_bracket);
-        let encoded = toml::to_string(&cfg).unwrap();
-        assert!(!encoded.contains("auto_bracket"));
-    }
-
-    #[test]
-    fn legacy_auto_bracket_is_read_without_error_and_omitted_on_save() {
+    fn legacy_auto_bracket_key_is_ignored_safely() {
         let decoded: Config = toml::from_str("auto_bracket = true\n").unwrap();
-        assert!(decoded.auto_bracket);
         let encoded = toml::to_string(&decoded).unwrap();
         assert!(!encoded.contains("auto_bracket"));
     }

@@ -68,11 +68,6 @@ const PAGE_PRIVACY: u8 = 7;
 const PAGE_HELP: u8 = 8;
 const PAGE_SEARCH: u8 = ui::PAGE_SEARCH;
 
-#[allow(dead_code)]
-pub const PAGE_BEHAVIOUR: u8 = PAGE_FIXING;
-#[allow(dead_code)]
-pub const PAGE_TYPING: u8 = PAGE_KEYBOARD;
-
 const WORDS_TAB_LEARNED: usize = 0;
 const WORDS_TAB_SNIPPETS: usize = 1;
 const WORDS_TAB_APPS: usize = 2;
@@ -6122,8 +6117,6 @@ mod switch_card_tests {
 
     #[test]
     fn page_constants_and_nav_wiring() {
-        assert_eq!(PAGE_BEHAVIOUR, PAGE_FIXING);
-        assert_eq!(PAGE_TYPING, PAGE_KEYBOARD);
         assert_eq!(NAV.len(), 8);
         assert_eq!(NAV_GROUPS.len(), 4);
     }

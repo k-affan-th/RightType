@@ -101,11 +101,6 @@ fn rev3_accent_and_nav_have_english_and_thai_labels() {
             "เอฟเฟกต์บนคำที่แก้",
         ),
         (T::RowSoftClick, "Soft click sound", "เสียงคลิกเบา ๆ"),
-        (
-            T::RowCloseBrackets,
-            "Close brackets and quotes",
-            "ปิดวงเล็บและเครื่องหมายคำพูดให้",
-        ),
     ] {
         assert_eq!(key.get(Lang::En), en);
         assert_eq!(key.get(Lang::Th), th);

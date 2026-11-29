@@ -134,7 +134,6 @@ const VK_LMENU: u16 = 0xA4;
 /// `Ctrl+Alt+Backspace` interception without clipboard interaction.
 pub struct ReversalHookPipeline {
     pub reversal_buffer: ReversalBuffer,
-    pub bracket_tracker: righttype::bracket::BracketTracker,
     pub active_layout: Layout,
     pub ctrl_down: bool,
     pub alt_down: bool,
@@ -146,7 +145,6 @@ impl ReversalHookPipeline {
     pub fn new() -> Self {
         Self {
             reversal_buffer: ReversalBuffer::new(),
-            bracket_tracker: righttype::bracket::BracketTracker::new(),
             active_layout: Layout::English,
             ctrl_down: false,
             alt_down: false,
@@ -242,38 +240,6 @@ impl ReversalHookPipeline {
     /// Record printable character as typed through the hook.
     pub fn on_char(&mut self, ch: char) {
         self.reversal_buffer.push(ch, self.active_layout);
-    }
-
-    /// Simulate character input through hook auto-bracket pipeline.
-    /// Returns `true` if key was swallowed (e.g. on SkipOver).
-    pub fn on_auto_bracket_char(&mut self, c: char) -> bool {
-        let action = self.bracket_tracker.on_char(c);
-        match action {
-            righttype::bracket::BracketAction::InjectPair { .. } => {
-                self.reversal_buffer.push(c, self.active_layout);
-                false
-            }
-            righttype::bracket::BracketAction::SkipOver => {
-                let close_ch = c;
-                self.reversal_buffer.push(close_ch, self.active_layout);
-                true
-            }
-            righttype::bracket::BracketAction::None => {
-                self.reversal_buffer.push(c, self.active_layout);
-                false
-            }
-        }
-    }
-
-    /// Simulate physical cross-layout overtype through hook auto-bracket pipeline.
-    /// Returns `true` if key was swallowed.
-    pub fn on_physical_overtype(&mut self, vk: u16, shift: bool) -> bool {
-        if let Some(close_ch) = self.bracket_tracker.on_physical_overtype(vk, shift) {
-            self.reversal_buffer.push(close_ch, self.active_layout);
-            true
-        } else {
-            false
-        }
     }
 }
 
@@ -395,73 +361,4 @@ fn test_hook_backspace_pops_from_reversal_buffer() {
     let (swallowed, action) = pipeline.on_key(VK_BACK, true);
     assert!(swallowed);
     assert_eq!(action.unwrap().backspaces_to_send, 3);
-}
-
-#[test]
-fn test_auto_bracket_step_over_records_closing_delimiter_in_reversal_buffer() {
-    let mut pipeline = ReversalHookPipeline::new();
-
-    // 1. User types '(' -> InjectPair triggers, '(' is recorded in reversal_buffer
-    let swallowed = pipeline.on_auto_bracket_char('(');
-    assert!(!swallowed, "Opening key passes through to app");
-    assert_eq!(pipeline.reversal_buffer.len(), 1);
-
-    // 2. User types text inside: "test"
-    for ch in "test".chars() {
-        let swallowed = pipeline.on_auto_bracket_char(ch);
-        assert!(!swallowed);
-    }
-    assert_eq!(pipeline.reversal_buffer.len(), 5);
-
-    // 3. User types ')' -> SkipOver triggers!
-    // Must record ')' in reversal_buffer and swallow key
-    let swallowed = pipeline.on_auto_bracket_char(')');
-    assert!(swallowed, "Closing key should be swallowed on SkipOver");
-    assert_eq!(
-        pipeline.reversal_buffer.len(),
-        6,
-        "ReversalBuffer must record closing delimiter on SkipOver"
-    );
-
-    // 4. Typist presses Ctrl+Alt+Backspace immediately after stepping over bracket
-    pipeline.on_key(VK_CONTROL, true);
-    pipeline.on_key(VK_MENU, true);
-    let (swallowed, action) = pipeline.on_key(VK_BACK, true);
-    assert!(swallowed);
-    let act = action.expect("Reversal action should be planned");
-    // Backspaces must delete the entire "(test)" run (6 chars), not undercount to 5!
-    assert_eq!(
-        act.backspaces_to_send, 6,
-        "Backspaces must cover both opening and stepped-over closing delimiter"
-    );
-}
-
-#[test]
-fn test_auto_bracket_physical_overtype_records_closing_delimiter_in_reversal_buffer() {
-    let mut pipeline = ReversalHookPipeline::new();
-
-    // 1. User types '[' -> InjectPair triggers, '[' recorded
-    let swallowed = pipeline.on_auto_bracket_char('[');
-    assert!(!swallowed);
-    assert_eq!(pipeline.reversal_buffer.len(), 1);
-
-    // 2. Empty pair: User presses physical closing key VK_OEM_6 on alternate layout
-    let swallowed = pipeline.on_physical_overtype(righttype::bracket::VK_OEM_6, false);
-    assert!(swallowed, "Physical overtype should swallow key");
-    assert_eq!(
-        pipeline.reversal_buffer.len(),
-        2,
-        "ReversalBuffer must record closing delimiter on physical overtype"
-    );
-
-    // 3. User executes reversal
-    pipeline.on_key(VK_CONTROL, true);
-    pipeline.on_key(VK_MENU, true);
-    let (swallowed, action) = pipeline.on_key(VK_BACK, true);
-    assert!(swallowed);
-    let act = action.expect("Reversal action should be planned");
-    assert_eq!(
-        act.backspaces_to_send, 2,
-        "Backspaces must cover both opening and physically overtyped closing delimiter"
-    );
 }

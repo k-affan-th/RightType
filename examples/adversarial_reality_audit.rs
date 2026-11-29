@@ -4,9 +4,8 @@
 //! edge cases, boundary violations, and deliberate failure attempts to verify
 //! real-world robustness.
 
-use righttype::bracket::{BracketAction, BracketTracker};
 use righttype::capskey::{Action as CapsAction, CapsKey};
-use righttype::code::{is_markdown_syntax_token, should_suppress_auto_bracket, LexicalState, LexicalTracker};
+use righttype::code::{is_markdown_syntax_token, LexicalState, LexicalTracker};
 use righttype::reversal::{Layout, ReversalBuffer};
 use righttype::safety::is_high_entropy_secret;
 use righttype::thai_text::heal_orthotactics;
@@ -33,125 +32,6 @@ fn main() {
             }
         };
     }
-
-    // =========================================================================
-    // 1. SMART AUTO-BRACKET & BILINGUAL OVERTYPE
-    // =========================================================================
-    println!("--- [BATTERY 1] Smart Auto-Bracket & Bilingual Overtyping ---");
-    {
-        let mut tracker = BracketTracker::new();
-
-        // 1.1 Pairing opening delimiters
-        let act = tracker.on_char('(');
-        audit!(
-            "Open '(' triggers closing pair ')'",
-            matches!(act, BracketAction::InjectPair { close: ')' }) && tracker.is_empty_pair(),
-            "Expected InjectPair { close: ')' }"
-        );
-
-        // 1.2 Overtyping closing delimiter
-        let act = tracker.on_char(')');
-        audit!(
-            "Typing ')' overtypes (SkipOver) and empties stack",
-            matches!(act, BracketAction::SkipOver) && tracker.depth() == 0,
-            "Expected SkipOver and depth 0"
-        );
-
-        // 1.3 Adversarial Thai word inside brackets: typing '(จริง)' must NOT swallow 'จ'
-        tracker.reset();
-        tracker.on_char('(');
-        // User is typing Thai 'จ' (Kedmanee key 0, unshifted vk=0x30, shift=false)
-        let thai_swallowed = tracker.on_physical_overtype(0x30, false);
-        audit!(
-            "Adversarial: unshifted 'จ' (0x30) inside '(' NEVER swallowed",
-            thai_swallowed.is_none() && tracker.depth() == 1,
-            "CRITICAL BUG: 'จ' was swallowed as overtype!"
-        );
-
-        // 1.4 Bilingual Kedmanee Shift+0 ('๗') overtypes closing ')'
-        let thai_overtype = tracker.on_physical_overtype(0x30, true);
-        audit!(
-            "Bilingual: Shift+0 ('๗') on Kedmanee successfully overtypes ')'",
-            thai_overtype == Some(')') && tracker.depth() == 0,
-            "Expected Shift+0 to overtype ')'"
-        );
-
-        // 1.5 Adversarial Apostrophe Guard: contractions like "don't", "it's"
-        tracker.reset();
-        tracker.on_char('d');
-        tracker.on_char('o');
-        tracker.on_char('n');
-        let act = tracker.on_char('\'');
-        audit!(
-            "Apostrophe Guard: 'don't' does NOT auto-close quote",
-            matches!(act, BracketAction::None) && tracker.depth() == 0,
-            "Apostrophe was hijacked and paired!"
-        );
-
-        // 1.6 Legitimate single quote after space
-        tracker.on_char(' ');
-        let act = tracker.on_char('\'');
-        audit!(
-            "Quote Pairing: '...' after space pairs successfully",
-            matches!(act, BracketAction::InjectPair { close: '\'' }) && tracker.depth() == 1,
-            "Quote after space failed to pair"
-        );
-
-        // 1.7 Deep nesting bounds: 4 levels maximum, 5th rejected gracefully
-        tracker.reset();
-        tracker.on_char('(');
-        tracker.on_char('[');
-        tracker.on_char('{');
-        tracker.on_char('"');
-        let act5 = tracker.on_char('('); // 5th level exceeds capacity of 4
-        audit!(
-            "Adversarial: stack overflow beyond depth 4 rejected gracefully",
-            matches!(act5, BracketAction::None) && tracker.depth() == 4,
-            "Stack overflow not bounded!"
-        );
-
-        // 1.8 Sequential nested symmetric backspacing on empty stack
-        tracker.reset();
-        tracker.on_char('(');
-        tracker.on_char('[');
-        tracker.on_char('{');
-        tracker.on_char('"');
-        let bs1 = tracker.on_backspace(); // pops '"'
-        let bs2 = tracker.on_backspace(); // pops '{'
-        let bs3 = tracker.on_backspace(); // pops '['
-        let bs4 = tracker.on_backspace(); // pops '('
-        let bs5 = tracker.on_backspace(); // already empty
-        audit!(
-            "Symmetric backspace: unrolls 4 levels cleanly to depth 0",
-            bs1 && bs2 && bs3 && bs4 && !bs5 && tracker.depth() == 0,
-            "Symmetric backspace failed to unroll cleanly"
-        );
-
-        // 1.9 Inactivity timeout auto-clearing (15.0s)
-        tracker.reset();
-        tracker.on_char('(');
-        let past = Instant::now() - Duration::from_secs(16);
-        tracker.set_last_injected_at(Some(past));
-        let act_after_timeout = tracker.on_char(')'); // Should treat as fresh char, not overtype
-        audit!(
-            "Inactivity Guard: 15s timeout resets stale unclosed brackets",
-            tracker.depth() == 0 && !matches!(act_after_timeout, BracketAction::SkipOver),
-            "Stale bracket was not cleared after 15s"
-        );
-
-        // 1.10 Smart IDE suppression (VS Code, Visual Studio, or programming domain)
-        let in_vscode = should_suppress_auto_bracket(0, "code.exe");
-        let in_devenv = should_suppress_auto_bracket(0, "devenv.exe");
-        let in_prog_domain = should_suppress_auto_bracket(righttype::domain::DOMAIN_PROGRAMMING, "custom_editor.exe");
-        let in_notepad = should_suppress_auto_bracket(0, "notepad.exe");
-        let in_slack = should_suppress_auto_bracket(0, "slack.exe");
-        audit!(
-            "IDE Shield: VS Code/Visual Studio/Programming domain suppressed, Notepad/Slack enabled",
-            in_vscode && in_devenv && in_prog_domain && !in_notepad && !in_slack,
-            "IDE suppression logic mismatched"
-        );
-    }
-    println!();
 
     // =========================================================================
     // 2. INSTANT SENTENCE BUFFER REVERSAL (Ctrl+Alt+Backspace)

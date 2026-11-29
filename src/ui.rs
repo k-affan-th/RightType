@@ -221,12 +221,6 @@ pub fn is_high_contrast() -> bool {
     HIGH_CONTRAST.load(Ordering::Relaxed)
 }
 
-/// Current effective display DPI stored for UI painting.
-#[allow(dead_code)]
-pub fn dpi_now() -> u32 {
-    DPI.load(Ordering::Relaxed)
-}
-
 /// Convert a device-pixel length at `dpi` back into 96-DPI units (ceiling for positive values).
 pub fn to96(dev_px: i32, dpi: u32) -> i32 {
     let d = dpi.max(1) as i32;
@@ -1366,7 +1360,6 @@ impl Gfx {
     }
 
     /// Fill an axis-aligned rectangle.
-    #[allow(dead_code)]
     pub fn fill_rect(&self, rc: RECT, color: Rgb) {
         self.with_canvas(|c| {
             c.fill_rect(
@@ -1448,7 +1441,6 @@ impl Gfx {
     }
 
     /// Access the underlying Direct2D canvas (e.g., for custom gradients or hero stages).
-    #[allow(dead_code)]
     pub fn with_d2d(&self, f: impl FnOnce(&mut D2dCanvas)) {
         self.with_canvas(f);
     }
@@ -1483,21 +1475,6 @@ impl Gfx {
                 wrap,
                 ellipsis,
             );
-        });
-    }
-
-    /// A check mark drawn as two antialiased strokes inside `rc`.
-    #[allow(dead_code)]
-    pub fn check_mark(&self, rc: RECT, color: Rgb) {
-        let (x, y) = (rc.left as f32, rc.top as f32);
-        let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
-        let at = |fx: f32, fy: f32| (x + w * fx, y + h * fy);
-        let (a, b, c) = (at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.34));
-        let sw = (h * 0.11).max(1.5);
-        self.with_canvas(|cv| {
-            cv.draw_line(a.0, a.1, b.0, b.1, sw, color, 255);
-            cv.draw_line(b.0, b.1, c.0, c.1, sw, color, 255);
-            cv.fill_circle(b.0, b.1, sw * 0.5, color, 255);
         });
     }
 
@@ -2020,7 +1997,6 @@ impl MenuItemSpec {
         self
     }
 
-    #[allow(dead_code)]
     pub fn separator_before(mut self, sep: bool) -> Self {
         self.separator_before = sep;
         self
@@ -2205,13 +2181,11 @@ pub const WM_APP_VSYNC: u32 = 0x8052;
 const VSYNC_FALLBACK_FRAME: std::time::Duration = std::time::Duration::from_micros(6944);
 
 /// Subscribe an external layered/popup window to the 144 Hz DWM VSync pulse.
-#[allow(dead_code)]
 pub fn vsync_subscribe_external(hwnd: HWND, pending: &Arc<AtomicBool>) {
     vsync_subscribe(hwnd, pending);
 }
 
 /// Unsubscribe an external window from the 144 Hz DWM VSync pulse.
-#[allow(dead_code)]
 pub fn vsync_unsubscribe_external(hwnd: HWND) {
     vsync_unsubscribe(hwnd, None);
 }
@@ -2905,7 +2879,6 @@ impl Surface {
     }
 
     /// Called with the control id when an edit field's text changes (EN_CHANGE).
-    #[allow(dead_code)]
     pub fn on_change(&self, f: impl Fn(u16) + 'static) {
         *self.on_change.borrow_mut() = Some(Rc::new(f));
     }
@@ -6974,19 +6947,6 @@ impl Surface {
         self.set_text(id, &label);
     }
 
-    #[allow(dead_code)]
-    pub fn menu_selected(&self, id: u16) -> usize {
-        self.controls
-            .borrow()
-            .iter()
-            .find(|c| c.id == id)
-            .and_then(|c| match &c.kind {
-                Kind::MenuButton { selected, .. } => Some(*selected),
-                _ => None,
-            })
-            .unwrap_or(0)
-    }
-
     /// Hold-to-flip contrast peek button: hold >= 220 ms snaps back on release,
     /// short click (< 220 ms) or Enter toggles latched state.
     pub fn hold_button(&self, label: &str, rc: (i32, i32, i32, i32), bg: Rgb, page: u8) -> u16 {
@@ -7042,7 +7002,6 @@ impl Surface {
         }
     }
 
-    #[allow(dead_code)]
     pub fn hold_active(&self, id: u16) -> bool {
         self.controls
             .borrow()
@@ -7604,14 +7563,6 @@ impl Surface {
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(self.hwnd_of(id), on);
             let _ = InvalidateRect(self.hwnd_of(id), None, true);
-        }
-    }
-
-    /// Show or hide a control (a page change shows them all again).
-    #[allow(dead_code)]
-    pub fn set_shown(&self, id: u16, on: bool) {
-        unsafe {
-            let _ = ShowWindow(self.hwnd_of(id), if on { SW_SHOW } else { SW_HIDE });
         }
     }
 
