@@ -106,7 +106,6 @@ const FIG_QR: u16 = 9;
 const ICON_LIVE: u16 = 1;
 const ICON_SPELLING: u16 = 2;
 const ICON_ADDRESSES: u16 = 3;
-const ICON_BRACKETS: u16 = 4;
 const ICON_LEARN: u16 = 5;
 const ICON_REVERSAL: u16 = 6;
 const ICON_ENABLED: u16 = 7;
@@ -183,7 +182,6 @@ const TRACK_WORDS_TAB: u16 = 7;
 const TRACK_SNIP_SCOPE: u16 = 8;
 const TRACK_APPS_MODE: u16 = 9;
 const TRACK_TIP_NET: u16 = 10;
-const TRACK_EFFECT_CHIPS: u16 = 11;
 const TRACK_APPS_KB: u16 = 12;
 
 /// Indices into `UiState.more_open` for inline "More" expanders.
@@ -212,24 +210,7 @@ const MORE_SYNC_SETTINGS: usize = 21;
 const MORE_RESTART: usize = 22;
 const MORE_COUNT: usize = 23;
 
-/// 1-click effect chips (Off + primary stable styles + Pill card).
-const CHIP_EFFECT_CHOICES: [Option<InkStyle>; 5] = [
-    None,
-    Some(InkStyle::Underline),
-    Some(InkStyle::Highlight),
-    Some(InkStyle::Shine),
-    Some(InkStyle::Chip),
-];
-
-/// Lab experimental styles housed in the compact `Lab…` menu.
-const LAB_EFFECT_CHOICES: [InkStyle; 3] = [
-    InkStyle::Grain,
-    InkStyle::Fade,
-    InkStyle::Wipe,
-];
-
-/// Full effect catalog (verified by unit tests).
-#[cfg(test)]
+/// Full effect catalog shown in the grouped `Effect on the fixed word` dropdown.
 const EFFECT_MENU_CHOICES: [Option<InkStyle>; 8] = [
     Some(InkStyle::Underline),
     Some(InkStyle::Highlight),
@@ -463,7 +444,6 @@ struct Ids {
     live_typing: MoreRow,
     spelling: MoreRow,
     kb_addresses: MoreRow,
-    auto_bracket: MoreRow,
     learn: MoreRow,
     instant_rev_title: u16,
     instant_rev_sub: u16,
@@ -494,8 +474,7 @@ struct Ids {
     accent_menu: u16,
     effect_title: u16,
     effect_sub: u16,
-    effect_chips: [u16; 5],
-    effect_lab_menu: u16,
+    effect_menu: u16,
     offer_style_title: u16,
     offer_style_sub: u16,
     offer_solid: u16,
@@ -783,7 +762,6 @@ const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: T::RowLiveTyping, sub: T::SubLiveTypingShort, keywords: "live real time immediate แก้ทันที ระหว่างพิมพ์", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.live_typing.ctl },
     SearchEntry { title: T::RowSpelling, sub: T::SubSpellingShort, keywords: "spelling typo thai สะกดคำ คำผิด", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.spelling.ctl },
     SearchEntry { title: T::RowAddresses, sub: T::SubAddressesShort, keywords: "url website address email digits เว็บไซต์ อีเมล ตัวเลข", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.kb_addresses.ctl },
-    SearchEntry { title: T::RowCloseBrackets, sub: T::SubCloseBrackets, keywords: "brackets quotes parens auto close วงเล็บ อัตโนมัติ", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.auto_bracket.ctl },
     SearchEntry { title: T::RowLearn, sub: T::SubLearnShort, keywords: "learn dictionary words จำคำ พจนานุกรม", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.learn.ctl },
     SearchEntry { title: T::RowFixSentence, sub: T::SubFixSentence, keywords: "sentence reversal undo flip ctrl alt backspace แก้ทั้งประโยค", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.instant_reversal },
     SearchEntry { title: T::RowEnabled, sub: T::SubEnabled, keywords: "enable disable pause master switch เปิด ปิด", page: PAGE_FIXING, words_tab: None, adv: false, target_id: |i| i.enabled.ctl },
@@ -793,7 +771,7 @@ const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: T::RowHyphens, sub: T::SubHyphens, keywords: "hyphen prefix ขีด", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.hyphens.ctl },
     SearchEntry { title: T::RowEnterGuard, sub: T::SubEnterGuard, keywords: "enter chat send message แชท ส่งข้อความ", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.enter_guard.ctl },
     SearchEntry { title: T::RowThaiWordDelete, sub: T::SubThaiWordDelete, keywords: "ctrl backspace delete thai word ลบคำ", page: PAGE_FIXING, words_tab: None, adv: true, target_id: |i| i.thai_word_delete.ctl },
-    SearchEntry { title: T::RowEffectOnWord, sub: T::SubEffectOnWord, keywords: "effect ink shine underline highlight chip grain fade wipe เอฟเฟกต์ ขีดเส้นใต้ ไฮไลต์ แสงวิ่ง ชิป", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.effect_chips[1] },
+    SearchEntry { title: T::RowEffectOnWord, sub: T::SubEffectOnWord, keywords: "effect ink shine underline highlight chip grain fade wipe เอฟเฟกต์ ขีดเส้นใต้ ไฮไลต์ แสงวิ่ง ชิป", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.effect_menu },
     SearchEntry { title: T::OptAccentTheme, sub: T::SubAccentTheme, keywords: "accent color theme indigo teal crimson plum windows สี ธีม", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.accent_menu },
     SearchEntry { title: T::RowCapsuleStyle, sub: T::SubOfferStyle, keywords: "offer capsule solid sheer glass glow pill ทึบ โปร่ง ข้อเสนอ", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.offer_solid },
     SearchEntry { title: T::RowWhenFixed, sub: T::SubWhenFixed, keywords: "feedback minimal normal detailed cursor badge ป้าย ภาษา เคอร์เซอร์", page: PAGE_CURSOR, words_tab: None, adv: false, target_id: |i| i.fb_segs[1] },
@@ -951,7 +929,6 @@ fn build_accent_items(dark: bool) -> Vec<MenuItemSpec> {
         .collect()
 }
 
-#[cfg(test)]
 fn build_effect_items() -> Vec<MenuItemSpec> {
     EFFECT_MENU_CHOICES
         .iter()
@@ -974,35 +951,18 @@ fn build_effect_items() -> Vec<MenuItemSpec> {
         .collect()
 }
 
-fn build_lab_effect_items() -> Vec<MenuItemSpec> {
-    LAB_EFFECT_CHOICES
+fn effect_menu_index() -> usize {
+    if !righttype::feedback::liquid_ink() {
+        return EFFECT_MENU_CHOICES
+            .iter()
+            .position(|x| x.is_none())
+            .unwrap_or(0);
+    }
+    let st = righttype::liquid_ink::style();
+    EFFECT_MENU_CHOICES
         .iter()
-        .enumerate()
-        .map(|(i, &st)| {
-            let spec = MenuItemSpec::new(tr(ink_style_label(st)));
-            if i == 0 {
-                spec.group_header(tr(T::FxGroupLab))
-            } else {
-                spec
-            }
-        })
-        .collect()
-}
-
-fn effect_chip_index() -> Option<usize> {
-    if !righttype::feedback::liquid_ink() {
-        return Some(0);
-    }
-    let st = righttype::liquid_ink::style();
-    CHIP_EFFECT_CHOICES.iter().position(|&x| x == Some(st))
-}
-
-fn effect_lab_index() -> usize {
-    if !righttype::feedback::liquid_ink() {
-        return 0;
-    }
-    let st = righttype::liquid_ink::style();
-    LAB_EFFECT_CHOICES.iter().position(|&x| x == st).unwrap_or(0)
+        .position(|&x| x == Some(st))
+        .unwrap_or(0)
 }
 
 fn build_caps_items() -> Vec<MenuItemSpec> {
@@ -1183,7 +1143,6 @@ fn open_on(page: u8, tab: Option<usize>) {
         Some(T::SubAddresses),
         g,
     );
-    let auto_bracket = build_switch_row(s, T::RowCloseBrackets, T::SubCloseBrackets, None, g);
     let learn = build_switch_row(s, T::RowLearn, T::SubLearnShort, Some(T::SubLearn), g);
     let instant_rev_title = s.label(
         tr(T::RowFixSentence),
@@ -1273,28 +1232,10 @@ fn open_on(page: u8, tab: Option<usize>) {
     );
     let effect_title = s.label(tr(T::RowEffectOnWord), TextStyle::Body, (0, 0, 300, 22), pane_bg, c);
     let effect_sub = s.label(tr(T::SubEffectOnWord), TextStyle::Small, (0, 0, 300, 20), pane_bg, c);
-    let chip_labels = [
-        T::FxChipOff,
-        T::FxChipUnderline,
-        T::FxChipHighlight,
-        T::FxChipShine,
-        T::FxChipChip,
-    ];
-    let active_chip = effect_chip_index();
-    let effect_chips = [
-        s.segment(tr(chip_labels[0]), true, (0, 0, 68, 28), p.inset, c),
-        s.segment(tr(chip_labels[1]), false, (0, 0, 88, 28), p.inset, c),
-        s.segment(tr(chip_labels[2]), false, (0, 0, 88, 28), p.inset, c),
-        s.segment(tr(chip_labels[3]), false, (0, 0, 74, 28), p.inset, c),
-        s.segment(tr(chip_labels[4]), false, (0, 0, 84, 28), p.inset, c),
-    ];
-    for (idx, &cid) in effect_chips.iter().enumerate() {
-        s.set_checked(cid, active_chip == Some(idx));
-    }
-    let effect_lab_menu = s.menu_button(
-        build_lab_effect_items(),
-        effect_lab_index(),
-        (0, 0, 128, 30),
+    let effect_menu = s.menu_button(
+        build_effect_items(),
+        effect_menu_index(),
+        (0, 0, 190, 30),
         pane_bg,
         c,
     );
@@ -1714,7 +1655,6 @@ fn open_on(page: u8, tab: Option<usize>) {
         live_typing,
         spelling,
         kb_addresses,
-        auto_bracket,
         learn,
         instant_rev_title,
         instant_rev_sub,
@@ -1743,8 +1683,7 @@ fn open_on(page: u8, tab: Option<usize>) {
         accent_menu,
         effect_title,
         effect_sub,
-        effect_chips,
-        effect_lab_menu,
+        effect_menu,
         offer_style_title,
         offer_style_sub,
         offer_solid,
@@ -2313,7 +2252,7 @@ fn tour_target_controls(ids: &Ids, page: u8, tab: Option<usize>, slot: u8) -> Ve
         (PAGE_TOOLS, _, _) => vec![ids.health_summary_title, ids.health_again],
         (PAGE_PRIVACY, _, 0) => vec![ids.priv1_title, ids.priv2_title, ids.priv3_title],
         (PAGE_PRIVACY, _, _) => vec![ids.check_updates, ids.link_github],
-        (PAGE_CURSOR, _, _) => vec![ids.effect_chips[1], ids.effect_chips[2], ids.effect_chips[3]],
+        (PAGE_CURSOR, _, _) => vec![ids.effect_menu],
         _ => vec![ids.fixing_title],
     }
 }
@@ -2670,9 +2609,6 @@ fn build_page_stack(
             push_icon(ICON_ADDRESSES, icons::WEB_ADDRESSES, ui::Tone::Accent);
             push_more_row(&mut items, ids.kb_addresses, &more, MORE_ADDRESSES, None, Some(ICON_ADDRESSES));
 
-            push_icon(ICON_BRACKETS, icons::MODE_CODE, ui::Tone::Accent);
-            push_more_row(&mut items, ids.auto_bracket, &more, 0, None, Some(ICON_BRACKETS));
-
             push_icon(ICON_LEARN, icons::LEARNED, ui::Tone::Accent);
             push_more_row(&mut items, ids.learn, &more, MORE_LEARN, None, Some(ICON_LEARN));
 
@@ -2759,14 +2695,13 @@ fn build_page_stack(
                 RowSpec::new(ids.effect_title)
                     .sub(ids.effect_sub)
                     .icon(ICON_EFFECT)
-                    .control(RowControl::Single(ids.effect_lab_menu))
-                    .divider(false),
+                    .control(RowControl::Single(ids.effect_menu)),
             ));
-            items.push(StackItem::ModeBox {
-                seg_ids: ids.effect_chips.to_vec(),
-                min_h: 32,
-                track_tag: TRACK_EFFECT_CHIPS,
-                desc_id: ids.sandbox_cursor_title,
+            items.push(StackItem::Gap(8));
+            items.push(StackItem::Custom {
+                id: ids.sandbox_cursor_title,
+                height: 0,
+                gap_after: 2,
             });
             items.push(StackItem::Custom {
                 id: ids.sandbox_cursor_sub,
@@ -3804,7 +3739,6 @@ fn sync(win: &SettingsWindow) {
     s.set_enabled(ids.live_typing.ctl, is_on && mode != hook::Mode::Manual);
     s.set_checked(ids.spelling.ctl, hook::fixes_spelling());
     s.set_checked(ids.kb_addresses.ctl, righttype::policy::fixes_addresses());
-    s.set_checked(ids.auto_bracket.ctl, hook::auto_bracket());
     s.set_checked(ids.learn.ctl, learn::is_enabled());
     s.set_checked(ids.enabled.ctl, is_on);
     s.set_checked(ids.startup.ctl, startup::is_enabled());
@@ -3853,17 +3787,7 @@ fn sync(win: &SettingsWindow) {
     } else {
         s.set_menu_selected(ids.accent_menu, accent_idx);
     }
-    let active_chip = effect_chip_index();
-    for (idx, &cid) in ids.effect_chips.iter().enumerate() {
-        s.set_checked(cid, active_chip == Some(idx));
-    }
-    if active_chip.is_none() && righttype::feedback::liquid_ink() {
-        let st_lbl = tr(ink_style_label(righttype::liquid_ink::style()));
-        s.set_text(ids.effect_lab_menu, &format!("{}  ▾", st_lbl));
-    } else {
-        s.set_text(ids.effect_lab_menu, tr(T::FxLabMenu));
-    }
-    s.set_menu_selected(ids.effect_lab_menu, effect_lab_index());
+    s.set_menu_selected(ids.effect_menu, effect_menu_index());
     s.set_enabled(ids.preview_replay, righttype::feedback::liquid_ink());
     let ostyle = overlay::offer_style();
     s.set_checked(ids.offer_solid, ostyle == overlay::OfferStyle::Glow);
@@ -4044,15 +3968,27 @@ fn menu_picked(win: &SettingsWindow, id: u16, chosen: usize) {
             start_hero_stage_anim(win);
         }
     }
-    } else if id == ids.effect_lab_menu {
-        if let Some(&st) = LAB_EFFECT_CHOICES.get(chosen) {
+    } else if id == ids.effect_menu {
+        if let Some(&opt) = EFFECT_MENU_CHOICES.get(chosen) {
             let audio = righttype::feedback::audio_click();
-            righttype::liquid_ink::set_style(st);
-            hook::set_wave1_feedback(true, audio);
-            config::persist();
-            sync(win);
-            relayout(win);
-            preview_ink_in_stage(win, st);
+            match opt {
+                Some(st) => {
+                    righttype::liquid_ink::set_style(st);
+                    hook::set_wave1_feedback(true, audio);
+                    config::persist();
+                    sync(win);
+                    relayout(win);
+                    preview_ink_in_stage(win, st);
+                }
+                None => {
+                    cancel_preview();
+                    hook::set_wave1_feedback(false, audio);
+                    config::persist();
+                    sync(win);
+                    relayout(win);
+                    start_hero_stage_anim(win);
+                }
+            }
         }
     } else if id == ids.kb_caps_menu {
         if let Some(&mode) = CAPS_MODES.get(chosen) {
@@ -4177,15 +4113,6 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         sync(win);
         relayout(win);
         return;
-    } else if id == ids.auto_bracket.ctl {
-        let state = s.checked(id);
-        hook::set_auto_bracket(state);
-        let mut cfg = config::snapshot();
-        cfg.auto_bracket = state;
-        config::save(&cfg);
-        sync(win);
-        relayout(win);
-        return;
     } else if id == ids.learn.ctl {
         learn::set_enabled(s.checked(id));
         config::persist();
@@ -4220,27 +4147,6 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         sync(win);
         start_hero_stage_anim(win);
         relayout(win);
-        return;
-    } else if let Some(chip_idx) = ids.effect_chips.iter().position(|&b| b == id) {
-        let audio = righttype::feedback::audio_click();
-        match CHIP_EFFECT_CHOICES[chip_idx] {
-            Some(st) => {
-                righttype::liquid_ink::set_style(st);
-                hook::set_wave1_feedback(true, audio);
-                config::persist();
-                sync(win);
-                relayout(win);
-                preview_ink_in_stage(win, st);
-            }
-            None => {
-                cancel_preview();
-                hook::set_wave1_feedback(false, audio);
-                config::persist();
-                sync(win);
-                relayout(win);
-                start_hero_stage_anim(win);
-            }
-        }
         return;
     } else if id == ids.audio_click.ctl {
         hook::set_wave1_feedback(righttype::feedback::liquid_ink(), s.checked(id));
@@ -6225,25 +6131,11 @@ mod switch_card_tests {
     }
 
     #[test]
-    fn page_constants_and_auto_bracket_wiring() {
+    fn page_constants_and_nav_wiring() {
         assert_eq!(PAGE_BEHAVIOUR, PAGE_FIXING);
         assert_eq!(PAGE_TYPING, PAGE_KEYBOARD);
         assert_eq!(NAV.len(), 8);
         assert_eq!(NAV_GROUPS.len(), 4);
-
-        hook::set_auto_bracket(false);
-        assert!(!hook::auto_bracket());
-
-        let mut cfg = config::snapshot();
-        cfg.auto_bracket = true;
-        config::save(&cfg);
-        hook::set_auto_bracket(true);
-        assert!(hook::auto_bracket());
-
-        cfg.auto_bracket = false;
-        config::save(&cfg);
-        hook::set_auto_bracket(false);
-        assert!(!hook::auto_bracket());
     }
 
     #[test]
@@ -6298,6 +6190,19 @@ mod switch_card_tests {
         assert_eq!(AccentTemplate::ALL.len(), 7);
         assert_eq!(InkStyle::STABLE.len() + InkStyle::LAB.len(), InkStyle::ALL.len());
         assert_eq!(build_effect_items().len(), 8);
+        let prev_ink_on = righttype::feedback::liquid_ink();
+        let prev_ink_style = righttype::liquid_ink::style();
+        righttype::feedback::set_liquid_ink(false);
+        assert_eq!(effect_menu_index(), 3);
+        righttype::feedback::set_liquid_ink(true);
+        righttype::liquid_ink::set_style(InkStyle::Underline);
+        assert_eq!(effect_menu_index(), 0);
+        righttype::liquid_ink::set_style(InkStyle::Grain);
+        assert_eq!(effect_menu_index(), 4);
+        righttype::liquid_ink::set_style(InkStyle::Chip);
+        assert_eq!(effect_menu_index(), 7);
+        righttype::liquid_ink::set_style(prev_ink_style);
+        righttype::feedback::set_liquid_ink(prev_ink_on);
         assert_eq!(build_accent_items(false).len(), 7);
 
         assert_eq!(offer_style_label(overlay::OfferStyle::Glow), T::OfferStyleGlow);

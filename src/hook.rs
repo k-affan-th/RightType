@@ -1103,7 +1103,6 @@ unsafe fn cycle_mode() {
                 let mut st = s.borrow_mut();
                 st.offers.clear();
                 st.live_hint = None;
-                st.bracket_tracker.reset();
                 st.reversal_buffer.clear();
             });
             completion_clear();
@@ -1137,7 +1136,6 @@ struct HookState {
     buf: WordBuffer,
     seed: secret::SeedTracker,
     lexical_tracker: righttype::code::LexicalTracker,
-    bracket_tracker: righttype::bracket::BracketTracker,
     reversal_buffer: righttype::reversal::ReversalBuffer,
     /// Foreground window + keyboard layout the buffer belongs to. When either
     /// changes — Alt-Tab, a click into another app, or a Thai/Eng layout switch —
@@ -1198,7 +1196,6 @@ impl HookState {
             buf: WordBuffer::new(),
             seed: secret::SeedTracker::new(),
             lexical_tracker: righttype::code::LexicalTracker::new(),
-            bracket_tracker: righttype::bracket::BracketTracker::new(),
             reversal_buffer: righttype::reversal::ReversalBuffer::new(),
             last_hwnd: 0,
             last_hkl: 0,
@@ -2586,13 +2583,6 @@ pub fn set_guards_enter(on: bool) {
     GUARD_ENTER.store(on, Ordering::Relaxed);
 }
 
-/// Auto-close paired delimiters across general Windows apps. Off by default.
-static AUTO_BRACKET: AtomicBool = AtomicBool::new(false);
-
-pub fn auto_bracket() -> bool {
-    AUTO_BRACKET.load(Ordering::Relaxed)
-}
-
 /// Wave 1: enable Liquid-Ink / audio click; starts the worker on first use.
 pub fn set_wave1_feedback(ink: bool, audio: bool) {
     righttype::feedback::set_liquid_ink(ink);
@@ -2769,10 +2759,6 @@ fn feedback_switch(pw: impl FnOnce() -> bool) {
         return;
     }
     righttype::feedback::dispatch(righttype::feedback::FeedbackKind::LanguageSwitch, "", "", pw());
-}
-
-pub fn set_auto_bracket(on: bool) {
-    AUTO_BRACKET.store(on, Ordering::Relaxed);
 }
 
 /// Chat apps added in the config (see `righttype::per_app::is_chat_app`).
@@ -3348,7 +3334,6 @@ fn caret_may_have_moved() {
         st.recent.clear();
         st.offers.clear();
         st.live_hint = None;
-        st.bracket_tracker.reset();
         st.reversal_buffer.clear();
         live
     });
@@ -4991,7 +4976,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.offers.clear();
-            st.bracket_tracker.reset();
             st.reversal_buffer.clear();
         });
         ghost_forget();
@@ -5010,7 +4994,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             st.offers.clear();
             st.live_hint = None;
             st.recent.clear();
-            st.bracket_tracker.reset();
             st.reversal_buffer.clear();
         });
         ghost_forget();
@@ -5302,7 +5285,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 let mut st = s.borrow_mut();
                 st.recent.clear();
                 st.offers.clear();
-                st.bracket_tracker.reset();
             });
             ghost_forget();
             if remembers_lines() {
@@ -5363,85 +5345,9 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         crate::stats::ledger_change(cause, Outcome::Kept, Outcome::BackspacedOver);
     }
 
-    // Smart Auto-Bracket & Paired Delimiters (Opt-In, suppressed in code editors and programming domain).
-    let auto_bracket_active = auto_bracket() && {
-        let domain = ENGINE.with(|e| e.borrow().domain.current_domain());
-        STATE.with(|s| {
-            let st = s.borrow();
-            let exe = st.app_exe.as_deref().unwrap_or("");
-            !righttype::code::should_suppress_auto_bracket(domain, exe)
-        })
-    };
-
     let reversal_layout = policy::flip_layout_id(layout_id(layout))
         .map(righttype::reversal::Layout::from)
         .unwrap_or(righttype::reversal::Layout::English);
-
-    if auto_bracket_active && !repeat && !is_down(VK_CONTROL) && !is_down(VK_MENU) {
-        // 1. Cross-layout physical key overtype (e.g. Thai Kedmanee Shift+VK_0 for closing paren)
-        let physical_overtype_close = STATE.with(|s| {
-            s.borrow_mut().bracket_tracker.on_physical_overtype(vk, shift)
-        });
-        if let Some(close_ch) = physical_overtype_close {
-            STATE.with(|s| {
-                let mut st = s.borrow_mut();
-                st.buf.clear();
-                st.mark = TokenMark::Plain;
-                st.reversal_buffer.push(close_ch, reversal_layout);
-                st.lexical_tracker.observe_char(close_ch);
-            });
-            inject::inject_skip_over();
-            return true;
-        }
-
-        // 2. Symmetric Backspace delete between empty pair (|)
-        if key == Key::Backspace {
-            let empty_pair = STATE.with(|s| s.borrow_mut().bracket_tracker.on_backspace());
-            if empty_pair {
-                STATE.with(|s| {
-                    let mut st = s.borrow_mut();
-                    st.buf.clear();
-                    st.mark = TokenMark::Plain;
-                    st.reversal_buffer.pop();
-                });
-                inject::inject_symmetric_backspace();
-                return true;
-            }
-        }
-
-        // 3. Opening pair injection or smart overtype
-        if let Key::Char(c) = key {
-            let action = STATE.with(|s| s.borrow_mut().bracket_tracker.on_char(c));
-            match action {
-                righttype::bracket::BracketAction::InjectPair { close } => {
-                    STATE.with(|s| {
-                        let mut st = s.borrow_mut();
-                        st.buf.clear();
-                        st.mark = TokenMark::Plain;
-                        st.lexical_tracker.observe_char(c);
-                        st.reversal_buffer.push(c, reversal_layout);
-                    });
-                    inject::inject_closing_pair(close);
-                    return false; // Physical opening key passes through to app
-                }
-                righttype::bracket::BracketAction::SkipOver => {
-                    let close_ch = c;
-                    STATE.with(|s| {
-                        let mut st = s.borrow_mut();
-                        st.buf.clear();
-                        st.mark = TokenMark::Plain;
-                        st.reversal_buffer.push(close_ch, reversal_layout);
-                        st.lexical_tracker.observe_char(close_ch);
-                    });
-                    inject::inject_skip_over();
-                    return true; // Swallow key
-                }
-                righttype::bracket::BracketAction::None => {}
-            }
-        }
-    } else if !auto_bracket_active && matches!(key, Key::Char(_) | Key::Backspace | Key::Boundary) {
-        STATE.with(|s| s.borrow_mut().bracket_tracker.reset());
-    }
 
     // Drive the buffer; only a boundary can return a completed word.
     let completed = STATE.with(|s| {
@@ -5469,7 +5375,6 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             }
             Key::Reset => {
                 st.lexical_tracker.reset();
-                st.bracket_tracker.reset();
                 st.reversal_buffer.clear();
             }
         }
@@ -8770,7 +8675,6 @@ unsafe fn sync_context() -> (zeroize::Zeroizing<Vec<char>>, HKL) {
             st.recent.clear();
             st.offers.clear();
             st.live_hint = None;
-            st.bracket_tracker.reset();
             st.reversal_buffer.clear();
             ghost_tail_forget();
             st.last_hwnd = hwnd_i;
@@ -9152,28 +9056,6 @@ mod tests {
             assert!(state.undo.is_none());
             assert!(state.pending_hkl.is_none());
         });
-    }
-
-    #[test]
-    fn auto_bracket_toggle_and_state_wiring() {
-        super::set_auto_bracket(false);
-        assert!(!super::auto_bracket());
-
-        super::set_auto_bracket(true);
-        assert!(super::auto_bracket());
-
-        STATE.with(|s| {
-            let mut st = s.borrow_mut();
-            st.bracket_tracker.reset();
-            assert_eq!(st.bracket_tracker.depth(), 0);
-            let action = st.bracket_tracker.on_char('(');
-            assert_eq!(action, righttype::bracket::BracketAction::InjectPair { close: ')' });
-            assert_eq!(st.bracket_tracker.depth(), 1);
-            st.bracket_tracker.reset();
-            assert_eq!(st.bracket_tracker.depth(), 0);
-        });
-
-        super::set_auto_bracket(false);
     }
 
     #[test]

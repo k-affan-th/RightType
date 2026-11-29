@@ -96,9 +96,9 @@ pub struct Config {
     /// The typist's snippets (trigger → text, and which keyboard).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snippets: Vec<SnippetConfig>,
-    /// Auto-close paired delimiters ((), [], {}, "", '') across general Windows apps.
-    /// Disabled by default (Opt-In). Suppressed automatically in code editors.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Legacy auto-bracket option kept readable from older `config.toml` files; never written.
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
     pub auto_bracket: bool,
     /// Wave 1: Liquid-Ink caret morph on corrections. Opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -379,7 +379,6 @@ pub fn apply(cfg: &Config) {
     hook::set_fixes_hyphens(cfg.fix_hyphens);
     hook::set_live_typing(cfg.live_typing);
     hook::set_live_typing_in_editors(cfg.live_typing_in_editors);
-    hook::set_auto_bracket(cfg.auto_bracket);
     hook::set_wave1_feedback(cfg.enable_liquid_ink, cfg.enable_audio_click);
     righttype::feedback::set_offer_sound(cfg.offer_sound);
     righttype::liquid_ink::set_style(righttype::liquid_ink::InkStyle::parse(
@@ -694,7 +693,7 @@ pub fn snapshot() -> Config {
         fix_hyphens: hook::fixes_hyphens(),
         live_typing: hook::live_typing(),
         live_typing_in_editors: hook::live_typing_in_editors(),
-        auto_bracket: hook::auto_bracket(),
+        auto_bracket: false,
         enable_liquid_ink: righttype::feedback::liquid_ink(),
         liquid_ink_style: match righttype::liquid_ink::style() {
             righttype::liquid_ink::InkStyle::Underline => String::new(),
@@ -948,15 +947,11 @@ thai_layout = \"pattachote\"
     }
 
     #[test]
-    fn auto_bracket_serializes_and_deserializes_when_enabled() {
-        let cfg = Config {
-            auto_bracket: true,
-            ..Default::default()
-        };
-        let encoded = toml::to_string(&cfg).unwrap();
-        assert!(encoded.contains("auto_bracket = true"));
-        let decoded: Config = toml::from_str(&encoded).unwrap();
+    fn legacy_auto_bracket_is_read_without_error_and_omitted_on_save() {
+        let decoded: Config = toml::from_str("auto_bracket = true\n").unwrap();
         assert!(decoded.auto_bracket);
+        let encoded = toml::to_string(&decoded).unwrap();
+        assert!(!encoded.contains("auto_bracket"));
     }
 
     #[test]
