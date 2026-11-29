@@ -12,7 +12,6 @@
 #     righttype.nuspec
 #     tools/
 #       chocolateyInstall.ps1
-#       chocolateyUninstall.ps1
 
 param(
     [Parameter(Mandatory)][string]$Version,
@@ -85,11 +84,10 @@ if (-not $shaX64) {
 
 # Stage package directory
 $packageDir = Join-Path $Out "package"
+if (Test-Path $packageDir) { Remove-Item -Recurse -Force $packageDir }
 $toolsDir = Join-Path $packageDir "tools"
 
-if (-not (Test-Path $toolsDir)) {
-    New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
-}
+New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
 
 $templateDir = Join-Path $PSScriptRoot "choco"
 $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -103,10 +101,6 @@ $nuspecContent = $nuspecTemplate.Replace("__VERSION__", $Version).Replace("__SHA
 $installTemplate = Get-Content (Join-Path $templateDir "tools/chocolateyInstall.ps1.template") -Raw -Encoding utf8
 $installContent = $installTemplate.Replace("__VERSION__", $Version).Replace("__SHA256_X64__", $shaX64)
 [IO.File]::WriteAllText((Join-Path $toolsDir "chocolateyInstall.ps1"), $installContent, $utf8)
-
-# 3. tools/chocolateyUninstall.ps1
-$uninstallPath = Join-Path $templateDir "tools/chocolateyUninstall.ps1"
-Copy-Item $uninstallPath (Join-Path $toolsDir "chocolateyUninstall.ps1") -Force
 
 Write-Host "Chocolatey package files staged in $packageDir"
 Get-ChildItem -Recurse $packageDir | Format-Table FullName, Length -AutoSize

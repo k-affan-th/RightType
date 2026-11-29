@@ -448,7 +448,6 @@ $chocoPkgDir = Join-Path $chocoDist "package"
 $nuspecFile = Join-Path $chocoPkgDir "righttype.nuspec"
 $toolsDir = Join-Path $chocoPkgDir "tools"
 $installPs1 = Join-Path $toolsDir "chocolateyInstall.ps1"
-$uninstallPs1 = Join-Path $toolsDir "chocolateyUninstall.ps1"
 $nupkgFile = Join-Path $chocoDist "righttype.$Version.nupkg"
 
 # Check 1: nuspec XML and metadata
@@ -483,16 +482,18 @@ if (-not (Test-Path $nuspecFile)) {
 
 # Check 2: Tools directory and staged files
 $toolsExist = $true
-foreach ($t in @($installPs1, $uninstallPs1)) {
-    if (-not (Test-Path $t)) {
-        $chocoErrors.Add("Missing tools file: $([System.IO.Path]::GetFileName($t))")
-        $toolsExist = $false
-        $chocoPass = $false
-    }
+if (-not (Test-Path $installPs1)) {
+    $chocoErrors.Add("Missing tools file: chocolateyInstall.ps1")
+    $toolsExist = $false
+    $chocoPass = $false
+}
+if (Test-Path (Join-Path $toolsDir "chocolateyUninstall.ps1")) {
+    $chocoErrors.Add("Redundant chocolateyUninstall.ps1 should not be staged (rely on Chocolatey AutoUninstaller)")
+    $chocoPass = $false
 }
 
 if ($toolsExist) {
-    Write-CheckOk "All tools files exist (Install, Uninstall)"
+    Write-CheckOk "tools/chocolateyInstall.ps1 exists (using Chocolatey AutoUninstaller)"
 
     # Check 3: chocolateyInstall.ps1 silent args and checksum
     $instScript = Get-Content $installPs1 -Raw -Encoding utf8
@@ -528,16 +529,6 @@ if ($toolsExist) {
         $chocoErrors.Add("chocolateyInstall.ps1 missing valid 64-char hex checksum")
         $chocoPass = $false
     }
-
-    # Check 4: chocolateyUninstall.ps1 has silent args
-    $uninstScript = Get-Content $uninstallPs1 -Raw -Encoding utf8
-    if ($uninstScript -notmatch "/VERYSILENT" -or $uninstScript -notmatch "/NORESTART") {
-        $chocoErrors.Add("chocolateyUninstall.ps1 missing silent uninstaller arguments")
-        $chocoPass = $false
-    } else {
-        Write-CheckOk "chocolateyUninstall.ps1 uninstaller script verified"
-    }
-
 
     $chocoNotes.Add("tools & silent args verified")
 }
