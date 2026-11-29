@@ -78,7 +78,6 @@ const WORDS_TAB_SNIPPETS: usize = 1;
 const WORDS_TAB_APPS: usize = 2;
 
 const SEARCH_MAX_RESULTS: usize = 12;
-const STAGE_ANIM_MS: u64 = 1250;
 
 /// Sidebar entries in top-to-bottom order and their group headings.
 const NAV: [(T, u8, char); 8] = [
@@ -417,10 +416,18 @@ struct StageAnim {
 thread_local! {
     static HEALTH: RefCell<Vec<crate::health::Check>> = const { RefCell::new(Vec::new()) };
     static PAINT_CACHE: RefCell<PaintCache> = RefCell::new(PaintCache::default());
-    /// Device-pixel client rectangle of the Hero Preview stage on Page 2.
-    static HERO_STAGE_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
     /// Active 144 Hz Hero Preview animation state.
     static HERO_STAGE_ANIM: RefCell<Option<StageAnim>> = const { RefCell::new(None) };
+}
+
+fn hero_stage_rc96() -> Option<(i32, i32, i32, i32)> {
+    PAINT_CACHE.with(|c| {
+        c.borrow()
+            .bands
+            .iter()
+            .find(|b| b.kind == BandKind::Figure && b.tag == FIG_PREVIEW)
+            .map(|b| b.rc)
+    })
 }
 
 struct Ids {
@@ -2089,7 +2096,11 @@ fn open_on(page: u8, tab: Option<usize>) {
                 PAINT_CACHE.with(|c| {
                     c.borrow_mut().preview_flipped = active;
                 });
-                ui::redraw_all(win.surface.hwnd);
+                if let Some(rc96) = hero_stage_rc96() {
+                    win.surface.repaint_canvas_band_96(rc96);
+                } else {
+                    ui::redraw_all(win.surface.hwnd);
+                }
             }
         }
     });
@@ -2141,32 +2152,27 @@ fn open_on(page: u8, tab: Option<usize>) {
 
     let weak = Rc::downgrade(&win);
     win.surface.on_vsync_frame(move || {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
         let Some(win) = weak.upgrade() else {
             return false;
         };
         if win.surface.page() != PAGE_CURSOR {
             return false;
         }
+        let hidden_or_min = unsafe {
+            !IsWindowVisible(win.surface.hwnd).as_bool()
+                || IsIconic(win.surface.hwnd).as_bool()
+        };
+        if hidden_or_min {
+            return false;
+        }
         let still = HERO_STAGE_ANIM.with(|a| {
-            let mut slot = a.borrow_mut();
-            let Some(anim) = *slot else {
-                return false;
-            };
-            if anim.started.elapsed().as_millis() as u64 >= STAGE_ANIM_MS {
-                *slot = None;
-                false
-            } else {
-                true
-            }
+            a.borrow().is_some_and(|anim| {
+                anim.style.is_some() && crate::overlay::client_animation_on()
+            })
         });
-        if let Some(stage_rc) = HERO_STAGE_RECT.with(|r| r.get()) {
-            unsafe {
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
-                    win.surface.hwnd,
-                    Some(&stage_rc),
-                    false,
-                );
-            }
+        if let Some(rc96) = hero_stage_rc96() {
+            win.surface.repaint_canvas_band_96(rc96);
         }
         still
     });
@@ -2210,9 +2216,6 @@ fn open_on(page: u8, tab: Option<usize>) {
     let weak = Rc::downgrade(&win);
     let raw =
         nwg::bind_raw_event_handler(&win.window.handle, 0x5254_0016, move |_h, msg, w, l| {
-            const WM_MOVE: u32 = 0x0003;
-            const WM_SIZE: u32 = 0x0005;
-            const WM_MOUSEWHEEL: u32 = 0x020A;
             if msg == hook::WM_HOTKEY_CAPTURED {
                 if let Some(win) = weak.upgrade() {
                     captured(&win);
@@ -2270,8 +2273,6 @@ fn open_on(page: u8, tab: Option<usize>) {
                     }
                 }
                 return Some(0);
-            } else if matches!(msg, WM_MOVE | WM_SIZE | WM_MOUSEWHEEL) && win_has_page_cursor(&weak) {
-                HERO_STAGE_RECT.with(|c| c.set(None));
             }
             None
         })
@@ -2284,11 +2285,6 @@ fn open_on(page: u8, tab: Option<usize>) {
 
 thread_local! {
     static TOUR_TARGET_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
-}
-
-fn win_has_page_cursor(weak: &std::rc::Weak<SettingsWindow>) -> bool {
-    weak.upgrade()
-        .is_some_and(|w| w.surface.page() == PAGE_CURSOR)
 }
 
 fn tour_target_controls(ids: &Ids, page: u8, tab: Option<usize>, slot: u8) -> Vec<u16> {
@@ -3729,25 +3725,24 @@ fn arm_or_confirm_clear(win: &SettingsWindow, id: u16) -> bool {
     false
 }
 
-fn start_hero_stage_anim(win: &SettingsWindow) {
-    let style = righttype::feedback::liquid_ink().then(righttype::liquid_ink::style);
+fn start_hero_stage_with(win: &SettingsWindow, style: Option<InkStyle>) {
     HERO_STAGE_ANIM.with(|a| {
         *a.borrow_mut() = Some(StageAnim {
             style,
             started: std::time::Instant::now(),
         });
     });
+    if let Some(rc96) = hero_stage_rc96() {
+        win.surface.repaint_canvas_band_96(rc96);
+    }
     if style.is_some() && crate::overlay::client_animation_on() {
         win.surface.request_vsync();
-    } else if let Some(rc) = HERO_STAGE_RECT.with(|r| r.get()) {
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
-                win.surface.hwnd,
-                Some(&rc),
-                false,
-            );
-        }
     }
+}
+
+fn start_hero_stage_anim(win: &SettingsWindow) {
+    let style = righttype::feedback::liquid_ink().then(righttype::liquid_ink::style);
+    start_hero_stage_with(win, style);
 }
 
 // --------------------------------------------------------- Sync state -> UI
@@ -5677,7 +5672,7 @@ fn go_to(win: &SettingsWindow, page: u8) {
         win.surface.set_checked(*nav, NAV[i].1 == active);
     }
     if page != PAGE_CURSOR {
-        HERO_STAGE_RECT.with(|r| r.set(None));
+        cancel_preview();
     }
     win.surface.prepare_page(page);
     if page == PAGE_TOOLS {
@@ -5705,7 +5700,6 @@ fn finish(win: &Rc<SettingsWindow>) {
     hook::set_passthrough_hwnds(&[]);
     hook::set_sandbox_hwnds(&[]);
     PAINT_CACHE.with(|c| *c.borrow_mut() = PaintCache::default());
-    HERO_STAGE_RECT.with(|c| c.set(None));
     TOUR_TARGET_RECT.with(|c| c.set(None));
     win.surface.detach();
     if let Some(h) = win.handler.borrow_mut().take() {
@@ -5861,7 +5855,6 @@ fn paint_preview_stage(g: &Gfx, hdc: HDC, rc: RECT, _client: RECT, flipped: bool
     use windows::Win32::Graphics::Gdi::{
         DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     };
-    HERO_STAGE_RECT.with(|c| c.set(Some(rc)));
     let hc = ui::is_high_contrast();
     let host_p = pal();
     let stage_dark = if hc { ui::is_dark() } else { ui::is_dark() ^ flipped };
@@ -6201,23 +6194,7 @@ fn next_offer_style(style: overlay::OfferStyle) -> overlay::OfferStyle {
 
 /// Replay `style` inside the embedded 144 Hz Direct2D Hero Preview stage.
 fn preview_ink_in_stage(win: &SettingsWindow, style: InkStyle) {
-    HERO_STAGE_ANIM.with(|a| {
-        *a.borrow_mut() = Some(StageAnim {
-            style: Some(style),
-            started: std::time::Instant::now(),
-        });
-    });
-    if crate::overlay::client_animation_on() {
-        win.surface.request_vsync();
-    } else if let Some(rc) = HERO_STAGE_RECT.with(|r| r.get()) {
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
-                win.surface.hwnd,
-                Some(&rc),
-                false,
-            );
-        }
-    }
+    start_hero_stage_with(win, Some(style));
 }
 
 // --------------------------------------------------------- Unit Tests

@@ -2770,6 +2770,23 @@ pub fn paint_stage_effect(
                 }
             }
         }
+        Some(InkStyle::Chip) => {
+            canvas.draw_text(
+                sample_after,
+                word_x,
+                word_top,
+                word_w + 4.0,
+                line_h,
+                font_px,
+                FontFace::BodyBold,
+                dim_col,
+                85,
+                Align::Left,
+                VAlign::Center,
+                false,
+                false,
+            );
+        }
         _ => {
             canvas.draw_text(
                 sample_after,
@@ -2839,11 +2856,11 @@ pub fn paint_stage_effect(
             }
         }
         Some(InkStyle::Chip) => {
-            let local = cyc % 1200;
-            let prog = (local as f32 / 140.0).clamp(0.0, 1.0);
+            let local = cyc % 1300;
+            let prog = (local as f32 / 260.0).clamp(0.0, 1.0);
             let frame = morph_animation_frame(prog);
-            let fade = if local > 850 {
-                1.0 - ((local - 850) as f32 / 350.0).clamp(0.0, 1.0)
+            let fade = if local > 800 {
+                1.0 - ((local - 800) as f32 / 420.0).clamp(0.0, 1.0)
             } else {
                 1.0
             };

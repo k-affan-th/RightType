@@ -2964,6 +2964,122 @@ impl Surface {
         self.canvas_cache_dirty.set(true);
     }
 
+    /// Incrementally re-render a single `rc96` band (window 96-DPI coords) into
+    /// `canvas_cache` and repaint only that dirty strip on `scroll_canvas` synchronously.
+    pub fn repaint_canvas_band_96(&self, rc96: (i32, i32, i32, i32)) {
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let (cw, ch) = (client.right - client.left, client.bottom - client.top);
+        if cw <= 0 || ch <= 0 {
+            return;
+        }
+        let dpi = self.dpi.get().max(1);
+        DPI.store(dpi, Ordering::Relaxed);
+
+        if let Some(canvas) = self.canvas_hwnd() {
+            let mut canvas_rc = RECT::default();
+            unsafe {
+                let _ = GetClientRect(canvas, &mut canvas_rc);
+            }
+            let (can_w, can_h) = (
+                canvas_rc.right - canvas_rc.left,
+                canvas_rc.bottom - canvas_rc.top,
+            );
+            if can_w <= 0 || can_h <= 0 {
+                return;
+            }
+            let pane_left = px_at(self.scroll_pane_x.get(), dpi).clamp(0, cw);
+            let (x96, y96, w96, h96) = rc96;
+            let cx0 = (px_at(x96, dpi) - pane_left).clamp(0, can_w);
+            let cx1 = (px_at(x96 + w96, dpi) - pane_left).clamp(cx0, can_w);
+            let cy0 = px_at(y96, dpi).clamp(0, can_h);
+            let cy1 = px_at(y96 + h96, dpi).clamp(cy0, can_h);
+            if cx1 <= cx0 || cy1 <= cy0 {
+                return;
+            }
+            let eff_scroll = -self.canvas_y_dev();
+            if cy1 <= eff_scroll || cy0 >= eff_scroll + ch {
+                return;
+            }
+            unsafe {
+                let screen = windows::Win32::Graphics::Gdi::GetDC(canvas);
+                if screen.is_invalid() {
+                    return;
+                }
+                let cmem = self.ensure_canvas_cache(screen, client, pane_left, can_w, can_h);
+                let mem = self.ensure_backbuf(screen, cw, ch);
+                if !cmem.is_invalid() && !mem.is_invalid() {
+                    let sub_h = (cy1 - cy0).min(ch);
+                    let vis_rc = RECT {
+                        left: pane_left + cx0,
+                        top: 0,
+                        right: (pane_left + cx1).min(cw),
+                        bottom: sub_h,
+                    };
+                    let _ = SelectClipRgn(mem, None);
+                    let _ = IntersectClipRect(
+                        mem,
+                        vis_rc.left,
+                        vis_rc.top,
+                        vis_rc.right,
+                        vis_rc.bottom,
+                    );
+                    if let Some(g) = Gfx::new(mem) {
+                        fill(mem, vis_rc, pal().surface);
+                        let _guard = PaintGuard::enter(self.hwnd, cy0, vis_rc);
+                        (self.painter)(&g, mem, client, self.page.get());
+                    }
+                    let _ = SelectClipRgn(mem, None);
+                    let _ = BitBlt(
+                        cmem,
+                        cx0,
+                        cy0,
+                        cx1 - cx0,
+                        sub_h,
+                        mem,
+                        pane_left + cx0,
+                        0,
+                        SRCCOPY,
+                    );
+                }
+                windows::Win32::Graphics::Gdi::ReleaseDC(canvas, screen);
+                let dirty = RECT {
+                    left: cx0,
+                    top: cy0,
+                    right: cx1,
+                    bottom: cy1,
+                };
+                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                    canvas,
+                    Some(&dirty),
+                    None,
+                    windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                        | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                );
+            }
+        } else {
+            let (x96, y96, w96, h96) = rc96;
+            let eff_scroll = -self.canvas_y_dev();
+            let rc = RECT {
+                left: px_at(x96, dpi),
+                top: px_at(y96, dpi) - eff_scroll,
+                right: px_at(x96 + w96, dpi),
+                bottom: px_at(y96 + h96, dpi) - eff_scroll,
+            };
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                    self.hwnd,
+                    Some(&rc),
+                    None,
+                    windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                        | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                );
+            }
+        }
+    }
+
     /// Release the cached full-canvas backdrop, if allocated.
     fn free_canvas_cache(&self) {
         let (mem, bmp, old, _, _) =
