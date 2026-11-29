@@ -1604,7 +1604,7 @@ fn open_on(page: u8, tab: Option<usize>) {
     let tip_onchain = s.segment("Bitcoin", false, (0, 0, 100, 32), p.inset, hp);
     let tip_desc = s.label(tr(T::SponsorPpDesc), TextStyle::Small, (0, 0, 400, 22), pane_bg, hp);
     let tip_address = s.label(
-        &address_lines(PROMPTPAY_DISPLAY),
+        PROMPTPAY_DISPLAY,
         TextStyle::SmallMiddle,
         (0, 0, 320, 36),
         p.inset,
@@ -3875,15 +3875,15 @@ fn sync(win: &SettingsWindow) {
     s.set_checked(ids.tip_onchain, net == 2);
     match net {
         0 => {
-            s.set_text(ids.tip_address, &address_lines(PROMPTPAY_DISPLAY));
+            s.set_text(ids.tip_address, PROMPTPAY_DISPLAY);
             s.set_text(ids.tip_desc, tr(T::SponsorPpDesc));
         }
         1 => {
-            s.set_text(ids.tip_address, &address_lines(BTC_LIGHTNING));
+            s.set_text(ids.tip_address, BTC_LIGHTNING);
             s.set_text(ids.tip_desc, tr(T::SponsorLnDesc));
         }
         _ => {
-            s.set_text(ids.tip_address, &address_lines(BTC_MAINNET));
+            s.set_text(ids.tip_address, BTC_MAINNET);
             s.set_text(ids.tip_desc, tr(T::SponsorBtcDesc));
         }
     }
@@ -5355,31 +5355,33 @@ fn open_releases_page() {
     }
 }
 
-fn draw_qr(hdc: HDC, x0: i32, y0: i32, size: i32, matrix: &[u64; 33]) {
+fn draw_qr(g: &Gfx, x0: i32, y0: i32, size: i32, matrix: &[u64; 33]) {
     let cell = ((size * 78) / 100) / 33;
     let cell = cell.max(1);
     let qr_w = cell * 33;
     let pad = (size - qr_w) / 2;
-    unsafe {
-        let brush = windows::Win32::Graphics::Gdi::CreateSolidBrush(
-            windows::Win32::Foundation::COLORREF(0x00000000),
-        );
-        for (r, &row) in matrix.iter().enumerate() {
-            for c in 0..33 {
-                if (row & (1 << c)) != 0 {
-                    let rx = x0 + pad + c * cell;
-                    let ry = y0 + pad + r as i32 * cell;
-                    let rc = RECT {
-                        left: rx,
-                        top: ry,
-                        right: rx + cell,
-                        bottom: ry + cell,
-                    };
-                    windows::Win32::Graphics::Gdi::FillRect(hdc, &rc, brush);
-                }
+    for (r, &row) in matrix.iter().enumerate() {
+        let ry = y0 + pad + r as i32 * cell;
+        let mut c = 0;
+        while c < 33 {
+            if (row & (1u64 << c)) == 0 {
+                c += 1;
+                continue;
             }
+            let start = c;
+            while c < 33 && (row & (1u64 << c)) != 0 {
+                c += 1;
+            }
+            g.fill_rect(
+                RECT {
+                    left: x0 + pad + start * cell,
+                    top: ry,
+                    right: x0 + pad + c * cell,
+                    bottom: ry + cell,
+                },
+                0x0000_0000,
+            );
         }
-        let _ = windows::Win32::Graphics::Gdi::DeleteObject(brush);
     }
 }
 
@@ -5405,18 +5407,6 @@ fn pick_file(win: &SettingsWindow, save: bool) -> Option<std::path::PathBuf> {
         path.set_extension("txt");
     }
     Some(path)
-}
-
-fn address_lines(addr: &str) -> String {
-    const ONE_LINE: usize = 34;
-    let n = addr.chars().count();
-    if n <= ONE_LINE {
-        return addr.to_string();
-    }
-    let cut = n.div_ceil(2);
-    let first: String = addr.chars().take(cut).collect();
-    let rest: String = addr.chars().skip(cut).collect();
-    format!("{first}\n{rest}")
 }
 
 fn pick_folder(win: &SettingsWindow) -> Option<std::path::PathBuf> {
@@ -5746,7 +5736,7 @@ fn paint(g: &Gfx, hdc: HDC, client: RECT, _page: u8) {
                                     1 => &QR_LIGHTNING,
                                     _ => &QR_BITCOIN,
                                 };
-                                draw_qr(hdc, qx, qy, sz, qr_matrix);
+                                draw_qr(g, qx, qy, sz, qr_matrix);
                             }
                         }
                     }
