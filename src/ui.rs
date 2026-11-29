@@ -4209,7 +4209,6 @@ impl Surface {
     }
 
     fn on_vsync(&self) {
-        self.vsync_pending.store(false, Ordering::Release);
         let now = std::time::Instant::now();
         let dt = self
             .vsync_last
@@ -4429,6 +4428,7 @@ impl Surface {
             }
         }
 
+        self.vsync_pending.store(false, Ordering::Release);
         if !any_active {
             self.stop_vsync();
         }
@@ -4999,6 +4999,7 @@ impl Surface {
         if let Some(canvas) = self.canvas_hwnd() {
             unsafe {
                 if cy != prev_cy {
+                    let dy = cy - prev_cy;
                     let _ = SetWindowPos(
                         canvas,
                         None,
@@ -5008,9 +5009,50 @@ impl Surface {
                         0,
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
                     );
+                    let viewport = self.scroll_viewport.get();
+                    if !viewport.0.is_null() {
+                        let mut vp_rc = RECT::default();
+                        let _ = GetClientRect(viewport, &mut vp_rc);
+                        let vp_w = vp_rc.right - vp_rc.left;
+                        let vp_h = vp_rc.bottom - vp_rc.top;
+                        if vp_w > 0 && vp_h > 0 {
+                            let pad = 2;
+                            let exposed = if dy.abs() >= vp_h {
+                                None
+                            } else if dy > 0 {
+                                Some(RECT {
+                                    left: 0,
+                                    top: 0,
+                                    right: vp_w,
+                                    bottom: (dy + pad).min(vp_h),
+                                })
+                            } else {
+                                Some(RECT {
+                                    left: 0,
+                                    top: (vp_h + dy - pad).max(0),
+                                    right: vp_w,
+                                    bottom: vp_h,
+                                })
+                            };
+                            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                                viewport,
+                                exposed.as_ref().map(|r| r as *const RECT),
+                                None,
+                                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                                    | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN
+                                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                            );
+                        }
+                    }
                 }
                 if new_dev != prev_scroll || cy != prev_cy {
-                    let _ = InvalidateRect(self.hwnd, Some(&bar_rc), false);
+                    let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                        self.hwnd,
+                        Some(&bar_rc),
+                        None,
+                        windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                            | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                    );
                 }
             }
         } else {
