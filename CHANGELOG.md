@@ -2,6 +2,17 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.7.1] - 2026-12-01
+
+### Added
+
+- **Thai Start Menu search-alias launcher**: Ships a tiny zero-dependency launcher (`righttype-launcher`, packaged as `righttype พรเ้ะะัยำ ฑรเ้ะธัยำ อมัีรร่แย ไรท์ไทป์.exe`) for Inno Setup, winget, Chocolatey, and Portable ZIP so Windows 11 Start Menu finds RightType when typed in Thai (`ไรท์ไทป์`) or on a Thai keyboard by mistake (`พรเ้ะะัยำ`, `ฑรเ้ะธัยำ`, `อมัีรร่แย`) even before RightType is running, while keeping the Start Menu display name cleanly `RightType` and running the process as `righttype.exe`.
+- **First-run "Start with Windows" toggle**: Added a `Start with Windows` (`เปิดพร้อม Windows`) switch card to the first-run Welcome window — pre-selected on fresh Microsoft Store / MSIX installs to opt into `StartupTask` on first launch and synced with real Windows startup state.
+
+### Improved
+
+- **UTF-16 Start Menu shortcut creation in `install.ps1`**: Replaced `WScript.Shell` with native `IShellLinkW` + `IPersistFile` so portable installs handle Thai Unicode target paths reliably on any Windows locale.
+
 ## [2.7.0] - 2026-11-29
 
 ### Added
