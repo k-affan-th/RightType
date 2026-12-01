@@ -1,4 +1,4 @@
-# Write the Scoop manifest for a release: righttype.json for a Scoop bucket.
+﻿# Write the Scoop manifest for a release: righttype.json for a Scoop bucket.
 #
 # SHA-256 hashes are resolved from local portable zip files if present,
 # falling back to dist/SHA256.txt or the remote GitHub release SHA256.txt.
@@ -104,6 +104,8 @@ $manifest = [ordered]@{
         }
     }
     bin          = "righttype.exe"
+    # Scoop creates Start Menu shortcuts via WScript.Shell, which rejects Thai
+    # Unicode characters in TargetPath on non-Thai Windows locales.
     shortcuts    = @(
         , @("righttype.exe", "RightType")
     )

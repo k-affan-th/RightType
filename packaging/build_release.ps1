@@ -1,4 +1,4 @@
-# Build the release artifact set: exe + portable zip (+ Inno setup if ISCC exists).
+﻿# Build the release artifact set: exe + portable zip (+ Inno setup if ISCC exists).
 # Usage: pwsh -File packaging\build_release.ps1 [-Arch x64|arm64]
 #
 # x64 (the default) is built for the machine's own target; arm64 is
@@ -34,6 +34,7 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $stage = Join-Path $dist "RightType-$ver-$Arch-portable"
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "$root\$exeDir\righttype.exe" $stage -Force
+Copy-Item "$root\$exeDir\righttype-launcher.exe" (Join-Path $stage "righttype พรเ้ะะัยำ ฑรเ้ะธัยำ อมัีรร่แย ไรท์ไทป์.exe") -Force
 Copy-Item "$root\packaging\install.ps1" $stage -Force
 Copy-Item "$root\packaging\uninstall.ps1" $stage -Force
 Copy-Item "$root\README.md" $stage -Force

@@ -48,7 +48,14 @@ struct Layout {
     btn_h: i32,
     keys_y: i32,
     rows: usize,
+    startup_y: Option<i32>,
+    startup_h: i32,
+    foot_y: i32,
     height: i32,
+}
+
+fn default_startup_checked(already_enabled: bool, packaged: bool) -> bool {
+    already_enabled || packaged
 }
 
 fn layout(first_run: bool) -> Layout {
@@ -69,6 +76,9 @@ fn layout(first_run: bool) -> Layout {
         let field_h = scale_text(38, ts).max(38);
         let keys_y = field_y + field_h + scale_text(78, ts).max(78);
         let rows = 4;
+        let startup_y = keys_y + rows as i32 * row + 8 + 12;
+        let startup_h = scale_text(64, ts).max(64);
+        let foot_y = startup_y + startup_h + 14;
         Layout {
             w,
             cw,
@@ -83,11 +93,15 @@ fn layout(first_run: bool) -> Layout {
             btn_h,
             keys_y,
             rows,
-            height: keys_y + rows as i32 * row + 8 + 56 + btn_h + 36,
+            startup_y: Some(startup_y),
+            startup_h,
+            foot_y,
+            height: foot_y + 56 + btn_h + 28,
         }
     } else {
         let keys_y = scale_text(84, ts.min(125)).max(84);
         let rows = hotkey_rows().len();
+        let foot_y = keys_y + rows as i32 * row + 8 + 20;
         Layout {
             w,
             cw,
@@ -102,7 +116,10 @@ fn layout(first_run: bool) -> Layout {
             btn_h,
             keys_y,
             rows,
-            height: keys_y + rows as i32 * row + 8 + 56 + btn_h + 24,
+            startup_y: None,
+            startup_h: 0,
+            foot_y,
+            height: foot_y + 36 + btn_h + 24,
         }
     }
 }
@@ -110,6 +127,10 @@ fn layout(first_run: bool) -> Layout {
 /// Show the welcome/help window. `first_run` picks the introduction; closing
 /// it then records that onboarding is done.
 pub fn show(first_run: bool) {
+    show_inner(first_run, None);
+}
+
+fn show_inner(first_run: bool, startup_choice: Option<bool>) {
     let started = std::time::Instant::now();
     if first_run && hook::mode() != hook::Mode::Auto {
         // A fresh install starts in Auto, so the try-it box below fixes the
@@ -242,7 +263,23 @@ pub fn show(first_run: bool) {
         );
         rows.push((id, Action::ALL[i], label, keys));
     }
-    let foot_y = lay.keys_y + lay.rows as i32 * lay.row + 8 + 20;
+    let mut startup_toggle = None;
+    if let Some(sy) = lay.startup_y {
+        let id = s.toggle_icon(
+            tr(T::RowStartup),
+            tr(T::SubStartup),
+            icons::START_WITH_WINDOWS,
+            (X + 4, sy + 4, lay.cw - 8, lay.startup_h - 8),
+            p.surface,
+            0,
+        );
+        let initial = startup_choice.unwrap_or_else(|| {
+            default_startup_checked(crate::startup::is_enabled(), crate::startup::is_packaged())
+        });
+        s.set_checked(id, initial);
+        startup_toggle = Some(id);
+    }
+    let foot_y = lay.foot_y;
     let mode = tr(match hook::mode() {
         hook::Mode::Auto => T::ModeAuto,
         hook::Mode::Suggest => T::ModeSuggest,
@@ -311,9 +348,13 @@ pub fn show(first_run: bool) {
     win.surface.on_click(move |id| {
         let Some(win) = weak.upgrade() else { return };
         if id == start {
-            finish(&win, first_run, false);
+            finish(&win, first_run, false, startup_toggle);
         } else if Some(id) == tour_btn {
-            finish(&win, first_run, true);
+            finish(&win, first_run, true, startup_toggle);
+        } else if Some(id) == startup_toggle {
+            let wanted = win.surface.checked(id);
+            crate::startup::set_enabled(wanted);
+            win.surface.set_checked(id, crate::startup::is_enabled());
         } else if Some(id) == lang_en || Some(id) == lang_th {
             let lang = if Some(id) == lang_th {
                 righttype::i18n::Lang::Th
@@ -321,11 +362,12 @@ pub fn show(first_run: bool) {
                 righttype::i18n::Lang::En
             };
             if lang != righttype::i18n::lang() {
+                let cur_startup = startup_toggle.map(|sid| win.surface.checked(sid));
                 config::set_language(Some(lang));
                 config::persist();
                 // Every string changes: rebuild the window in the new language.
                 close(&win);
-                show(first_run);
+                show_inner(first_run, cur_startup);
             }
         }
     });
@@ -355,7 +397,7 @@ pub fn show(first_run: bool) {
     let win_h = win.clone();
     let handler = nwg::full_bind_event_handler(&win.window.handle, move |evt, _data, handle| {
         if matches!(evt, nwg::Event::OnWindowClose) && handle == win_h.window.handle {
-            finish(&win_h, first_run, false);
+            finish(&win_h, first_run, false, startup_toggle);
         } else if matches!(evt, nwg::Event::OnTimerTick) {
             let Some((edit, result)) = live else { return };
             let s = &win_h.surface;
@@ -415,8 +457,13 @@ pub fn show(first_run: bool) {
 /// Close the window and record that onboarding is done. On a first run,
 /// either start the tour, or say where RightType went: it has no window of its
 /// own, so without a word it would look like nothing happened.
-fn finish(win: &Rc<Welcome>, first_run: bool, tour: bool) {
+fn finish(win: &Rc<Welcome>, first_run: bool, tour: bool, startup_toggle: Option<u16>) {
     if first_run {
+        if let Some(sid) = startup_toggle {
+            if win.surface.checked(sid) && !crate::startup::is_enabled() {
+                crate::startup::set_enabled(true);
+            }
+        }
         config::mark_onboarded();
         // Save what the welcome window set up (a fresh install starts in Auto).
         config::persist();
@@ -462,5 +509,37 @@ fn paint(g: &Gfx, hdc: HDC, _rc: RECT, lay: &Layout) {
     card(g, rect(X, lay.keys_y, lay.cw, lay.rows as i32 * lay.row + 8));
     for i in 1..lay.rows as i32 {
         divider(hdc, X + 16, lay.keys_y + 4 + i * lay.row - 1, lay.cw - 32);
+    }
+    if let Some(sy) = lay.startup_y {
+        card(g, rect(X, sy, lay.cw, lay.startup_h));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_startup_checked_covers_packaged_and_win32_cases() {
+        assert!(!default_startup_checked(false, false));
+        assert!(default_startup_checked(true, false));
+        assert!(default_startup_checked(false, true));
+        assert!(default_startup_checked(true, true));
+    }
+
+    #[test]
+    fn first_run_layout_places_startup_card_between_hotkeys_and_footer() {
+        let first = layout(true);
+        let sy = first.startup_y.expect("first run must reserve startup card");
+        let hotkeys_bottom = first.keys_y + first.rows as i32 * first.row + 8;
+        assert!(sy > hotkeys_bottom);
+        assert!(first.startup_h >= 64);
+        assert!(first.foot_y > sy + first.startup_h);
+        assert!(first.height > first.foot_y + first.btn_h);
+
+        let help = layout(false);
+        assert!(help.startup_y.is_none());
+        assert_eq!(help.startup_h, 0);
+        assert!(help.height > help.foot_y + help.btn_h);
     }
 }

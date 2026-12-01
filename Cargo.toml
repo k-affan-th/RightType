@@ -6,6 +6,7 @@ name = "righttype"
 version = "2.7.0"
 edition = "2021"
 rust-version = "1.75"
+default-run = "righttype"
 description = "Fix wrong-keyboard-layout Thai/English typing — a modern, safe Rust successor to RightLang"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -28,6 +29,13 @@ test = true
 [[bin]]
 name = "righttype"
 path = "src/main.rs"
+
+# Tiny Start Menu search-alias launcher: packaged under a filename with Thai
+# wrong-layout/transliteration keywords so Windows 11 Start Menu indexes them
+# in System.Keywords while keeping the shortcut display name cleanly "RightType".
+[[bin]]
+name = "righttype-launcher"
+path = "src/bin/launcher.rs"
 
 [dependencies]
 zeroize = "1"
