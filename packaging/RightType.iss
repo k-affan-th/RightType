@@ -6,7 +6,7 @@
 
 #define MyAppName "RightType"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.7.0"
+  #define MyAppVersion "2.7.1"
 #endif
 #define MyAppExe "righttype.exe"
 #define MyAppLauncherSrc "righttype-launcher.exe"
