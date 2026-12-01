@@ -38,7 +38,7 @@ unsafe fn open(sam: REG_SAM_FLAGS) -> Option<HKEY> {
 const TASK_ID: &str = "RightTypeStartup";
 
 /// True when running with package identity (installed from the MSIX / Store).
-fn is_packaged() -> bool {
+pub fn is_packaged() -> bool {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
     use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;

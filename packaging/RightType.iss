@@ -9,6 +9,11 @@
   #define MyAppVersion "2.7.0"
 #endif
 #define MyAppExe "righttype.exe"
+#define MyAppLauncherSrc "righttype-launcher.exe"
+; Filename carries Thai wrong-layout (Kedmanee/Pattachote) + transliteration
+; keywords so Windows 11 Start Menu indexes them in System.Keywords while the
+; shortcut itself displays cleanly as "RightType".
+#define MyAppLauncherExe "righttype พรเ้ะะัยำ ฑรเ้ะธัยำ อมัีรร่แย ไรท์ไทป์.exe"
 ; x64 (default) or arm64; build_release.ps1 -Arch passes it, with where the exe is.
 #ifndef Arch
   #define Arch "x64"
@@ -64,11 +69,12 @@ th.Launch=เปิด RightType เลย
 
 [Files]
 Source: "..\{#ExeDir}\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\{#ExeDir}\{#MyAppLauncherSrc}"; DestDir: "{app}"; DestName: "{#MyAppLauncherExe}"; Flags: ignoreversion
 ; The embedded interface typeface (IBM Plex Sans Thai) is SIL OFL: ship its licence.
 Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}"; DestName: "FONT-LICENSE-OFL.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\RightType"; Filename: "{app}\{#MyAppExe}"
+Name: "{autoprograms}\RightType"; Filename: "{app}\{#MyAppLauncherExe}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExe}"
 Name: "{autodesktop}\RightType"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [Tasks]
