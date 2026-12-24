@@ -64,13 +64,13 @@ down; the full guide is in [docs/GUIDE.md](docs/GUIDE.md).*
    (ไฟล์ยังไม่ได้ลงลายเซ็นดิจิทัล จึงขึ้นคำเตือนนี้ทุกครั้ง) ไม่ต้องใช้สิทธิ์ admin
 3. RightType อยู่ที่มุมขวาล่างของจอ (ไอคอน **Aก**) คลิกเพื่อเปิดเมนูและหน้าตั้งค่า
 
-**ติดตั้งจากที่อื่นก็ได้** (สถานะ ณ 2 พ.ย. 2026)
+**ติดตั้งจากที่อื่นก็ได้** (สถานะ ณ 24 ธ.ค. 2026)
 
 | ช่องทาง | สถานะ | วิธี |
 | --- | --- | --- |
 | Microsoft Store | พร้อมใช้ | [เปิดหน้า RightType ใน Store](https://apps.microsoft.com/detail/9P0XS6XQLMNC) |
 | Scoop | พร้อมใช้ | `scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket` แล้ว `scoop install righttype` |
-| winget | รอ Microsoft ตรวจ | ยังติดตั้งด้วย `winget install` ไม่ได้ |
+| winget | พร้อมใช้ | `winget install k-affan-th.RightType` |
 | Chocolatey | รอผู้ดูแลตรวจ | ยังติดตั้งด้วย `choco install` ไม่ได้ |
 
 เลขรุ่นของแต่ละช่องทางอาจไม่เท่ากัน เพราะแต่ละที่อนุมัติไม่พร้อมกัน ดูรุ่นล่าสุดได้ที่

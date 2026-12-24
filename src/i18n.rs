@@ -633,6 +633,13 @@ texts! {
     BtnAddWord => "Add", "เพิ่ม";
     LearnedPickFirst => "Select a word in the list first.", "เลือกคำในรายการก่อน";
     HeadRememberedLines => "Remembered lines", "บรรทัดที่จำไว้";
+    HeadVocabPacks => "Built-in word packs", "คลังคำศัพท์เฉพาะทาง";
+    RowVocabMedical => "Medicine and drugs", "ยาและการแพทย์";
+    SubVocabMedical => "Drug names (EN/TH), conditions, procedures and lab terms (HbA1c, eGFR, CBC).", "ชื่อยาไทย-อังกฤษ ชื่อโรค หัตถการ และค่าแล็บคลินิก (HbA1c, eGFR, CBC)";
+    RowVocabChemistry => "Chemistry and lab", "เคมีและห้องแล็บ";
+    SubVocabChemistry => "Chemical formulas (NaOH, HCl, CaCO3), solvents, reagents and lab methods.", "สูตรเคมี (NaOH, HCl, CaCO3) ชื่อสารเคมี รีเอเจนต์ และวิธีวิเคราะห์แล็บ";
+    RowVocabTech => "Tech and programming", "ไอทีและโค้ด";
+    SubVocabTech => "Languages, frameworks, developer tools, AI models and shell commands.", "ภาษาโปรแกรม เฟรมเวิร์ก เครื่องมือนักพัฒนา ชื่อรุ่น AI และคำสั่งเทอร์มินัล";
     RowRememberLines => "Remember lines I type often", "จำบรรทัดที่พิมพ์บ่อย";
     SubRememberLinesShort => "Offers the rest of a line you type often; Tab takes it.", "เสนอส่วนที่เหลือของบรรทัดที่พิมพ์บ่อย กด Tab เพื่อเติม";
     SubRememberLines => "Off by default. A line of 10 to 120 characters typed three times is saved in phrases.txt on this PC only; typing its first six characters offers the rest for Tab. Password fields, terminals, wallets, secrets and 4+ digit runs are never observed.", "ปิดไว้เป็นค่าเริ่มต้น บรรทัดยาว 10–120 ตัวอักษรที่พิมพ์ซ้ำ 3 ครั้งจะบันทึกใน phrases.txt บนเครื่องนี้เท่านั้น พิมพ์ 6 ตัวแรกจะเสนอส่วนที่เหลือให้กด Tab เติม ไม่เก็บจากช่องรหัสผ่าน เทอร์มินัล กระเป๋าคริปโต รหัสลับ หรือตัวเลขติดกัน 4 หลักขึ้นไป";
@@ -725,7 +732,7 @@ texts! {
     TourD1Title => "What it never does", "สิ่งที่ไม่ทำเด็ดขาด";
     TourD1Body => "Nothing you type is written to disk or sent anywhere. Passwords, terminals and wallets are left alone.", "ไม่บันทึกสิ่งที่พิมพ์ลงดิสก์และไม่ส่งไปที่ไหน ช่องรหัสผ่าน เทอร์มินัล และกระเป๋าคริปโตจะถูกเว้นไว้";
     TourD2Title => "Updates only when you ask", "อัปเดตเมื่อคุณสั่งเท่านั้น";
-    TourD2Body => "Check for updates opens the download page in your browser. RightType itself never goes online.", "ปุ่มตรวจสอบอัปเดตเปิดหน้าดาวน์โหลดในเบราว์เซอร์ ตัวแอปไม่เชื่อมต่ออินเทอร์เน็ตเอง";
+    TourD2Body => "Check for updates opens Microsoft Store, runs winget, or opens the download page in your browser depending on how you installed it. RightType itself never goes online.", "ปุ่มตรวจสอบอัปเดตจะเปิด Microsoft Store, เรียก winget หรือเปิดหน้าดาวน์โหลดในเบราว์เซอร์ตามช่องทางที่ติดตั้ง ตัวแอปไม่เชื่อมต่ออินเทอร์เน็ตเอง";
 
     // Fix text window.
     FixTitle => "RightType · Fix text", "RightType · ซ่อมข้อความ";

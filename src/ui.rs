@@ -5280,6 +5280,81 @@ impl Surface {
         }
     }
 
+    /// Immediately cancel any in-flight page-entrance glide animation and
+    /// place the scroll canvas at its final resting Y coordinate.
+    pub fn settle_page_enter(&self) {
+        *self.page_enter_spring.borrow_mut() = None;
+        self.page_enter_dev.set(0);
+        if self.canvas_hwnd().is_some() {
+            self.sync_scroll_pane();
+        }
+    }
+
+    /// True if `id` exists, belongs to the currently active page (or chrome),
+    /// and is not hidden inside a collapsed section/tab.
+    pub fn is_control_visible(&self, id: u16) -> bool {
+        let cur_page = self.page.get();
+        self.controls
+            .borrow()
+            .iter()
+            .any(|c| c.id == id && !c.hidden && self.is_control_on_page(c, cur_page))
+    }
+
+    /// Screen-space bounding rectangle of the clipped scroll viewport, if enabled.
+    pub fn scroll_viewport_screen_rect(&self) -> Option<RECT> {
+        let vp = self.scroll_viewport.get();
+        if vp.0.is_null() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(vp, &mut rc).is_ok() }
+            && rc.right > rc.left
+            && rc.bottom > rc.top
+        {
+            Some(rc)
+        } else {
+            None
+        }
+    }
+
+    /// Scroll the shown page so the full vertical band covering all visible
+    /// controls in `ids` fits comfortably in view.
+    pub fn scroll_controls_into_view(&self, ids: &[u16]) {
+        let cur_page = self.page.get();
+        let mut band: Option<(i32, i32)> = None;
+        for c in self.controls.borrow().iter() {
+            if !c.hidden && c.page != 0 && self.is_control_on_page(c, cur_page) && ids.contains(&c.id)
+            {
+                let top = c.rc96.1;
+                let bot = c.rc96.1 + c.rc96.3;
+                band = Some(match band {
+                    None => (top, bot),
+                    Some((bt, bb)) => (bt.min(top), bb.max(bot)),
+                });
+            }
+        }
+        let Some((min_y96, max_bot96)) = band else {
+            return;
+        };
+        let mut rc = RECT::default();
+        let vp = self.scroll_viewport.get();
+        unsafe {
+            let target_hwnd = if !vp.0.is_null() { vp } else { self.hwnd };
+            let _ = GetClientRect(target_hwnd, &mut rc);
+        }
+        let dpi = self.dpi.get().max(1);
+        let band_top = px_at(min_y96, dpi);
+        let band_bot = px_at(max_bot96, dpi);
+        let view_h = rc.bottom - rc.top;
+        let view_top = self.scroll_dev.get();
+        let margin_dev = px_at(24, dpi);
+        if let Some(target) = righttype::ui_layout::scroll_target_for_band(
+            band_top, band_bot, view_top, view_h, margin_dev,
+        ) {
+            self.scroll_to(target);
+        }
+    }
+
     fn scroll_thumb_rect(&self, rc: RECT) -> Option<(RECT, i32, i32)> {
         let max_dev = self.max_scroll_dev();
         if max_dev <= 0 {

@@ -1035,3 +1035,39 @@ fn collect_hidden(items: &[StackItem], out: &mut Vec<u16>) {
         }
     }
 }
+
+/// Compute the target scroll offset needed to show `[band_top, band_bottom]`
+/// within a viewport of height `view_h` currently scrolled to `view_top`,
+/// leaving `margin` padding around the band. Returns `None` if already visible.
+pub fn scroll_target_for_band(
+    band_top: i32,
+    band_bottom: i32,
+    view_top: i32,
+    view_h: i32,
+    margin: i32,
+) -> Option<i32> {
+    let band_h = (band_bottom - band_top).max(0);
+    let m = margin.max(0);
+    if band_h + 2 * m >= view_h {
+        Some(band_top - m)
+    } else if band_top - m < view_top {
+        Some(band_top - m)
+    } else if band_bottom + m > view_top + view_h {
+        Some(band_bottom + m - view_h)
+    } else {
+        None
+    }
+}
+
+/// Clip axis-aligned rectangle `(left, top, right, bottom)` to `bounds`.
+/// Returns `None` when the intersection is empty.
+pub fn clip_ltrb(
+    rc: (i32, i32, i32, i32),
+    bounds: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let left = rc.0.max(bounds.0);
+    let top = rc.1.max(bounds.1);
+    let right = rc.2.min(bounds.2);
+    let bottom = rc.3.min(bounds.3);
+    (right > left && bottom > top).then_some((left, top, right, bottom))
+}

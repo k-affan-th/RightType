@@ -15,6 +15,7 @@ use righttype::i18n::{tr, trf, T};
 use righttype::ui_layout;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -299,7 +300,6 @@ thread_local! {
 /// Begin `chapter` (opening Settings if it is not open).
 pub fn start(chapter: Chapter) {
     end();
-    crate::settings::open();
     ui::refresh();
     let started = std::time::Instant::now();
     let (cw, ch) = callout_dims();
@@ -448,7 +448,7 @@ pub(crate) fn go_to(i: usize) {
         end();
         return;
     };
-    let over = window_rect(settings);
+    let over = frame_rect(settings);
     TOUR.with(|t| {
         if let Some(r) = t.borrow().as_ref() {
             if let Some(dim) = &r.dim {
@@ -514,11 +514,31 @@ pub(crate) fn go_to(i: usize) {
 // ------------------------------------------------------------------- helpers
 
 fn find_settings() -> Option<HWND> {
+    if let Some(hwnd) = crate::settings::hwnd() {
+        return Some(hwnd);
+    }
     let title: Vec<u16> = format!("{}\0", tr(T::SettingsTitle))
         .encode_utf16()
         .collect();
     let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) }.ok()?;
     (!hwnd.0.is_null()).then_some(hwnd)
+}
+
+fn frame_rect(hwnd: HWND) -> RECT {
+    let mut rc = RECT::default();
+    let got = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rc as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if got.is_ok() && rc.right > rc.left && rc.bottom > rc.top {
+        rc
+    } else {
+        window_rect(hwnd)
+    }
 }
 
 fn window_rect(hwnd: HWND) -> RECT {

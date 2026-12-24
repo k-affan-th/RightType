@@ -18,7 +18,7 @@
 //! mistakes 28 of 6,574 for compounds while the top 30,000 mistakes 5, all rare
 //! words that the Thai dictionary itself still claims first.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::dict::{self, Dictionary};
@@ -50,6 +50,7 @@ fn core() -> &'static Dictionary {
 pub fn warm() {
     let _ = core().has_extension("warm");
     let _ = dict::english().has_extension("warm");
+    dict::warm_active_packs();
     let _ = dict::thai().has_extension("warm");
 }
 
@@ -122,15 +123,30 @@ pub fn is_word(token: &str, en: &Dictionary) -> bool {
     en.contains(token) || is_compound(token)
 }
 
-/// A bundled technical term in exactly its usual casing (`PyThaiNLP`,
-/// `RoBERTa`, `LoRA`) — see `assets/tech_terms.txt`. Exact casing is what
-/// makes a mixed-case reading safe to trust: Thai typed on the Thai layout
-/// produces arbitrary capitals, but not these particular ones.
+/// A bundled exact-case term (`PyThaiNLP`, `RoBERTa`, `NaOH`, `HbA1c`) from
+/// whichever domain vocabulary packs are currently enabled (`tech`, `medical`,
+/// `chemistry`). Exact casing is what makes a mixed-case reading safe to trust:
+/// Thai typed on the Thai layout produces arbitrary capitals, but not these
+/// particular ones.
 pub fn is_tech_term(token: &str) -> bool {
-    static TERMS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    static TERMS: OnceLock<HashMap<&'static str, u8>> = OnceLock::new();
+    let active = dict::active_packs() as u8;
     TERMS
-        .get_or_init(|| dict::tech_terms().collect())
-        .contains(token)
+        .get_or_init(|| {
+            let mut m: HashMap<&'static str, u8> = HashMap::new();
+            for (iter_term, tag) in dict::tech_terms_only()
+                .map(|t| (t, dict::PACK_TECH as u8))
+                .chain(dict::medical_notation().map(|t| (t, dict::PACK_MEDICAL as u8)))
+                .chain(dict::chem_formulas().map(|t| (t, dict::PACK_CHEMISTRY as u8)))
+            {
+                m.entry(iter_term)
+                    .and_modify(|b| *b |= tag)
+                    .or_insert(tag);
+            }
+            m
+        })
+        .get(token)
+        .is_some_and(|&bits| (bits & active) != 0)
 }
 
 /// One of the 1,000 most frequent English words (lower case).

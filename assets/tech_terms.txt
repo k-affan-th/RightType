@@ -10,22 +10,6 @@
 # (`false_positive_audit --check`) fails if an addition makes Thai typed on the
 # English layout stop coming back.
 
-# Chemistry, laboratory methods and clinical notation
-NaCl
-qPCR
-HbA1c
-SpO2
-CH3OH
-ECG
-FTIR
-SiO2
-TiO2
-LC-MS
-QTc
-Cmax
-eGFR
-Linnaeus
-
 # Statistics, engineering and economics
 p-value
 F1-score
@@ -41,8 +25,15 @@ open-ended
 # Research models and author names
 BioBERT
 Vaswani
+DeepSeek
+PromptPay
+Midjourney
+Perplexity
+Ollama
+vLLM
 
 # Academic prose, taxonomy and legal terminology
+Linnaeus
 coli
 decidendi
 dictum

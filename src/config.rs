@@ -204,6 +204,10 @@ pub struct Config {
     /// Use Shift+Left selection instead of Backspaces on verified live edits
     /// in Chromium browsers and Claude (kill switch; on by default).
     pub chromium_select_edit: bool,
+    /// Disabled built-in vocabulary packs (`"tech"`, `"medical"`, `"chemistry"`).
+    /// Empty (default) means all bundled packs are enabled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_vocab_packs: Vec<String>,
 }
 
 /// One snippet as saved.
@@ -308,6 +312,7 @@ impl Default for Config {
             offer_sound: true,
             sync_settings: false,
             chromium_select_edit: true,
+            disabled_vocab_packs: Vec::new(),
         }
     }
 }
@@ -434,6 +439,9 @@ pub fn apply(cfg: &Config) {
         std::sync::atomic::Ordering::Relaxed,
     );
     crate::inject::set_chromium_select_edit(cfg.chromium_select_edit);
+    righttype::dict::set_active_packs(righttype::dict::packs_from_disabled(
+        cfg.disabled_vocab_packs.iter().map(String::as_str),
+    ));
     crate::habits::set_enabled(cfg.predict_layout);
     righttype::layout::set_thai_variant(match cfg.thai_layout.as_deref() {
         Some("pattachote") => righttype::layout::ThaiVariant::Pattachote,
@@ -488,6 +496,8 @@ struct Shared {
     thai_layout: Option<String>,
     #[serde(default)]
     app_keyboards: BTreeMap<String, String>,
+    #[serde(default)]
+    disabled_vocab_packs: Vec<String>,
 }
 
 impl Shared {
@@ -507,6 +517,7 @@ impl Shared {
             language: cfg.language.clone(),
             thai_layout: cfg.thai_layout.clone(),
             app_keyboards: cfg.app_keyboards.clone(),
+            disabled_vocab_packs: cfg.disabled_vocab_packs.clone(),
         }
     }
 
@@ -525,6 +536,7 @@ impl Shared {
         cfg.language = self.language;
         cfg.thai_layout = self.thai_layout;
         cfg.app_keyboards = self.app_keyboards;
+        cfg.disabled_vocab_packs = self.disabled_vocab_packs;
     }
 }
 
@@ -736,6 +748,7 @@ pub fn snapshot() -> Config {
             .map(|(scan, ext)| scan | if *ext { 0x100 } else { 0 })
             .collect(),
         sync_settings: SYNC_SETTINGS.load(std::sync::atomic::Ordering::Relaxed),
+        disabled_vocab_packs: righttype::dict::disabled_pack_names(righttype::dict::active_packs()),
         snippets: hook::snippets()
             .into_iter()
             .map(|s| SnippetConfig {

@@ -7,21 +7,104 @@
 //! took the dictionaries' heap from 10.2 MB to about 6
 //! (`examples/startup_cost.rs`, docs/TYPING_BENCHMARK.md).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{OnceLock, RwLock};
+
+/// Source bit for base bundled words that are always active.
+const SOURCE_BASE: u8 = 1 << 7;
+
+#[inline(always)]
+fn active_source_mask() -> u8 {
+    SOURCE_BASE | (active_packs() as u8)
+}
+
+/// Built-in domain vocabulary pack: programming languages, frameworks, AI models,
+/// developer tools, and shell commands (`assets/tech_terms.txt`).
+pub const PACK_TECH: u32 = 1 << 0;
+/// Built-in domain vocabulary pack: drug names (EN/TH), medical/clinical terms,
+/// and biomedical lab notation (`assets/drug_names_*.txt`, `assets/medical_*.txt`).
+pub const PACK_MEDICAL: u32 = 1 << 1;
+/// Built-in domain vocabulary pack: chemical formulas, solvents, reagents, and
+/// analytical chemistry notation (`assets/chem_*.txt`).
+pub const PACK_CHEMISTRY: u32 = 1 << 2;
+/// Bitmask with every built-in vocabulary pack enabled.
+pub const PACKS_ALL: u32 = PACK_TECH | PACK_MEDICAL | PACK_CHEMISTRY;
+
+static ACTIVE_PACKS: AtomicU32 = AtomicU32::new(PACKS_ALL);
+
+/// Bitmask of currently active built-in vocabulary packs (lock-free).
+#[inline(always)]
+pub fn active_packs() -> u32 {
+    ACTIVE_PACKS.load(Ordering::Relaxed)
+}
+
+/// Replace the active built-in vocabulary pack bitmask.
+pub fn set_active_packs(mask: u32) {
+    ACTIVE_PACKS.store(mask & PACKS_ALL, Ordering::Release);
+}
+
+/// Return whether `pack` is currently enabled.
+#[inline(always)]
+pub fn pack_enabled(pack: u32) -> bool {
+    (active_packs() & pack) != 0
+}
+
+/// Enable or disable one or more built-in vocabulary pack bits atomically.
+pub fn set_pack_enabled(pack: u32, on: bool) {
+    let bits = pack & PACKS_ALL;
+    if on {
+        ACTIVE_PACKS.fetch_or(bits, Ordering::AcqRel);
+    } else {
+        ACTIVE_PACKS.fetch_and(!bits, Ordering::AcqRel);
+    }
+}
+
+/// Compute an active pack bitmask from saved disabled pack names
+/// (`"tech"`, `"medical"`, `"chemistry"`). Unknown names are ignored.
+pub fn packs_from_disabled<'a>(disabled: impl IntoIterator<Item = &'a str>) -> u32 {
+    let mut mask = PACKS_ALL;
+    for name in disabled {
+        let lower = name.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "tech" => mask &= !PACK_TECH,
+            "medical" => mask &= !PACK_MEDICAL,
+            "chemistry" => mask &= !PACK_CHEMISTRY,
+            _ => {}
+        }
+    }
+    mask
+}
+
+/// Canonical names of packs currently disabled in `mask`.
+pub fn disabled_pack_names(mask: u32) -> Vec<String> {
+    let mut out = Vec::new();
+    for (bit, name) in [
+        (PACK_TECH, "tech"),
+        (PACK_MEDICAL, "medical"),
+        (PACK_CHEMISTRY, "chemistry"),
+    ] {
+        if (mask & bit) == 0 {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
 
 /// A set of known words for one language, normalized for case-insensitive lookup.
 ///
-/// Alongside the membership set it keeps the same words sorted, so it can also
-/// answer *"could this token still grow into a word?"* — the question the live
-/// correction path has to ask before it may destroy an in-flight token.
+/// Alongside the membership map (word -> source bitmask for base and toggleable
+/// domain packs) it keeps the same words sorted, so it can answer *"could this
+/// token still grow into a word?"* with a single binary search and check
+/// membership with a single hash probe regardless of how many packs are active.
 pub struct Dictionary {
-    words: HashSet<&'static str>,
+    /// Bundled word -> source bitmask (`SOURCE_BASE` and/or `PACK_* as u8`).
+    words: HashMap<&'static str, u8>,
     /// Built on first prefix query only. Membership never needs it, and only
     /// the English list is ever asked for continuations, so the Thai list never
     /// pays for an index nobody reads — which matters against the resident-memory
     /// target in `docs/archive/PLAN.md`.
-    sorted: OnceLock<Vec<&'static str>>,
+    sorted: OnceLock<Vec<(&'static str, u8)>>,
     /// Words the user taught at runtime (auto-learn). Kept apart from the
     /// bundled list so they can be forgotten wholesale and so the sorted
     /// prefix index never has to be rebuilt; the overlay stays small enough
@@ -58,27 +141,67 @@ impl Dictionary {
     }
 
     fn from_keys(keys: impl Iterator<Item = &'static str>) -> Self {
+        let mut words = HashMap::new();
+        for k in keys {
+            if !k.is_empty() {
+                words.insert(k, SOURCE_BASE);
+            }
+        }
         Self {
-            words: keys.filter(|s| !s.is_empty()).collect(),
+            words,
             sorted: OnceLock::new(),
             overlay: RwLock::new(HashSet::new()),
         }
     }
 
-    /// Is `word` a known word (case-insensitive)? Learned words count.
+    fn from_static_tagged(iter: impl IntoIterator<Item = (&'static str, u8)>) -> Self {
+        let mut words: HashMap<&'static str, u8> = HashMap::new();
+        for (raw, tag) in iter {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let key: &'static str = if t.chars().any(char::is_uppercase) {
+                if let Some((&existing, bits)) = words
+                    .get_key_value(normalize(t).as_str())
+                {
+                    let _ = bits;
+                    words.entry(existing).and_modify(|b| *b |= tag);
+                    continue;
+                }
+                &*Box::leak(normalize(t).into_boxed_str())
+            } else {
+                t
+            };
+            words.entry(key).and_modify(|b| *b |= tag).or_insert(tag);
+        }
+        Self {
+            words,
+            sorted: OnceLock::new(),
+            overlay: RwLock::new(HashSet::new()),
+        }
+    }
+
+    #[inline(always)]
+    fn contains_bundled_active(&self, key: &str) -> bool {
+        let mask = active_source_mask();
+        self.words.get(key).is_some_and(|&bits| (bits & mask) != 0)
+    }
+
+    /// Is `word` a known word (case-insensitive)? Learned words and enabled packs count.
     pub fn contains(&self, word: &str) -> bool {
         with_normalized(word, |key| !key.is_empty() && self.contains_normalized(key))
     }
 
     /// Lookup for callers that already have a trimmed, lowercase token.
     pub(crate) fn contains_normalized(&self, key: &str) -> bool {
-        self.words.contains(key) || self.overlay_contains(key)
+        self.contains_bundled_active(key) || self.overlay_contains(key)
     }
 
     /// Teach this dictionary a word at runtime. Returns `true` if it was new.
     pub fn learn(&self, word: &str) -> bool {
         let key = normalize(word);
-        if key.is_empty() || self.words.contains(key.as_str()) {
+        if key.is_empty() || self.contains_bundled_active(key.as_str()) {
             return false;
         }
         self.overlay
@@ -118,12 +241,13 @@ impl Dictionary {
             if prefix.is_empty() {
                 return false;
             }
+            let mask = active_source_mask();
             let sorted = self.sorted();
-            let from = sorted.partition_point(|w| *w < prefix);
+            let from = sorted.partition_point(|&(w, _)| w < prefix);
             sorted[from..]
                 .iter()
-                .take_while(|w| w.starts_with(prefix))
-                .any(|w| *w != prefix)
+                .take_while(|&&(w, _)| w.starts_with(prefix))
+                .any(|&(w, bits)| w != prefix && (bits & mask) != 0)
                 || self.overlay.read().is_ok_and(|o| {
                     !o.is_empty()
                         && o.iter()
@@ -149,19 +273,21 @@ impl Dictionary {
             return None;
         }
         let need = prefix.chars().count() + at_least;
+        let mask = active_source_mask();
         let sorted = self.sorted();
-        let from = sorted.partition_point(|w| *w < prefix);
+        let from = sorted.partition_point(|&(w, _)| w < prefix);
         let mut unique: Option<&str> = None;
-        if let Some(&first) = sorted.get(from).filter(|w| w.starts_with(prefix)) {
-            // Two or more bundled words match `prefix`: never offer a common
-            // prefix when multiple words remain possible.
-            if sorted.get(from + 1).is_some_and(|w| w.starts_with(prefix)) {
-                return None;
+        for &(w, bits) in sorted[from..].iter().take_while(|&&(w, _)| w.starts_with(prefix)) {
+            if (bits & mask) == 0 {
+                continue;
             }
-            if first.chars().count() < need {
-                return None;
+            if let Some(prev) = unique {
+                if prev != w {
+                    return None;
+                }
+            } else {
+                unique = Some(w);
             }
-            unique = Some(first);
         }
         let Ok(overlay) = self.overlay.try_read() else {
             return None;
@@ -185,11 +311,11 @@ impl Dictionary {
             .map(str::to_string)
     }
 
-    /// The words in order, for prefix questions (built on the first).
-    fn sorted(&self) -> &[&'static str] {
+    /// The words in order with their source bitmasks, for prefix questions.
+    fn sorted(&self) -> &[(&'static str, u8)] {
         self.sorted.get_or_init(|| {
-            let mut v: Vec<&'static str> = self.words.iter().copied().collect();
-            v.sort_unstable();
+            let mut v: Vec<(&'static str, u8)> = self.words.iter().map(|(&w, &b)| (w, b)).collect();
+            v.sort_unstable_by_key(|&(w, _)| w);
             v
         })
     }
@@ -236,25 +362,116 @@ fn with_normalized<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     f(&key)
 }
 
-/// Bundled English dictionary (common words).
+/// Pre-build the sorted prefix index of the bundled English dictionary so the
+/// first keystroke in the low-level hook never pays for initialization.
+pub fn warm_active_packs() {
+    let _ = english().sorted();
+}
+
+/// Bundled English dictionary (base common words, plus toggleable domain packs
+/// stored as source bitmasks in a single `HashMap` for single-probe lookups).
 pub fn english() -> &'static Dictionary {
     static D: OnceLock<Dictionary> = OnceLock::new();
     D.get_or_init(|| {
-        Dictionary::from_static(
+        Dictionary::from_static_tagged(
             include_str!("../assets/en_words.txt")
                 .lines()
-                .chain(tech_terms()),
+                .map(|w| (w, SOURCE_BASE))
+                .chain(tech_terms_only().map(|w| (w, PACK_TECH as u8)))
+                .chain(drug_names_en().map(|w| (w, PACK_MEDICAL as u8)))
+                .chain(medical_en().map(|w| (w, PACK_MEDICAL as u8)))
+                .chain(medical_notation().map(|w| (w, PACK_MEDICAL as u8)))
+                .chain(chem_en().map(|w| (w, PACK_CHEMISTRY as u8)))
+                .chain(chem_formulas().map(|w| (w, PACK_CHEMISTRY as u8))),
         )
     })
 }
 
-/// The bundled technical terms (`assets/tech_terms.txt`) in their usual
-/// casing: programming languages, frameworks, models, products, acronyms.
-pub fn tech_terms() -> impl Iterator<Item = &'static str> {
+/// The bundled English chemistry terms (`assets/chem_en.txt`), lowercase
+/// alphabetic words (length >= 5) missing from the base word lists.
+pub fn chem_en() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/chem_en.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The bundled Thai chemistry terms (`assets/chem_th.txt`), pure Thai script
+/// entries missing from the base word lists.
+pub fn chem_th() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/chem_th.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The bundled English medical/clinical terms (`assets/medical_en.txt`),
+/// lowercase alphabetic words (length >= 5) missing from the base word lists.
+pub fn medical_en() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/medical_en.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The bundled Thai medical/clinical terms (`assets/medical_th.txt`), pure
+/// Thai script entries missing from the base word lists.
+pub fn medical_th() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/medical_th.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// Exact-case clinical, biochemical and biomedical lab notation
+/// (`assets/medical_notation.txt`).
+pub fn medical_notation() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/medical_notation.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// Exact-case chemical formulas and analytical chemistry notation
+/// (`assets/chem_formulas.txt`).
+pub fn chem_formulas() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/chem_formulas.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The bundled English drug names (`assets/drug_names_en.txt`), lowercase
+/// generic and common international/Thai brand names.
+pub fn drug_names_en() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/drug_names_en.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The bundled Thai drug names (`assets/drug_names_th.txt`), transliterated
+/// generic names and common brand/OTC names used in Thailand.
+pub fn drug_names_th() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/drug_names_th.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The bundled technical/programming terms (`assets/tech_terms.txt`) only.
+pub fn tech_terms_only() -> impl Iterator<Item = &'static str> {
     include_str!("../assets/tech_terms.txt")
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// All bundled exact-case terms across Tech, Medical notation, and Chemistry formulas.
+pub fn tech_terms() -> impl Iterator<Item = &'static str> {
+    tech_terms_only()
+        .chain(medical_notation())
+        .chain(chem_formulas())
 }
 
 /// Short English abbreviations and names that are never read back as Thai
@@ -299,10 +516,20 @@ pub fn english_words() -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
-/// Bundled Thai dictionary.
+/// Bundled Thai dictionary (base common words, plus toggleable domain packs
+/// stored as source bitmasks in a single `HashMap` for single-probe lookups).
 pub fn thai() -> &'static Dictionary {
     static D: OnceLock<Dictionary> = OnceLock::new();
-    D.get_or_init(|| Dictionary::from_static(include_str!("../assets/th_words.txt").lines()))
+    D.get_or_init(|| {
+        Dictionary::from_static_tagged(
+            include_str!("../assets/th_words.txt")
+                .lines()
+                .map(|w| (w, SOURCE_BASE))
+                .chain(drug_names_th().map(|w| (w, PACK_MEDICAL as u8)))
+                .chain(medical_th().map(|w| (w, PACK_MEDICAL as u8)))
+                .chain(chem_th().map(|w| (w, PACK_CHEMISTRY as u8))),
+        )
+    })
 }
 
 /// Minimum characters remaining for a long-word completion offer (spec 6.4).
@@ -323,14 +550,17 @@ pub fn completion_for(run: &str, en: &Dictionary, th: &Dictionary) -> Option<Str
             }
             typed += 1;
         }
-        if typed < 3 || th.words.contains(run) {
+        if typed < 3 || th.contains_bundled_active(run) {
             return None;
         }
         let whole = th.sure_completion_normalized(run, MIN_COMPLETION_LEFT)?;
         Some(whole.chars().skip(typed).collect())
     } else if first.is_ascii_lowercase() {
         let typed = run.len();
-        if typed < 3 || !run.bytes().all(|b| b.is_ascii_lowercase()) || en.words.contains(run) {
+        if typed < 3
+            || !run.bytes().all(|b| b.is_ascii_lowercase())
+            || en.contains_bundled_active(run)
+        {
             return None;
         }
         let whole = en.sure_completion_normalized(run, MIN_COMPLETION_LEFT)?;

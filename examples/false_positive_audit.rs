@@ -62,6 +62,7 @@ impl Rng {
 fn main() {
     let check = std::env::args().any(|a| a == "--check");
     let mut failures: Vec<String> = Vec::new();
+    dict::set_active_packs(dict::PACKS_ALL);
     righttype::english::warm();
     let en = dict::english();
     let th = dict::thai();
@@ -69,13 +70,19 @@ fn main() {
         .lines()
         .map(str::trim)
         .filter(|w| !w.is_empty() && !w.starts_with('#'))
+        .chain(dict::drug_names_th())
+        .chain(dict::medical_th())
+        .chain(dict::chem_th())
         .collect();
-    // The bundled technical terms are part of the English dictionary too.
+    // The bundled technical terms, drug names, medical and chemistry terms are part of the English dictionary too.
     let english_words: Vec<&str> = include_str!("../assets/en_words.txt")
         .lines()
         .map(|l| l.split_whitespace().next().unwrap_or(""))
         .filter(|w| !w.is_empty())
         .chain(dict::tech_terms())
+        .chain(dict::drug_names_en())
+        .chain(dict::medical_en())
+        .chain(dict::chem_en())
         .collect();
     let mut rng = Rng(0xC0FF_EE11_2233_4455);
     let dump = std::env::var("AUDIT_DUMP").ok();

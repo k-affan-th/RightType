@@ -159,6 +159,9 @@ const ICON_HELP_HOTKEYS: u16 = 59;
 const ICON_REPORT: u16 = 60;
 const ICON_SPONSOR: u16 = 61;
 const ICON_QR_NOTE: u16 = 62;
+const ICON_VOCAB_MEDICAL: u16 = 63;
+const ICON_VOCAB_CHEMISTRY: u16 = 64;
+const ICON_VOCAB_TECH: u16 = 65;
 const ICON_HEALTH_BASE: u16 = 100;
 
 /// Status pill badge tags for `BandKind::Badge`.
@@ -554,6 +557,10 @@ struct Ids {
     phrases_status: u16,
     phrases_remove: u16,
     phrases_clear: u16,
+    sec_vocab_packs: u16,
+    vocab_medical: MoreRow,
+    vocab_chemistry: MoreRow,
+    vocab_tech: MoreRow,
     // Tab 1: Snippets
     snip_table: u16,
     snip_trigger_lbl: u16,
@@ -794,6 +801,9 @@ const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: T::RowGrave, sub: T::SubGraveShort, keywords: "grave tilde backtick markdown เปลี่ยนภาษา", page: PAGE_SWITCHING, words_tab: None, adv: true, target_id: |i| i.kb_grave.ctl },
     SearchEntry { title: T::NavLearned, sub: T::LearnedIntro, keywords: "learned words import export dictionary คำที่จำ", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_LEARNED), adv: false, target_id: |i| i.learned_word },
     SearchEntry { title: T::HeadRememberedLines, sub: T::SubRememberLinesShort, keywords: "phrases remembered lines วลี บรรทัด", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_LEARNED), adv: false, target_id: |i| i.phrases_table },
+    SearchEntry { title: T::RowVocabMedical, sub: T::SubVocabMedical, keywords: "medicine medical drug pharmacy lab ยา แพทย์ เภสัช คลังคำ", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_LEARNED), adv: false, target_id: |i| i.vocab_medical.ctl },
+    SearchEntry { title: T::RowVocabChemistry, sub: T::SubVocabChemistry, keywords: "chemistry chemical formula reagent lab เคมี สารเคมี สูตรเคมี คลังคำ", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_LEARNED), adv: false, target_id: |i| i.vocab_chemistry.ctl },
+    SearchEntry { title: T::RowVocabTech, sub: T::SubVocabTech, keywords: "tech programming code ai framework shell ไอที โค้ด โปรแกรม คลังคำ", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_LEARNED), adv: false, target_id: |i| i.vocab_tech.ctl },
     SearchEntry { title: T::NavSnippets, sub: T::SnippetsIntro, keywords: "snippet template trigger date macro ข้อความด่วน คำย่อ", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_SNIPPETS), adv: false, target_id: |i| i.snip_trigger },
     SearchEntry { title: T::TabAppsRules, sub: T::AppsIntro, keywords: "apps rules starting keyboard exe exclude ignore built-in แอป โหมด ภาษาเริ่มต้น", page: PAGE_WORDS, words_tab: Some(WORDS_TAB_APPS), adv: false, target_id: |i| i.apps_table },
     SearchEntry { title: T::RowToolClean, sub: T::SubToolClean, keywords: "clean wipe lock keyboard ทำความสะอาด", page: PAGE_TOOLS, words_tab: None, adv: false, target_id: |i| i.tools_clean },
@@ -840,15 +850,32 @@ pub fn open() {
     open_on(PAGE_FIXING, None);
 }
 
+/// Handle of the open settings window, if any.
+pub fn hwnd() -> Option<HWND> {
+    let existing = OPEN.load(Ordering::Acquire);
+    (existing != 0).then_some(HWND(existing as *mut _))
+}
+
 /// Move an open Settings window to `page` (and optional Words sub-tab `tab`),
 /// scroll the target control(s) into view, and return the union screen `RECT`
 /// for Guided Tour highlights.
 pub fn tour_highlight_rect(page: u8, tab: Option<usize>, slot: u8) -> Option<RECT> {
     let page = page.clamp(PAGE_FIXING, PAGE_HELP);
-    open_on(page, tab);
-    let existing = OPEN.load(Ordering::Acquire);
+    let mut existing = OPEN.load(Ordering::Acquire);
     if existing == 0 {
-        return None;
+        open_on(page, tab);
+        existing = OPEN.load(Ordering::Acquire);
+        if existing == 0 {
+            return None;
+        }
+    } else {
+        unsafe {
+            let hwnd = HWND(existing as *mut _);
+            if windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
     let hwnd = HWND(existing as *mut _);
     TOUR_TARGET_RECT.with(|r| r.set(None));
@@ -1413,6 +1440,10 @@ fn open_on(page: u8, tab: Option<usize>) {
     let phrases_status = s.label("", TextStyle::Small, (0, 0, 400, 22), pane_bg, wp);
     let phrases_remove = s.button_icon(tr(T::BtnRemoveApp), icons::REMOVE, false, (0, 0, 100, 30), pane_bg, wp);
     let phrases_clear = s.button_icon(tr(T::BtnClearAll), icons::REMOVE, false, (0, 0, 116, 30), pane_bg, wp);
+    let sec_vocab_packs = s.label(tr(T::HeadVocabPacks), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, wp);
+    let vocab_medical = build_switch_row(s, T::RowVocabMedical, T::SubVocabMedical, None, wp);
+    let vocab_chemistry = build_switch_row(s, T::RowVocabChemistry, T::SubVocabChemistry, None, wp);
+    let vocab_tech = build_switch_row(s, T::RowVocabTech, T::SubVocabTech, None, wp);
 
     // Tab 1: Snippets
     let snip_table = s.table(
@@ -1756,6 +1787,10 @@ fn open_on(page: u8, tab: Option<usize>) {
         phrases_status,
         phrases_remove,
         phrases_clear,
+        sec_vocab_packs,
+        vocab_medical,
+        vocab_chemistry,
+        vocab_tech,
         snip_table,
         snip_trigger_lbl,
         snip_trigger,
@@ -2177,13 +2212,25 @@ fn open_on(page: u8, tab: Option<usize>) {
                     }
                     go_to(&win, target);
                     if l >= 100 {
+                        win.surface.settle_page_enter();
                         let slot = ((l - 100) & 0xFF) as u8;
                         let targets = tour_target_controls(&win.ids, target, tab_sel, slot);
-                        if let Some(&first_id) = targets.first() {
-                            win.surface.scroll_into_view(win.surface.hwnd_of(first_id));
+                        win.surface.scroll_controls_into_view(&targets);
+                        unsafe {
+                            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                                win.surface.hwnd,
+                                None,
+                                None,
+                                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                                    | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN
+                                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                            );
                         }
                         let mut union_rc: Option<RECT> = None;
                         for cid in targets {
+                            if !win.surface.is_control_visible(cid) {
+                                continue;
+                            }
                             let h = win.surface.hwnd_of(cid);
                             let mut rc = RECT::default();
                             if unsafe { GetWindowRect(h, &mut rc).is_ok() }
@@ -2201,7 +2248,23 @@ fn open_on(page: u8, tab: Option<usize>) {
                                 });
                             }
                         }
-                        if let Some(rc) = union_rc {
+                        let clipped = union_rc.and_then(|rc| {
+                            if let Some(vp) = win.surface.scroll_viewport_screen_rect() {
+                                ui_layout::clip_ltrb(
+                                    (rc.left, rc.top, rc.right, rc.bottom),
+                                    (vp.left, vp.top, vp.right, vp.bottom),
+                                )
+                                .map(|(left, top, right, bottom)| RECT {
+                                    left,
+                                    top,
+                                    right,
+                                    bottom,
+                                })
+                            } else {
+                                Some(rc)
+                            }
+                        });
+                        if let Some(rc) = clipped {
                             TOUR_TARGET_RECT.with(|r| r.set(Some(rc)));
                         }
                     }
@@ -2223,30 +2286,90 @@ thread_local! {
 
 fn tour_target_controls(ids: &Ids, page: u8, tab: Option<usize>, slot: u8) -> Vec<u16> {
     match (page, tab, slot) {
-        (PAGE_FIXING, _, 0) => vec![ids.mode_auto, ids.mode_suggest, ids.mode_manual],
-        (PAGE_FIXING, _, 1) => vec![ids.enabled.title, ids.enabled.ctl],
-        (PAGE_KEYBOARD, _, 0) => vec![ids.key_titles[0], ids.key_caps[0], ids.key_buttons[0]],
-        (PAGE_WORDS, Some(WORDS_TAB_SNIPPETS), _) => {
-            vec![ids.snip_trigger, ids.snip_text, ids.snip_save]
+        (PAGE_FIXING, _, 0) => vec![
+            ids.mode_auto,
+            ids.mode_suggest,
+            ids.mode_manual,
+            ids.mode_desc,
+        ],
+        (PAGE_FIXING, _, 1) => {
+            let mut v = vec![ids.enabled.title, ids.enabled.ctl];
+            if let Some(sub) = ids.enabled.sub {
+                v.push(sub);
+            }
+            v
         }
-        (PAGE_WORDS, Some(WORDS_TAB_APPS), _) => {
-            vec![ids.apps_add, ids.apps_browse, ids.apps_remove]
+        (PAGE_KEYBOARD, _, 0) => {
+            let mut v = Vec::new();
+            if let (Some(&t), Some(&c), Some(&b)) = (
+                ids.key_titles.first(),
+                ids.key_caps.first(),
+                ids.key_buttons.first(),
+            ) {
+                v.extend_from_slice(&[t, c, b]);
+            }
+            v
         }
+        (PAGE_WORDS, Some(WORDS_TAB_SNIPPETS), _) => vec![
+            ids.snip_trigger_lbl,
+            ids.snip_trigger,
+            ids.snip_text_lbl,
+            ids.snip_text,
+            ids.snip_new,
+            ids.snip_save,
+            ids.snip_date,
+            ids.snip_remove,
+        ],
+        (PAGE_WORDS, Some(WORDS_TAB_APPS), _) => vec![
+            ids.apps_mode_lbl,
+            ids.app_seg[0],
+            ids.app_seg[4],
+            ids.apps_add,
+            ids.apps_browse,
+            ids.apps_remove,
+        ],
         (PAGE_WORDS, _, _) => vec![
+            ids.learned_word_lbl,
+            ids.learned_word,
             ids.learned_add,
             ids.import_learned,
             ids.export_learned,
+            ids.learned_remove,
             ids.clear_learned,
         ],
         (PAGE_TOOLS, _, 0) => vec![
+            ids.tool_clean_title,
+            ids.tool_clean_sub,
             ids.tools_clean,
+            ids.tool_test_title,
             ids.tools_test,
+            ids.tool_map_title,
             ids.tools_map,
+            ids.tool_practice_title,
+            ids.tool_practice_sub,
             ids.tools_practice,
         ],
-        (PAGE_TOOLS, _, _) => vec![ids.health_summary_title, ids.health_again],
-        (PAGE_PRIVACY, _, 0) => vec![ids.priv1_title, ids.priv2_title, ids.priv3_title],
-        (PAGE_PRIVACY, _, _) => vec![ids.check_updates, ids.link_github],
+        (PAGE_TOOLS, _, _) => vec![
+            ids.health_summary_title,
+            ids.health_summary_sub,
+            ids.health_details_btn,
+            ids.health_again,
+        ],
+        (PAGE_PRIVACY, _, 0) => vec![
+            ids.priv1_title,
+            ids.priv1_sub,
+            ids.priv2_title,
+            ids.priv2_sub,
+            ids.priv3_title,
+            ids.priv3_sub,
+            ids.edit_learned,
+        ],
+        (PAGE_PRIVACY, _, _) => vec![
+            ids.about_ver_title,
+            ids.about_license,
+            ids.check_updates,
+            ids.link_github,
+        ],
         (PAGE_CURSOR, _, _) => vec![ids.effect_menu],
         _ => vec![ids.fixing_title],
     }
@@ -2936,7 +3059,7 @@ fn build_page_stack(
             });
             items.push(StackItem::Gap(8));
 
-            let learned_ids = [
+            let mut learned_ids = vec![
                 ids.learned_table,
                 ids.learned_word_lbl,
                 ids.learned_word,
@@ -2951,7 +3074,15 @@ fn build_page_stack(
                 ids.phrases_status,
                 ids.phrases_remove,
                 ids.phrases_clear,
+                ids.sec_vocab_packs,
             ];
+            for row in [ids.vocab_medical, ids.vocab_chemistry, ids.vocab_tech] {
+                learned_ids.push(row.title);
+                if let Some(sub) = row.sub {
+                    learned_ids.push(sub);
+                }
+                learned_ids.push(row.ctl);
+            }
             let snip_ids = [
                 ids.snip_table,
                 ids.snip_trigger_lbl,
@@ -3047,6 +3178,34 @@ fn build_page_stack(
                         min_h: 30,
                         gap_after: 12,
                     });
+                    items.push(StackItem::Section(ids.sec_vocab_packs));
+                    push_icon(ICON_VOCAB_MEDICAL, icons::HEALTH, ui::Tone::Accent);
+                    push_more_row(
+                        &mut items,
+                        ids.vocab_medical,
+                        &more,
+                        0,
+                        None,
+                        Some(ICON_VOCAB_MEDICAL),
+                    );
+                    push_icon(ICON_VOCAB_CHEMISTRY, icons::MATH, ui::Tone::Accent);
+                    push_more_row(
+                        &mut items,
+                        ids.vocab_chemistry,
+                        &more,
+                        0,
+                        None,
+                        Some(ICON_VOCAB_CHEMISTRY),
+                    );
+                    push_icon(ICON_VOCAB_TECH, icons::MODE_CODE, ui::Tone::Accent);
+                    push_more_row(
+                        &mut items,
+                        ids.vocab_tech,
+                        &more,
+                        0,
+                        None,
+                        Some(ICON_VOCAB_TECH),
+                    );
                 }
                 WORDS_TAB_SNIPPETS => {
                     extra_hidden.extend_from_slice(&learned_ids);
@@ -3834,6 +3993,18 @@ fn sync(win: &SettingsWindow) {
     );
     s.set_checked(ids.apps_filter_mine, !win.show_all_apps.get());
     s.set_checked(ids.apps_filter_all, win.show_all_apps.get());
+    s.set_checked(
+        ids.vocab_medical.ctl,
+        righttype::dict::pack_enabled(righttype::dict::PACK_MEDICAL),
+    );
+    s.set_checked(
+        ids.vocab_chemistry.ctl,
+        righttype::dict::pack_enabled(righttype::dict::PACK_CHEMISTRY),
+    );
+    s.set_checked(
+        ids.vocab_tech.ctl,
+        righttype::dict::pack_enabled(righttype::dict::PACK_TECH),
+    );
     sync_words_summary(win);
     sync_app_choice(win);
 
@@ -4323,6 +4494,25 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
             relayout(win);
         }
         return;
+    } else if id == ids.vocab_medical.ctl
+        || id == ids.vocab_chemistry.ctl
+        || id == ids.vocab_tech.ctl
+    {
+        let pack = if id == ids.vocab_medical.ctl {
+            righttype::dict::PACK_MEDICAL
+        } else if id == ids.vocab_chemistry.ctl {
+            righttype::dict::PACK_CHEMISTRY
+        } else {
+            righttype::dict::PACK_TECH
+        };
+        let on = s.checked(id);
+        righttype::dict::set_pack_enabled(pack, on);
+        if on {
+            righttype::english::warm();
+        }
+        config::persist();
+        sync(win);
+        return;
     } else if id == ids.snip_new {
         s.set_text(ids.snip_trigger, "");
         s.set_text(ids.snip_text, "");
@@ -4414,7 +4604,7 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         go_to(win, PAGE_WORDS);
         return;
     } else if id == ids.check_updates {
-        open_releases_page();
+        check_for_updates();
         return;
     } else if id == ids.link_github || id == ids.sponsor_github {
         open_repo_page();
@@ -5313,6 +5503,215 @@ fn show_in_folder(path: &str) {
 
 const REPO_URL: &str = "https://github.com/k-affan-th/RightType";
 const RELEASES_URL: &str = "https://github.com/k-affan-th/RightType/releases/latest";
+const WINGET_ID: &str = "k-affan-th.RightType";
+const STORE_URI: &str = "ms-windows-store://pdp/?ProductId=9P0XS6XQLMNC";
+const STORE_WEB_URL: &str = "https://apps.microsoft.com/detail/9P0XS6XQLMNC";
+const INNO_UNINSTALL_SUBKEYS: [&str; 2] = [
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8C6B9A2E-52C1-4E63-9B7A-7C1F4A2B9D33}_is1",
+    r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{8C6B9A2E-52C1-4E63-9B7A-7C1F4A2B9D33}_is1",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateChannel {
+    MicrosoftStore,
+    Winget,
+    ReleasesPage,
+}
+
+fn resolve_update_channel(
+    is_packaged: bool,
+    is_inno_install: bool,
+    has_winget: bool,
+) -> UpdateChannel {
+    if is_packaged {
+        UpdateChannel::MicrosoftStore
+    } else if is_inno_install && has_winget {
+        UpdateChannel::Winget
+    } else {
+        UpdateChannel::ReleasesPage
+    }
+}
+
+fn paths_same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let na = norm(a);
+    let nb = norm(b);
+    !na.is_empty() && na == nb
+}
+
+fn winget_upgrade_cmd_args(id: &str) -> String {
+    format!("/k title RightType Update & winget upgrade --id {id} --exact")
+}
+
+fn read_reg_sz(hkey: windows::Win32::System::Registry::HKEY, name: &str) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegQueryValueExW, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
+
+    let wide_name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut size: u32 = 0;
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
+    if rc != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    let mut buf_bytes = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut buf_bytes),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+fn is_inno_installed_here() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    else {
+        return false;
+    };
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for subkey in INNO_UNINSTALL_SUBKEYS {
+            let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut hkey = HKEY::default();
+            let rc = unsafe {
+                RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey)
+            };
+            if rc != ERROR_SUCCESS {
+                continue;
+            }
+            let loc = read_reg_sz(hkey, "InstallLocation");
+            unsafe {
+                let _ = RegCloseKey(hkey);
+            }
+            if let Some(loc) = loc {
+                let trimmed = loc.trim();
+                if !trimmed.is_empty()
+                    && paths_same_dir(&exe_dir, std::path::Path::new(trimmed))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_winget() -> bool {
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = std::path::PathBuf::from(local_app_data)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("winget.exe");
+        if std::fs::symlink_metadata(&candidate).is_ok() {
+            return true;
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if std::fs::symlink_metadata(dir.join("winget.exe")).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn launch_winget_upgrade() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let exe: Vec<u16> = "cmd.exe\0".encode_utf16().collect();
+    let args: Vec<u16> = format!("{}\0", winget_upgrade_cmd_args(WINGET_ID))
+        .encode_utf16()
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(exe.as_ptr()),
+            PCWSTR(args.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (res.0 as isize) > 32
+}
+
+fn open_url(url: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let wide: Vec<u16> = format!("{url}\0").encode_utf16().collect();
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (res.0 as isize) > 32
+}
+
+fn open_store_page() {
+    if !open_url(STORE_URI) {
+        let _ = open_url(STORE_WEB_URL);
+    }
+}
+
+fn check_for_updates() {
+    match resolve_update_channel(
+        crate::startup::is_packaged(),
+        is_inno_installed_here(),
+        has_winget(),
+    ) {
+        UpdateChannel::MicrosoftStore => open_store_page(),
+        UpdateChannel::Winget => {
+            if !launch_winget_upgrade() {
+                open_releases_page();
+            }
+        }
+        UpdateChannel::ReleasesPage => open_releases_page(),
+    }
+}
 
 fn open_repo_page() {
     use windows::core::PCWSTR;
@@ -6236,5 +6635,53 @@ mod switch_card_tests {
         assert!(wrong_kb.iter().any(|e| e.page == PAGE_WORDS));
 
         assert!(rank_search_matches("zzzznotarealsettingxyz").is_empty());
+    }
+
+    #[test]
+    fn update_channel_gates_msix_portable_and_missing_winget() {
+        assert_eq!(
+            resolve_update_channel(true, true, true),
+            UpdateChannel::MicrosoftStore
+        );
+        assert_eq!(
+            resolve_update_channel(true, false, false),
+            UpdateChannel::MicrosoftStore
+        );
+        assert_eq!(
+            resolve_update_channel(false, true, true),
+            UpdateChannel::Winget
+        );
+        assert_eq!(
+            resolve_update_channel(false, false, true),
+            UpdateChannel::ReleasesPage
+        );
+        assert_eq!(
+            resolve_update_channel(false, true, false),
+            UpdateChannel::ReleasesPage
+        );
+        assert!(STORE_URI.contains("9P0XS6XQLMNC"));
+    }
+
+    #[test]
+    fn paths_same_dir_ignores_case_and_trailing_slashes() {
+        use std::path::Path;
+        assert!(paths_same_dir(
+            Path::new(r"C:\Users\Me\AppData\Local\Programs\RightType\"),
+            Path::new(r"c:/users/me/appdata/local/programs/righttype"),
+        ));
+        assert!(!paths_same_dir(
+            Path::new(r"C:\Users\Me\AppData\Local\Programs\RightType"),
+            Path::new(r"D:\Portable\RightType"),
+        ));
+    }
+
+    #[test]
+    fn winget_upgrade_cmd_args_targets_exact_righttype_id() {
+        let args = winget_upgrade_cmd_args(WINGET_ID);
+        assert!(args.starts_with("/k "));
+        assert!(args.contains("winget upgrade"));
+        assert!(args.contains("--id k-affan-th.RightType"));
+        assert!(args.contains("--exact"));
+        assert!(!args.contains("--silent"));
     }
 }

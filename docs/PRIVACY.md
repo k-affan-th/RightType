@@ -57,8 +57,10 @@ not upload them.
 ## What RightType shares
 
 Nothing. RightType never transmits your typing, files, settings or usage to the developer or to
-anyone else. The "Check for updates" button only asks Windows to open the GitHub Releases page in
-your browser; that page is then governed by GitHub's privacy policy.
+anyone else. The "Check for updates" button only asks Windows to open Microsoft Store (for Store
+builds), run `winget upgrade` in a terminal (for installer/WinGet builds), or open the GitHub
+Releases page in your browser; RightType itself still makes no network connection of its own, and
+those external tools are governed by Microsoft's or GitHub's privacy policies.
 
 ## Why the Store asks for "full trust"
 

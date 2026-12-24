@@ -489,3 +489,29 @@ fn icon_tile_badge_card_right_col_and_stack_control_hold_invariants() {
     });
     assert_eq!(find_rc(&wide, 12).1, find_rc(&wide, 13).1);
 }
+
+#[test]
+fn scroll_target_for_band_covers_visible_above_below_and_oversized() {
+    use righttype::ui_layout::scroll_target_for_band;
+
+    // Already completely visible with margin.
+    assert_eq!(scroll_target_for_band(100, 260, 0, 500, 24), None);
+    // Above the viewport top.
+    assert_eq!(scroll_target_for_band(120, 220, 200, 500, 24), Some(96));
+    // Below the viewport bottom.
+    assert_eq!(scroll_target_for_band(420, 580, 0, 500, 24), Some(104));
+    // Taller than the viewport: align top with margin.
+    assert_eq!(scroll_target_for_band(300, 900, 0, 500, 24), Some(276));
+}
+
+#[test]
+fn clip_ltrb_clips_overlap_and_rejects_disjoint() {
+    use righttype::ui_layout::clip_ltrb;
+
+    assert_eq!(
+        clip_ltrb((80, 120, 420, 620), (100, 100, 400, 500)),
+        Some((100, 120, 400, 500))
+    );
+    assert_eq!(clip_ltrb((0, 0, 50, 50), (100, 100, 400, 500)), None);
+    assert_eq!(clip_ltrb((100, 500, 200, 600), (100, 100, 400, 500)), None);
+}
