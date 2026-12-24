@@ -86,6 +86,7 @@ texts! {
     TrayManual => "Manual mode", "โหมดกดแก้เอง";
     TraySuggest => "Suggest mode", "โหมดแนะนำ";
     TrayFix => "Fix text…", "ซ่อมข้อความ…";
+    TrayPalette => "Command palette…", "เมนูคำสั่ง…";
     TraySettings => "Settings…", "ตั้งค่า…";
     TrayStats => "Statistics…", "สถิติ…";
     TrayHelp => "Hotkeys && help…", "ปุ่มลัดและวิธีใช้…";
@@ -526,8 +527,11 @@ texts! {
     NoteHotkeys => "Hotkeys work in every app. To change one, click Change and press the new keys.", "ปุ่มลัดใช้ได้ทุกแอป กด เปลี่ยน แล้วกดปุ่มใหม่ที่ต้องการ";
     HkPalette => "Open the command palette", "เปิดเมนูคำสั่ง";
     BtnChange => "Change", "เปลี่ยน";
+    BtnClearKey => "Off", "ปิด";
+    HkOff => "Off", "ปิดอยู่";
+    HkCleared => "Shortcut turned off for: {v}", "ปิดปุ่มลัดสำหรับ: {v} แล้ว";
     BtnResetKeys => "Reset all", "คืนค่าเดิม";
-    HkPress => "Press the new keys for: {v} · Esc cancels.", "กดปุ่มใหม่สำหรับ: {v} · กด Esc เพื่อยกเลิก";
+    HkPress => "Press the new keys for: {v} · Esc cancels · Delete turns off", "กดปุ่มใหม่สำหรับ: {v} · Esc ยกเลิก · Delete ปิดปุ่มลัด";
     HkUnusable => "That would get in the way of typing · use Ctrl or Alt with it.", "ปุ่มนี้จะรบกวนการพิมพ์ · ใช้ร่วมกับ Ctrl หรือ Alt";
     HkTaken => "Already used for: {v}", "ใช้กับ: {v} อยู่แล้ว";
     HkSavedCommon => "Saved. Most apps use these keys for {v}: RightType now takes them first.", "บันทึกแล้ว แอปส่วนใหญ่ใช้ปุ่มนี้สำหรับ{v} ตอนนี้ RightType จะได้ปุ่มนี้ก่อน";
@@ -548,6 +552,12 @@ texts! {
     ScTaskManager => "Task Manager", "เปิดตัวจัดการงาน";
     ScCloseWindow => "closing the window", "ปิดหน้าต่าง";
     ScSwitchWindow => "switching windows", "สลับหน้าต่าง";
+    ScWindowMenu => "the window menu or launchers", "เมนูหน้าต่างหรือตัวเปิดแอป";
+    ScAutocomplete => "autocomplete or switching input", "เติมคำอัตโนมัติหรือสลับภาษา";
+    ScCommandPalette => "command palette in editors", "Command Palette ในโปรแกรมเขียนโค้ด";
+    ScInputSwitch => "parameter hints or launchers", "ตัวช่วยพารามิเตอร์หรือตัวเปิดแอป";
+    RowPaletteDoubleCtrl => "Double-tap Ctrl for Command palette", "แตะ Ctrl สองครั้งเพื่อเปิดเมนูคำสั่ง";
+    SubPaletteDoubleCtrlShort => "Tap Ctrl twice quickly to open the command palette without using a hotkey chord.", "แตะ Ctrl สองครั้งติดกันเพื่อเปิดเมนูคำสั่งแทนปุ่มลัดผสม";
     HkReset => "All hotkeys are back to the defaults.", "คืนปุ่มลัดทั้งหมดเป็นค่าเดิมแล้ว";
     PaletteHead => "↑↓ Enter · 1–9 · type to search · Esc", "↑↓ Enter · 1–9 · พิมพ์เพื่อค้นหา · Esc";
     PaletteBackHead => "‹ Backspace back · ↑↓ Enter · 1–9 · Esc", "‹ Backspace ย้อนกลับ · ↑↓ Enter · 1–9 · Esc";

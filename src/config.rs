@@ -208,6 +208,9 @@ pub struct Config {
     /// Empty (default) means all bundled packs are enabled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_vocab_packs: Vec<String>,
+    /// Tap Ctrl twice quickly to open the command palette (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub palette_double_ctrl: bool,
 }
 
 /// One snippet as saved.
@@ -313,6 +316,7 @@ impl Default for Config {
             sync_settings: false,
             chromium_select_edit: true,
             disabled_vocab_packs: Vec::new(),
+            palette_double_ctrl: false,
         }
     }
 }
@@ -442,6 +446,7 @@ pub fn apply(cfg: &Config) {
     righttype::dict::set_active_packs(righttype::dict::packs_from_disabled(
         cfg.disabled_vocab_packs.iter().map(String::as_str),
     ));
+    hook::set_palette_double_ctrl(cfg.palette_double_ctrl);
     crate::habits::set_enabled(cfg.predict_layout);
     righttype::layout::set_thai_variant(match cfg.thai_layout.as_deref() {
         Some("pattachote") => righttype::layout::ThaiVariant::Pattachote,
@@ -498,6 +503,8 @@ struct Shared {
     app_keyboards: BTreeMap<String, String>,
     #[serde(default)]
     disabled_vocab_packs: Vec<String>,
+    #[serde(default)]
+    palette_double_ctrl: bool,
 }
 
 impl Shared {
@@ -518,6 +525,7 @@ impl Shared {
             thai_layout: cfg.thai_layout.clone(),
             app_keyboards: cfg.app_keyboards.clone(),
             disabled_vocab_packs: cfg.disabled_vocab_packs.clone(),
+            palette_double_ctrl: cfg.palette_double_ctrl,
         }
     }
 
@@ -537,6 +545,7 @@ impl Shared {
         cfg.thai_layout = self.thai_layout;
         cfg.app_keyboards = self.app_keyboards;
         cfg.disabled_vocab_packs = self.disabled_vocab_packs;
+        cfg.palette_double_ctrl = self.palette_double_ctrl;
     }
 }
 
@@ -738,6 +747,7 @@ pub fn snapshot() -> Config {
         practice_keep_scores: hook::practice_keeps_scores(),
         show_keys: crate::onscreen::enabled(),
         caret_list: crate::caretlist::enabled(),
+        palette_double_ctrl: hook::palette_double_ctrl(),
         ghosts: hook::ghosts(),
         cycle_characters: hook::cycles_characters(),
         char_sets: hook::char_sets().to_config(),

@@ -219,16 +219,16 @@ fn key_from_name(name: &str) -> Option<u16> {
     Some(key)
 }
 
-/// Every action's chord.
+/// Every action's chord (`None` = disabled).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hotkeys {
-    chords: [Chord; Action::ALL.len()],
+    chords: [Option<Chord>; Action::ALL.len()],
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
         Self {
-            chords: Action::ALL.map(default_chord),
+            chords: Action::ALL.map(|a| Some(default_chord(a))),
         }
     }
 }
@@ -261,8 +261,29 @@ pub enum Refusal {
 }
 
 impl Hotkeys {
-    pub fn chord(&self, action: Action) -> Chord {
+    pub fn binding(&self, action: Action) -> Option<Chord> {
         self.chords[index(action)]
+    }
+
+    /// Backwards-compatible accessor returning the bound chord (or its default when disabled).
+    pub fn chord(&self, action: Action) -> Chord {
+        self.binding(action).unwrap_or_else(|| default_chord(action))
+    }
+
+    pub fn is_disabled(&self, action: Action) -> bool {
+        self.binding(action).is_none()
+    }
+
+    /// Turn off the hotkey for `action`.
+    pub fn clear(&mut self, action: Action) {
+        self.chords[index(action)] = None;
+    }
+
+    pub fn format_binding(&self, action: Action, off_label: &str) -> String {
+        match self.binding(action) {
+            Some(c) => c.format(),
+            None => off_label.to_string(),
+        }
     }
 
     /// Bind `chord` to `action`, unless it is unusable or taken.
@@ -272,38 +293,49 @@ impl Hotkeys {
         }
         if let Some(other) = Action::ALL
             .into_iter()
-            .find(|a| *a != action && self.chord(*a) == chord)
+            .find(|a| *a != action && self.binding(*a) == Some(chord))
         {
             return Err(Refusal::Taken(other));
         }
-        self.chords[index(action)] = chord;
+        self.chords[index(action)] = Some(chord);
         Ok(())
     }
 
     /// The action a key press triggers, if any.
     pub fn action_for(&self, key: u16, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
-        Action::ALL
-            .into_iter()
-            .find(|a| self.chord(*a).matches(key, ctrl, shift, alt))
+        Action::ALL.into_iter().find(|a| {
+            self.binding(*a)
+                .is_some_and(|c| c.matches(key, ctrl, shift, alt))
+        })
     }
 
     /// Is `key` the key of any hotkey (whatever the modifiers)?
     pub fn uses_key(&self, key: u16) -> bool {
-        self.chords.iter().any(|c| c.key == key)
+        self.chords.iter().flatten().any(|c| c.key == key)
     }
 
-    /// From the config (`action = "Ctrl + CapsLock"`). The saved chords are
-    /// applied together — so two actions that swapped chords survive a restart
-    /// — then unknown actions and bad or unusable chords are dropped, and if
-    /// two actions still share a chord the saved ones among them fall back to
-    /// their defaults until none do.
+    /// From the config (`action = "Ctrl + Alt + Space"` or `"off"`). The saved
+    /// chords are applied together so two actions that swapped chords survive a
+    /// restart; unknown actions and bad or unusable chords are dropped, and if
+    /// two actions share a chord the saved ones among them fall back to their
+    /// defaults until none do.
     pub fn from_config<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
         let mut hotkeys = Hotkeys::default();
         let mut saved = [false; Action::ALL.len()];
         for (name, text) in entries {
-            if let (Some(action), Some(chord)) = (Action::from_name(name), Chord::parse(text)) {
+            let Some(action) = Action::from_name(name) else {
+                continue;
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("none")
+            {
+                hotkeys.chords[index(action)] = None;
+                saved[index(action)] = true;
+            } else if let Some(chord) = Chord::parse(trimmed) {
                 if chord.is_usable() {
-                    hotkeys.chords[index(action)] = chord;
+                    hotkeys.chords[index(action)] = Some(chord);
                     saved[index(action)] = true;
                 }
             }
@@ -311,12 +343,15 @@ impl Hotkeys {
         loop {
             let n = Action::ALL.len();
             let clash = (0..n).find(|&i| {
-                (0..n).any(|j| j != i && hotkeys.chords[i] == hotkeys.chords[j]) && saved[i]
+                let Some(ci) = hotkeys.chords[i] else {
+                    return false;
+                };
+                (0..n).any(|j| j != i && hotkeys.chords[j] == Some(ci)) && saved[i]
             });
             let Some(i) = clash else {
                 break;
             };
-            hotkeys.chords[i] = default_chord(Action::ALL[i]);
+            hotkeys.chords[i] = Some(default_chord(Action::ALL[i]));
             saved[i] = false;
         }
         hotkeys
@@ -326,8 +361,18 @@ impl Hotkeys {
     pub fn to_config(&self) -> Vec<(&'static str, String)> {
         Action::ALL
             .into_iter()
-            .filter(|a| self.chord(*a) != default_chord(*a))
-            .map(|a| (a.name(), self.chord(a).format()))
+            .filter_map(|a| {
+                let b = self.binding(a);
+                if b == Some(default_chord(a)) {
+                    None
+                } else {
+                    let v = match b {
+                        Some(c) => c.format(),
+                        None => "off".to_string(),
+                    };
+                    Some((a.name(), v))
+                }
+            })
             .collect()
     }
 }
@@ -354,6 +399,10 @@ const COMMON: &[(bool, bool, bool, u16, crate::i18n::T)] = {
         (true, true, false, 0x1B, T::ScTaskManager),
         (false, false, true, 0x73, T::ScCloseWindow),
         (false, false, true, 0x09, T::ScSwitchWindow),
+        (false, false, true, vk::SPACE, T::ScWindowMenu),
+        (true, false, false, vk::SPACE, T::ScAutocomplete),
+        (true, true, false, b'P' as u16, T::ScCommandPalette),
+        (true, true, false, vk::SPACE, T::ScInputSwitch),
     ]
 };
 
@@ -483,5 +532,54 @@ mod tests {
             let chord = Hotkeys::default().chord(action);
             assert_eq!(common_use(chord), None, "{action:?}");
         }
+    }
+
+    #[test]
+    fn actions_can_be_disabled_and_round_trip_as_off() {
+        let mut h = Hotkeys::default();
+        assert!(!h.is_disabled(Action::Palette));
+        h.clear(Action::Palette);
+        assert!(h.is_disabled(Action::Palette));
+        assert_eq!(h.binding(Action::Palette), None);
+        assert_eq!(h.format_binding(Action::Palette, "Off"), "Off");
+        assert_eq!(h.action_for(vk::SPACE, true, false, true), None);
+        assert!(!h.uses_key(vk::SPACE));
+        assert_eq!(h.to_config(), vec![("palette", "off".to_string())]);
+
+        let loaded = Hotkeys::from_config([("palette", "off"), ("keymap", "none")]);
+        assert!(loaded.is_disabled(Action::Palette));
+        assert!(loaded.is_disabled(Action::KeyMap));
+        assert_eq!(loaded.action_for(0x4B, true, false, true), None);
+
+        // Rebinding after clear works cleanly.
+        let mut rebound = loaded.clone();
+        rebound
+            .set(Action::Palette, Chord::parse("F13").unwrap())
+            .unwrap();
+        assert_eq!(
+            rebound.action_for(vk::F1 + 12, false, false, false),
+            Some(Action::Palette)
+        );
+    }
+
+    #[test]
+    fn launcher_and_editor_conflict_chords_are_named() {
+        use crate::i18n::T;
+        assert_eq!(
+            common_use(Chord::new(false, false, true, vk::SPACE)),
+            Some(T::ScWindowMenu)
+        );
+        assert_eq!(
+            common_use(Chord::new(true, false, false, vk::SPACE)),
+            Some(T::ScAutocomplete)
+        );
+        assert_eq!(
+            common_use(Chord::new(true, true, false, b'P' as u16)),
+            Some(T::ScCommandPalette)
+        );
+        assert_eq!(
+            common_use(Chord::new(true, true, false, vk::SPACE)),
+            Some(T::ScInputSwitch)
+        );
     }
 }

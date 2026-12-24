@@ -162,6 +162,7 @@ const ICON_QR_NOTE: u16 = 62;
 const ICON_VOCAB_MEDICAL: u16 = 63;
 const ICON_VOCAB_CHEMISTRY: u16 = 64;
 const ICON_VOCAB_TECH: u16 = 65;
+const ICON_PALETTE_DBL_CTRL: u16 = 66;
 const ICON_HEALTH_BASE: u16 = 100;
 
 /// Status pill badge tags for `BandKind::Badge`.
@@ -359,7 +360,7 @@ pub fn hotkey_rows() -> Vec<(T, String)> {
     let keys = hook::hotkeys();
     Action::ALL
         .into_iter()
-        .map(|a| (action_label(a), keys.chord(a).format()))
+        .map(|a| (action_label(a), keys.format_binding(a, tr(T::HkOff))))
         .collect()
 }
 
@@ -502,8 +503,10 @@ struct Ids {
     key_titles: Vec<u16>,
     key_caps: Vec<u16>,
     key_buttons: Vec<u16>,
+    key_clear_buttons: Vec<u16>,
     keys_status: u16,
     keys_reset: u16,
+    kb_palette_double_ctrl: MoreRow,
     sec_thai_on: u16,
     kb_shortcuts: MoreRow,
     adv_keyboard: u16,
@@ -789,6 +792,7 @@ const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: T::RowShowKeys, sub: T::SubShowKeysShort, keywords: "onscreen overlay keycap แสดงปุ่มบนจอ", page: PAGE_CURSOR, words_tab: None, adv: true, target_id: |i| i.kb_show_keys.ctl },
     SearchEntry { title: T::RowRest, sub: T::SubRestShort, keywords: "rest break reminder พักสายตา", page: PAGE_CURSOR, words_tab: None, adv: true, target_id: |i| i.kb_rest.ctl },
     SearchEntry { title: T::HeadShortcuts, sub: T::NoteHotkeys, keywords: "hotkey shortcut key binding flip undo palette map ปุ่มลัด", page: PAGE_KEYBOARD, words_tab: None, adv: false, target_id: |i| i.keys_reset },
+    SearchEntry { title: T::RowPaletteDoubleCtrl, sub: T::SubPaletteDoubleCtrlShort, keywords: "double ctrl palette command แตะ ctrl เมนูคำสั่ง", page: PAGE_KEYBOARD, words_tab: None, adv: false, target_id: |i| i.kb_palette_double_ctrl.ctl },
     SearchEntry { title: T::RowShortcutsEnglish, sub: T::SubShortcutsEnglishShort, keywords: "ctrl c v shortcut in thai คัดลอก วาง ภาษาไทย", page: PAGE_KEYBOARD, words_tab: None, adv: false, target_id: |i| i.kb_shortcuts.ctl },
     SearchEntry { title: T::RowHoldAccents, sub: T::SubHoldAccentsShort, keywords: "accent hold key popup กดค้าง วรรณยุกต์", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_accents.ctl },
     SearchEntry { title: T::RowCtrlHold, sub: T::SubCtrlHoldShort, keywords: "ctrl hold cheat sheet กด ctrl ค้าง", page: PAGE_KEYBOARD, words_tab: None, adv: true, target_id: |i| i.kb_ctrl_hold.ctl },
@@ -1325,13 +1329,22 @@ fn open_on(page: u8, tab: Option<usize>) {
     let mut key_titles = Vec::new();
     let mut key_caps = Vec::new();
     let mut key_buttons = Vec::new();
+    let mut key_clear_buttons = Vec::new();
     for (label, keys) in hotkey_rows() {
         key_titles.push(s.label(tr(label), TextStyle::Body, (0, 0, 260, 22), pane_bg, k));
-        key_caps.push(s.label(&keys, TextStyle::Keys, (0, 0, 220, 26), pane_bg, k));
-        key_buttons.push(s.button(tr(T::BtnChange), false, (0, 0, 88, 30), pane_bg, k));
+        key_caps.push(s.label(&keys, TextStyle::Keys, (0, 0, 200, 26), pane_bg, k));
+        key_buttons.push(s.button(tr(T::BtnChange), false, (0, 0, 82, 30), pane_bg, k));
+        key_clear_buttons.push(s.button(tr(T::BtnClearKey), false, (0, 0, 56, 30), pane_bg, k));
     }
     let keys_status = s.label(tr(T::NoteHotkeys), TextStyle::Small, (0, 0, 400, 24), pane_bg, k);
     let keys_reset = s.button(tr(T::BtnResetKeys), false, (0, 0, 120, 30), pane_bg, k);
+    let kb_palette_double_ctrl = build_switch_row(
+        s,
+        T::RowPaletteDoubleCtrl,
+        T::SubPaletteDoubleCtrlShort,
+        None,
+        k,
+    );
     let sec_thai_on = s.label(tr(T::HeadThaiOn), TextStyle::BodyStrong, (0, 0, 300, 22), pane_bg, k);
     let kb_shortcuts = build_switch_row(
         s,
@@ -1737,8 +1750,10 @@ fn open_on(page: u8, tab: Option<usize>) {
         key_titles,
         key_caps,
         key_buttons,
+        key_clear_buttons,
         keys_status,
         keys_reset,
+        kb_palette_double_ctrl,
         sec_thai_on,
         kb_shortcuts,
         adv_keyboard,
@@ -2923,19 +2938,20 @@ fn build_page_stack(
             ));
 
             items.push(StackItem::Section(ids.sec_shortcuts));
-            let key_rcol = ui_layout::scale_text(320, ts).max(320);
-            for ((&title_id, &cap_id), &btn) in ids
+            let key_rcol = ui_layout::scale_text(380, ts).max(380);
+            for (((&title_id, &cap_id), &btn), &clear_btn) in ids
                 .key_titles
                 .iter()
                 .zip(&ids.key_caps)
                 .zip(&ids.key_buttons)
+                .zip(&ids.key_clear_buttons)
             {
                 items.push(StackItem::Row(
                     RowSpec::new(title_id)
                         .right_col(key_rcol)
                         .control(RowControl::InlineGroup {
-                            ids: vec![cap_id, btn],
-                            gap: 10,
+                            ids: vec![cap_id, btn, clear_btn],
+                            gap: 8,
                         }),
                 ));
             }
@@ -2944,6 +2960,14 @@ fn build_page_stack(
                     .control(RowControl::Single(ids.keys_reset))
                     .divider(false),
             ));
+            push_icon(ICON_PALETTE_DBL_CTRL, icons::SHORTCUTS, ui::Tone::Neutral);
+            let mut dbl_row = RowSpec::new(ids.kb_palette_double_ctrl.title)
+                .icon(ICON_PALETTE_DBL_CTRL)
+                .control(RowControl::Single(ids.kb_palette_double_ctrl.ctl));
+            if let Some(sub) = ids.kb_palette_double_ctrl.sub {
+                dbl_row = dbl_row.sub(sub);
+            }
+            items.push(StackItem::Row(dbl_row));
 
             items.push(StackItem::Section(ids.sec_thai_on));
             push_icon(ICON_SC_ENGLISH, icons::SHORTCUTS, ui::Tone::Accent);
@@ -3962,6 +3986,7 @@ fn sync(win: &SettingsWindow) {
     // Page 3: Keyboard and shortcuts
     s.set_text(ids.kb_detected, &detected_keyboards_line());
     s.set_checked(ids.kb_shortcuts.ctl, hook::shortcuts_in_english());
+    s.set_checked(ids.kb_palette_double_ctrl.ctl, hook::palette_double_ctrl());
     s.set_checked(ids.kb_accents.ctl, hook::holds_for_accents());
     s.set_checked(ids.kb_ctrl_hold.ctl, hook::ctrl_hold_opens_sheet());
     for (j, &id) in ids.kb_numlock.iter().enumerate() {
@@ -4390,6 +4415,21 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         );
         relayout(win);
         return;
+    } else if let Some(i) = ids.key_clear_buttons.iter().position(|&b| b == id) {
+        hook::cancel_capture();
+        clear_capturing_btn(win);
+        let action = Action::ALL[i];
+        let mut keys = hook::hotkeys();
+        keys.clear(action);
+        hook::set_hotkeys(keys);
+        config::persist();
+        show_hotkeys(win);
+        s.set_text(
+            ids.keys_status,
+            &trf(T::HkCleared, &[("v", tr(action_label(action)))]),
+        );
+        relayout(win);
+        return;
     } else if id == ids.keys_reset {
         hook::cancel_capture();
         clear_capturing_btn(win);
@@ -4398,6 +4438,11 @@ fn clicked(win: &Rc<SettingsWindow>, id: u16) {
         show_hotkeys(win);
         s.set_text(ids.keys_status, tr(T::HkReset));
         relayout(win);
+        return;
+    } else if id == ids.kb_palette_double_ctrl.ctl {
+        hook::set_palette_double_ctrl(s.checked(id));
+        config::persist();
+        sync(win);
         return;
     } else if id == ids.kb_shortcuts.ctl {
         hook::set_shortcuts_in_english(s.checked(id));
@@ -5887,15 +5932,31 @@ fn show_hotkeys(win: &SettingsWindow) {
 }
 
 fn captured(win: &SettingsWindow) {
-    let Some((action, chord)) = hook::take_captured() else {
+    let Some((action, result)) = hook::take_captured() else {
         return;
     };
     clear_capturing_btn(win);
     let status = win.ids.keys_status;
-    let Some(chord) = chord else {
-        win.surface.set_text(status, tr(T::NoteHotkeys));
-        relayout(win);
-        return;
+    let chord = match result {
+        hook::CaptureResult::Cancelled => {
+            win.surface.set_text(status, tr(T::NoteHotkeys));
+            relayout(win);
+            return;
+        }
+        hook::CaptureResult::Cleared => {
+            let mut keys = hook::hotkeys();
+            keys.clear(action);
+            hook::set_hotkeys(keys);
+            config::persist();
+            show_hotkeys(win);
+            win.surface.set_text(
+                status,
+                &trf(T::HkCleared, &[("v", tr(action_label(action)))]),
+            );
+            relayout(win);
+            return;
+        }
+        hook::CaptureResult::Bound(c) => c,
     };
     let mut keys = hook::hotkeys();
     match keys.set(action, chord) {

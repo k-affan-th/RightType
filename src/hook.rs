@@ -120,11 +120,19 @@ pub fn set_hotkeys(hotkeys: Hotkeys) {
     *HOTKEYS.write().unwrap() = Some(hotkeys);
 }
 
+/// Outcome of capturing a new hotkey in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureResult {
+    Cancelled,
+    Cleared,
+    Bound(Chord),
+}
+
 /// Settings is waiting for the next chord for this action; the result is
 /// posted to `hwnd` as [`WM_HOTKEY_CAPTURED`].
 static CAPTURE: Mutex<Option<(Action, isize)>> = Mutex::new(None);
-/// The captured chord (`None` inside = cancelled with Esc).
-static CAPTURED: Mutex<Option<(Action, Option<Chord>)>> = Mutex::new(None);
+/// The captured result (`Cancelled` with Esc, `Cleared` with bare Delete/Backspace).
+static CAPTURED: Mutex<Option<(Action, CaptureResult)>> = Mutex::new(None);
 pub const WM_HOTKEY_CAPTURED: u32 = 0x8000 + 0x530;
 
 /// Capture the next chord pressed anywhere as the new hotkey for `action`.
@@ -136,14 +144,14 @@ pub fn cancel_capture() {
     CAPTURE.lock().unwrap().take();
 }
 
-/// The chord captured for Settings, once it has been posted.
-pub fn take_captured() -> Option<(Action, Option<Chord>)> {
+/// The hotkey capture outcome for Settings, once it has been posted.
+pub fn take_captured() -> Option<(Action, CaptureResult)> {
     CAPTURED.lock().unwrap().take()
 }
 
 /// While Settings captures a hotkey: the first non-modifier key (CapsLock
-/// counts) with the modifiers held is the chord; Esc cancels. The key is
-/// swallowed either way.
+/// counts) with the modifiers held is the chord; Esc cancels; bare Delete or
+/// Backspace clears/disables the shortcut. The key is swallowed either way.
 unsafe fn capture_key(vk: u16) -> bool {
     let Some((action, hwnd)) = *CAPTURE.lock().unwrap() else {
         return false;
@@ -152,9 +160,17 @@ unsafe fn capture_key(vk: u16) -> bool {
         return false;
     }
     CAPTURE.lock().unwrap().take();
-    let chord = (vk != VK_ESCAPE.0)
-        .then(|| Chord::new(is_down(VK_CONTROL), is_down(VK_SHIFT), is_down(VK_MENU), vk));
-    *CAPTURED.lock().unwrap() = Some((action, chord));
+    let ctrl = is_down(VK_CONTROL);
+    let shift = is_down(VK_SHIFT);
+    let alt = is_down(VK_MENU);
+    let result = if vk == VK_ESCAPE.0 {
+        CaptureResult::Cancelled
+    } else if !ctrl && !shift && !alt && (vk == VK_DELETE.0 || vk == VK_BACK.0) {
+        CaptureResult::Cleared
+    } else {
+        CaptureResult::Bound(Chord::new(ctrl, shift, alt, vk))
+    };
+    *CAPTURED.lock().unwrap() = Some((action, result));
     let _ = PostMessageW(
         HWND(hwnd as *mut c_void),
         WM_HOTKEY_CAPTURED,
@@ -162,6 +178,31 @@ unsafe fn capture_key(vk: u16) -> bool {
         LPARAM(0),
     );
     true
+}
+
+/// Opt-in: tap Ctrl twice quickly to open the command palette.
+static PALETTE_DOUBLE_CTRL: AtomicBool = AtomicBool::new(false);
+
+pub fn palette_double_ctrl() -> bool {
+    PALETTE_DOUBLE_CTRL.load(Ordering::Relaxed)
+}
+
+pub fn set_palette_double_ctrl(on: bool) {
+    PALETTE_DOUBLE_CTRL.store(on, Ordering::Relaxed);
+}
+
+/// True when global utility hotkeys (Command palette, Keyboard map) should pass
+/// straight through to the foreground app instead of hijacking its keys:
+/// full-screen games, sensitive/blocked apps (RDP, password managers), or apps
+/// explicitly set to `Off` in per-app rules.
+unsafe fn is_hotkey_passthrough_app() -> bool {
+    if safety::is_full_screen() {
+        return true;
+    }
+    let Some(exe) = safety::foreground_exe(GetForegroundWindow()) else {
+        return false;
+    };
+    safety::is_blacklisted_name(&exe) || crate::apps::lookup(&exe) == Some(AppMode::Off)
 }
 
 /// Master on/off, controlled from the tray. When off the hook passes every key
@@ -2931,7 +2972,10 @@ fn note_rejection() {
             "fixes taken back three times in one app: calmer mode offered",
             &[],
         );
-        let keys = hotkeys().chord(Action::Palette).format();
+        let keys = hotkeys().format_binding(
+            Action::Palette,
+            righttype::i18n::tr(righttype::i18n::T::HkOff),
+        );
         crate::overlay::show(&trf(
             T::ToastOfferMode,
             &[
@@ -3281,6 +3325,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     {
         ctrl_hold_input(None, false, false);
         shift_tap_input(None, false);
+        ctrl_tap_input(None, false);
     }
     if code == HC_ACTION as i32
         && matches!(
@@ -4031,6 +4076,36 @@ thread_local! {
     /// Shift tapped twice opens the list at the text cursor (2.4 A1).
     static SHIFT_TAPS: RefCell<righttype::summon::DoubleTap> =
         RefCell::new(righttype::summon::DoubleTap::new());
+    /// Ctrl tapped twice opens the command palette when enabled.
+    static CTRL_TAPS: RefCell<righttype::summon::DoubleTap> =
+        RefCell::new(righttype::summon::DoubleTap::new());
+}
+
+/// A key (or, with `None`, a mouse button) for the opt-in double-tap Ctrl
+/// command palette trigger. Skips full-screen games, blocked/RDP apps, apps
+/// set to Off, and RightType's own passthrough inputs.
+pub fn ctrl_tap_input(vk: Option<u16>, down: bool) {
+    use righttype::summon::Input;
+    if !palette_double_ctrl() || !is_enabled() {
+        return;
+    }
+    let input = match vk {
+        Some(0x11 | 0xA2 | 0xA3) if down => Input::ShiftDown,
+        Some(0x11 | 0xA2 | 0xA3) => Input::ShiftUp,
+        _ => Input::Other,
+    };
+    let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    if !CTRL_TAPS.with(|t| t.borrow_mut().input(input, now)) {
+        return;
+    }
+    if unsafe { is_hotkey_passthrough_app() || is_passthrough_own() }
+        || crate::palette::is_open()
+        || crate::caretlist::is_open()
+    {
+        return;
+    }
+    trace_note("Ctrl twice: command palette");
+    crate::palette::request_open();
 }
 
 /// A key (or, with `None`, a mouse button) for the Shift double tap. Not
@@ -4374,6 +4449,7 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
     };
     ctrl_hold_input(Some(vk), down, repeat);
     shift_tap_input(Some(vk), down);
+    ctrl_tap_input(Some(vk), down);
     // CapsLock's own repeat flag (see `CAPS_HELD`). A fresh press ends any
     // press still pending (one whose release was never seen, or one a
     // hotkey below takes): the language-key branch starts it again if it
@@ -4851,17 +4927,24 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         return true;
     }
 
-    // The keyboard map types only what is clicked on it: it opens everywhere.
+    // The keyboard map types only what is clicked on it, but passes keys
+    // through in full-screen games, blocked apps (RDP/wallets), and Off apps.
     if action == Some(Action::KeyMap) {
+        if is_hotkey_passthrough_app() {
+            return false;
+        }
         if !repeat {
             crate::keymap::request_toggle();
         }
         return true;
     }
 
-    // The command palette never touches text either: it opens everywhere.
-    // Opened after this callback returns, never inside the hook.
+    // The command palette never touches text, and yields to full-screen games,
+    // blocked apps (RDP/password managers), and apps explicitly set to Off.
     if action == Some(Action::Palette) {
+        if is_hotkey_passthrough_app() {
+            return false;
+        }
         if !repeat {
             crate::palette::request_open();
         }
@@ -6166,7 +6249,10 @@ unsafe fn process(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                     .is_ok();
                 if tip_due {
-                    let keys = hotkeys().chord(Action::Flip).format();
+                    let keys = hotkeys().format_binding(
+                        Action::Flip,
+                        righttype::i18n::tr(righttype::i18n::T::HkOff),
+                    );
                     crate::overlay::undo_tip_at_caret(
                         righttype::i18n::tr(righttype::i18n::T::TipShiftBackspace),
                         &keys,
@@ -6526,7 +6612,10 @@ unsafe fn hold_alternative(original: String, reading: String, vk: u16, after: us
             "{} → {}  ·  {}",
             original.as_str(),
             reading.as_str(),
-            hotkeys().chord(Action::Accept).format()
+            hotkeys().format_binding(
+                Action::Accept,
+                righttype::i18n::tr(righttype::i18n::T::HkOff),
+            )
         );
         crate::overlay::offer_hotkey_at(&hint, crate::caret::hint_anchor());
         hint.zeroize();

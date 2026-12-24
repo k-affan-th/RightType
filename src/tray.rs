@@ -70,6 +70,7 @@ struct Tray {
     /// Auto, Suggest, Manual, Code, Off.
     m_app_modes: [nwg::MenuItem; 5],
     m_fix: nwg::MenuItem,
+    m_palette: nwg::MenuItem,
     m_settings: nwg::MenuItem,
     more: nwg::Menu,
     m_stats: nwg::MenuItem,
@@ -260,6 +261,7 @@ pub fn run() {
     separator(&menu);
 
     let m_fix = item(&menu, tr(T::TrayFix));
+    let m_palette = item(&menu, tr(T::TrayPalette));
     let m_settings = item(&menu, tr(T::TraySettings));
 
     let more = submenu(&menu, tr(T::TrayMore));
@@ -314,6 +316,7 @@ pub fn run() {
         m_app_default,
         m_app_modes,
         m_fix,
+        m_palette,
         m_settings,
         more,
         m_stats,
@@ -402,6 +405,8 @@ pub fn run() {
                     }
                 } else if handle == ui_h.m_fix.handle {
                     crate::fixer::open();
+                } else if handle == ui_h.m_palette.handle {
+                    crate::palette::request_open();
                 } else if handle == ui_h.m_clean.handle {
                     crate::clean::request_open(crate::clean::Mode::Clean);
                 } else if handle == ui_h.m_keytest.handle {
@@ -788,6 +793,7 @@ fn sync_state(ui: &Rc<Tray>) {
             (&ui.m_manual, T::TrayManual),
             (&ui.m_suggest, T::TraySuggest),
             (&ui.m_fix, T::TrayFix),
+            (&ui.m_palette, T::TrayPalette),
             (&ui.m_clean, T::PaletteClean),
             (&ui.m_keytest, T::PaletteKeyTest),
             (&ui.m_settings, T::TraySettings),
