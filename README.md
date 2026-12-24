@@ -12,6 +12,7 @@
 
 <br>
 
+[![Website](https://img.shields.io/badge/Website-Try%20Demo%20%26%20Download-2F45B5?style=for-the-badge&logo=googlechrome&logoColor=white)](https://k-affan-th.github.io/RightType/)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-Recommended-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9P0XS6XQLMNC)
 [![Download for Windows](https://img.shields.io/badge/Download-Windows%20x64%20%7C%20ARM64-24292F?style=for-the-badge&logo=github&logoColor=white)](#ติดตั้ง-righttype)
 
@@ -52,16 +53,18 @@
 > [!TIP]
 > **ใช้ Mac?** ระหว่างรอเวอร์ชันทางการ ลอง [RightType-mac](https://github.com/lungkao/RightType-mac) โดยคุณ [lungkao](https://github.com/lungkao) (ฝากกดดาวด้วยครับ ⭐)
 
-| ตั้งค่า | โหมดแยกตามแอป | Command palette |
+| ตั้งค่า | คลังคำศัพท์เฉพาะทาง | โหมดแยกตามแอป |
 | :---: | :---: | :---: |
-| ![Settings](docs/img/settings.png) | ![Apps](docs/img/apps-dark.png) | ![Command palette](docs/img/palette-dark.png) |
+| ![Settings](docs/img/settings.png) | ![Domain word packs](docs/img/words.png) | ![Apps](docs/img/apps-dark.png) |
 
 <details>
 <summary><b>ดูภาพหน้าจอเพิ่มเติม</b></summary>
 
-| เครื่องมือคีย์บอร์ด | ฝึกพิมพ์ภาษาไทย | แก้ข้อความทีละชุด |
+| Command palette | เครื่องมือคีย์บอร์ด | ฝึกพิมพ์ภาษาไทย |
 | :---: | :---: | :---: |
-| ![Tools](docs/img/tools-dark.png) | ![Practice](docs/img/practice-th.png) | ![Fix text](docs/img/fix-text-th.png) |
+| ![Command palette](docs/img/palette-dark.png) | ![Tools](docs/img/tools-dark.png) | ![Practice](docs/img/practice-th.png) |
+
+<p align="center"><b>ซ่อมข้อความทีละชุด</b><br><img src="docs/img/fix-text-th.png" width="560" alt="Fix text"></p>
 
 </details>
 
