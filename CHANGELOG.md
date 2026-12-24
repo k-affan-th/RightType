@@ -2,6 +2,22 @@
 
 All notable changes to RightType. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.7.2] - 2026-12-24
+
+### Added
+
+- **Built-in medical, drug, and chemistry vocabulary packs** (`assets/drug_names_en.txt`, `assets/drug_names_th.txt`, `assets/medical_en.txt`, `assets/medical_th.txt`, `assets/medical_notation.txt`, `assets/chem_en.txt`, `assets/chem_th.txt`, `assets/chem_formulas.txt`): Adds 995 English and 487 Thai drug names, 438 English and 175 Thai missing medical/chemistry terms, and 120 exact-case chemical formulas and clinical lab notations (`NaOH`, `HCl`, `CaCO3`, `HbA1c`, `CrCl`, `HPLC`, `RT-PCR`, etc.), plus modern tool names (`DeepSeek`, `PromptPay`, `Midjourney`, `Perplexity`, `Ollama`, `vLLM`).
+- **Runtime-toggleable word packs in Settings**: Added **Built-in word packs** (`คลังคำศัพท์เฉพาะทาง`) switches under **Settings → Words & apps → Learned words** (`Medicine and drugs`, `Chemistry and lab`, `Tech and programming`), backed by lock-free `AtomicU32` pack layering (`dict::PackLayer`) and persisted/synced via `disabled_vocab_packs` in `config.toml` with immediate effect and zero restart.
+- **Channel-aware "Check for updates"**: Detects how RightType was installed — opens Microsoft Store (`ms-windows-store://pdp/?ProductId=9P0XS6XQLMNC`) for MSIX Store builds, launches `winget upgrade --id k-affan-th.RightType --exact` in a visible terminal for Inno Setup / WinGet installs when `winget.exe` is present, and falls back to GitHub Releases in the browser for portable ZIP or systems without `winget`. RightType itself remains 100% offline.
+
+### Fixed
+
+- **Guided Tour highlight alignment and navigation**: Eliminated stray async `PostMessageW(WM_NAVIGATE_PAGE)` calls that reset page/scroll position during tour steps, settled the 14 px page-entrance animation before measuring control rects, scrolled the full vertical band of multi-control tour targets into view, filtered hidden controls, clipped spotlight holes to the scroll viewport, framed full row/card control groups, and aligned the dimmed curtain to `DWMWA_EXTENDED_FRAME_BOUNDS`.
+
+### Changed
+
+- Updated `README.md` to mark `winget` (`winget install k-affan-th.RightType`) as available, and updated `PRIVACY.md` and Guided Tour copy to describe all three update channels accurately.
+
 ## [2.7.1] - 2026-12-01
 
 ### Added
