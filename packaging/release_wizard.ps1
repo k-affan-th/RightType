@@ -204,7 +204,7 @@ function Invoke-StepCmd([string]$Label, [scriptblock]$Action, [string]$DisplayCm
     }
     $global:LASTEXITCODE = 0
     try {
-        & $Action
+        & $Action | Out-Host
         if ($LASTEXITCODE -ne 0) {
             Write-Host "    $C_RED[FAILED]$C_RESET exit code $LASTEXITCODE ($DisplayCmd)"
             return $false
