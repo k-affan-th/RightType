@@ -6,6 +6,7 @@ on:
     paths:
       - "site/**"
       - "docs/img/**"
+      - "CHANGELOG.md"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -30,6 +31,7 @@ jobs:
           mkdir -p _site/img
           cp -r site/. _site/
           cp -r docs/img/. _site/img/
+          cp CHANGELOG.md _site/CHANGELOG.md
           touch _site/.nojekyll
 
       - uses: actions/upload-pages-artifact@v3

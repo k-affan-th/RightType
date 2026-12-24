@@ -1,4 +1,4 @@
-/* RightType GitHub Pages — zero-dependency interactive app preview & typing simulator */
+/* RightType GitHub Pages — zero-dependency simulator, real screenshot gallery & live changelog */
 (function () {
   "use strict";
 
@@ -59,29 +59,79 @@
     ["test", "en"], ["world", "en"], ["right", "en"], ["type", "en"], ["ok", "en"]
   ]);
 
-  // Shared reactive state syncing Simulator <-> Miniature App
-  const state = {
-    mode: "auto", // auto | suggest | manual
-    packs: { med: true, chem: true, tech: true },
-    options: { liveTyping: true, spelling: false, addresses: true },
-    appModes: {
-      "code.exe": "code",
-      "chrome.exe": "auto",
-      "LINE.exe": "suggest",
-      "WINWORD.EXE": "auto",
-      "wt.exe": "off"
+  const GALLERY_ITEMS = [
+    {
+      id: "settings",
+      src: "img/settings.png",
+      isNew: false,
+      th: ["ตั้งค่าหลัก", "โหมดสว่าง", "เลือกโหมด Manual / Suggest / Auto ปรับระดับคำใบ้ที่เคอร์เซอร์ และลองพิมพ์ทดสอบได้ทันทีในหน้า Settings"],
+      en: ["Main settings", "Light mode", "Choose Manual, Suggest, or Auto mode, tune cursor hints, and test typing right inside Settings."]
     },
-    selectedApp: "code.exe",
-    pendingOffer: null, // { start, end, original, converted }
-    lastFix: null,      // { start, end, before, after }
-    history: []         // [{ input, out, kept, reason }]
+    {
+      id: "words",
+      src: "img/words.png",
+      isNew: true,
+      th: ["คลังคำศัพท์เฉพาะทาง", "ใหม่ใน 2.7.2", "เปิด-ปิดแยกคลังยาและการแพทย์, เคมีและห้องแล็บ, และไอทีและโค้ดได้ทันทีโดยไม่ต้องรีสตาร์ตแอป"],
+      en: ["Domain word packs", "New in 2.7.2", "Toggle medical & drug names, chemistry & lab formulas, and tech terms independently with instant effect."]
+    },
+    {
+      id: "apps",
+      src: "img/apps-dark.png",
+      isNew: false,
+      th: ["โหมดแยกตามแอป", "โหมดมืด", "ตั้งให้ editor เข้า Code mode อัตโนมัติ ปิดตัวเองใน terminal และเลือกจำภาษาของแต่ละช่องได้"],
+      en: ["Per-app modes", "Dark mode", "Auto-enable Code mode in editors, stay out of terminals, and configure each app independently."]
+    },
+    {
+      id: "palette",
+      src: "img/palette-dark.png",
+      isNew: false,
+      th: ["Command palette", "โหมดมืด", "กด Ctrl+Alt+Space เพื่อซ่อมทั้งช่อง แปลง พ.ศ.↔ค.ศ. บาทเป็นตัวอักษร หรือสั่งหยุดชั่วคราว"],
+      en: ["Command palette", "Dark mode", "Press Ctrl+Alt+Space to fix a whole field, convert Thai dates or Baht text, or pause temporarily."]
+    },
+    {
+      id: "tools",
+      src: "img/tools-dark.png",
+      isNew: false,
+      th: ["เครื่องมือคีย์บอร์ด", "โหมดมืด", "ตรวจสุขภาพปุ่มค้าง Sticky Keys / Filter Keys เปิดโหมดเช็ดแป้นพิมพ์ ทดสอบปุ่ม และดูผังคีย์บอร์ด"],
+      en: ["Keyboard tools", "Dark mode", "Check stuck keys and Sticky/Filter Keys, lock keys to clean, test switches, or open the keymap."]
+    },
+    {
+      id: "hotkeys",
+      src: "img/hotkeys-th.png",
+      isNew: false,
+      th: ["แป้นและปุ่มลัด", "โหมดสว่าง", "ตรวจแป้นพิมพ์ที่ติดตั้งให้อัตโนมัติ (ไทย Kedmanee/Pattachote/Manoonchai · อังกฤษ US/UK/Dvorak/Colemak) และเปลี่ยนปุ่มลัดได้ทุกปุ่ม"],
+      en: ["Layouts & hotkeys", "Light mode", "Auto-detects installed Thai & English layouts and lets you rebind every RightType shortcut."]
+    },
+    {
+      id: "practice",
+      src: "img/practice-th.png",
+      isNew: false,
+      th: ["ฝึกพิมพ์ภาษาไทย", "โหมดสว่าง", "รองรับทั้งเกษมณี ปัตตโชติ และมนูญชัย พร้อมโหมดบทเรียน จับเวลา 60 วินาที และเกมคำตก"],
+      en: ["Thai typing practice", "Light mode", "Supports Kedmanee, Pattachote, and Manoonchai with lessons, 60-second runs, and falling-word game."]
+    },
+    {
+      id: "fixer",
+      src: "img/fix-text-th.png",
+      isNew: false,
+      th: ["ซ่อมข้อความทีละชุด", "โหมดสว่าง", "วางย่อหน้าที่พิมพ์ผิดภาษาเพื่อแก้เฉพาะคำที่ผิด โดยคงคำอังกฤษและศัพท์เฉพาะทางที่ถูกไว้ครบ"],
+      en: ["Batch text fixer", "Light mode", "Paste mixed paragraphs to fix only the wrong-layout words while leaving valid terms untouched."]
+    }
+  ];
+
+  // Simulator state
+  const state = {
+    mode: "auto",
+    packs: { med: true, chem: true, tech: true },
+    pendingOffer: null,
+    lastFix: null,
+    history: []
   };
 
   const I18N = {
     th: {
       pageTitle: "RightType — พิมพ์ผิดภาษา แก้ให้เอง",
       navDemo: "จำลองพิมพ์จริง",
-      navShowcase: "ลองคลิกแอป",
+      navShowcase: "แกลเลอรี",
       navInstall: "ติดตั้ง",
       navPrivacy: "ความเป็นส่วนตัว",
       heroTitle: "พิมพ์ผิดภาษา<br>แก้ให้เอง",
@@ -108,8 +158,6 @@
       modeAuto: "อัตโนมัติ",
       modeSuggest: "แนะนำ",
       modeManual: "กดแก้เอง",
-      modeCode: "โค้ด",
-      modeOff: "ปิด",
       simPlay: "เล่นตัวอย่างพิมพ์จริง",
       simStop: "หยุดตัวอย่าง",
       simClear: "ล้าง",
@@ -124,61 +172,12 @@
       btnAccept: "รับคำแนะนำ",
       btnUndo: "ย้อนกลับ",
       demoDisclaimer: "* ตัวอย่างบนเว็บจำลองเฉพาะตารางแป้น Kedmanee และคลังตัวอย่างย่อ — ตัวแอปจริงทำงานในเครื่องพร้อมคลังคำไทย 61,600+ คำ คำอังกฤษ 90,000+ คำ และคลังศัพท์เฉพาะทางครบชุด",
-      showcaseEyebrow: "หน้าตาจริง · 2.7.2",
-      showcaseTitle: "ลองกดเล่นหน้าตาแอปจริง หรือดูภาพหน้าจอ",
-      showcaseSub: "ค่าที่เปลี่ยนในหน้าต่างแอปจำลองด้านล่าง จะส่งผลกับช่องจำลองพิมพ์จริงด้านบนทันที",
-      viewInteractive: "ลองคลิกหน้าตาแอป (Interactive)",
-      viewScreenshots: "ภาพหน้าจอจริง 2.7.2",
-      miniTitle: "RightType · ตั้งค่า",
-      miniTagline: "พิมพ์ไปเลย ไม่ต้องคอยดูภาษา",
-      miniSearchPh: "ค้นหาตั้งค่า... (Ctrl+F)",
-      miniVerLabel: "เวอร์ชัน 2.7.2",
-      navPageFixing: "การแก้คำ",
-      navPageWords: "คลังคำศัพท์เฉพาะทาง",
-      navPageApps: "โหมดแยกตามแอป",
-      navPagePalette: "Command palette",
-      miniFixTitle: "การแก้คำ",
-      miniTestLabel: "ลองพิมพ์ทดสอบที่นี่",
-      miniTestPh: "ลองพิมพ์ l;ylfu + เว้นวรรค",
-      miniWhatFixed: "สิ่งที่แก้ให้",
-      optLiveTitle: "แสดงภาษาไทยขณะพิมพ์",
-      optLiveDesc: "โหมดอัตโนมัติแปลงเป็นไทยขณะพิมพ์ ถ้าปิดจะแปลงเมื่อจบคำ",
-      optSpellTitle: "แก้คำสะกดและการกดปุ่มข้างเคียง",
-      optSpellDesc: "แก้คำไทยที่มักสะกดผิดและคำที่กดปุ่มข้างเคียงผิดในโหมดอัตโนมัติ",
-      optAddrTitle: "ที่อยู่เว็บ อีเมล และตัวเลข",
-      optAddrDesc: "แก้ name@gmail.com, www...., 100, 10:30 ให้ถูก",
-      optAccentTitle: "ธีมสีเน้น (Customization)",
-      optAccentDesc: "เลือกสีเน้นเดียวกับในแอปจริง — เปลี่ยนทั้งหน้าเว็บทันที",
-      miniWordsTitle: "คลังคำศัพท์เฉพาะทาง",
-      miniWordsSub: "เปิด-ปิดแยกคลังได้ทันที — ลองปิดแล้วกลับไปกด + metformin / + NaOH ด้านบน",
-      packMedTitle: "ยาและการแพทย์",
-      packMedDesc: "ชื่อยาไทย-อังกฤษ (~1,480 ชื่อ) โรค หัตถการ และค่าแล็บ (HbA1c, eGFR, CBC)",
-      packChemTitle: "เคมีและห้องแล็บ",
-      packChemDesc: "สูตรเคมี (NaOH, HCl, CaCO3) สารเคมี รีเอเจนต์ และวิธีวิเคราะห์ (HPLC, qPCR)",
-      packTechTitle: "ไอทีและโค้ด",
-      packTechDesc: "ภาษาโปรแกรม เฟรมเวิร์ก ชื่อรุ่น AI (DeepSeek, Ollama, vLLM) และคำสั่งเทอร์มินัล",
-      miniAppsTitle: "โหมดแยกตามแอป",
-      miniAppsSub: "คลิกเลือกแอป แล้วกดเปลี่ยนโหมดด้านล่างได้ทันที",
-      palFilterPh: "↑↓ Enter · 1–9 · พิมพ์เพื่อค้นหา (เช่น ซ่อม, หยุด, :jv,)",
-      palModeHead: "โหมด",
-      cmdFixField: "ซ่อมทั้งช่องนี้",
-      cmdFixWrong: "แก้เฉพาะคำที่พิมพ์ผิดแป้น",
-      cmdThaiNorm: "จัดอักษรไทยเป็นมาตรฐาน",
-      cmdPause: "หยุดชั่วคราว 30 นาที",
-      palModeAuto: "โหมดอัตโนมัติ",
-      palModeSuggest: "โหมดแนะนำ",
-      palModeManual: "โหมดกดแก้เอง",
-      statusAuto: "เปิดอยู่ · แก้คำผิดภาษาอัตโนมัติ",
-      statusSuggest: "เปิดอยู่ · แสดงคำแนะนำให้กด Tab",
-      statusManual: "เปิดอยู่ · ไม่แก้อะไรจนกว่าคุณจะกด Shift+Backspace",
-      tabSettings: "ตั้งค่า",
-      tabWords: "คลังคำศัพท์เฉพาะทาง",
-      tabApps: "โหมดแยกตามแอป",
-      tabPalette: "Command palette",
-      tabTools: "เครื่องมือคีย์บอร์ด",
-      tabPractice: "ฝึกพิมพ์ภาษาไทย",
-      tabFixer: "ซ่อมข้อความ",
+      galleryEyebrow: "แกลเลอรี · ภาพจริงรุ่น 2.7.2",
+      galleryTitle: "หน้าตาจริงของ RightType",
+      gallerySub: "ภาพจับหน้าจอจากแอป Windows รุ่น 2.7.2 ทั้งโหมดสว่างและโหมดมืด กดลูกศรหรือคลิกภาพเพื่อขยายเต็มจอ",
       zoomHint: "คลิกเพื่อขยาย",
+      btnZoomFull: "ดูภาพเต็มจอ ↗",
+      badgeNew: "ใหม่",
       installEyebrow: "ติดตั้งง่าย",
       installTitle: "เลือกวิธีที่เหมาะกับเครื่องของคุณ",
       installSub: "ไม่จำเป็นต้องใช้ GitHub เป็น — กดปุ่มที่ตรงกับคอมพิวเตอร์ของคุณแล้วติดตั้งได้ทันที",
@@ -210,19 +209,21 @@
       f4Title: "เครื่องมือคีย์บอร์ดครบ",
       f4Desc: "ฝึกพิมพ์ไทย ทดสอบปุ่ม โหมดเช็ดแป้นพิมพ์ Command palette, Snippets, สูตรคณิตศาสตร์ และสลับภาษาด้วยแตะ CapsLock",
       fullGuide: "คู่มือฉบับเต็ม",
+      clEyebrow: "อัปเดตล่าสุด",
+      clTitle: "ประวัติการเปลี่ยนแปลง (Changelog)",
+      clSub: "ดึงจากไฟล์ CHANGELOG.md โดยตรง — กดแต่ละเวอร์ชันเพื่ออ่านรายละเอียด",
+      clMore: "ดูเวอร์ชันเก่ากว่า",
+      clLess: "ซ่อนเวอร์ชันเก่า",
+      clFull: "เปิด CHANGELOG.md เต็มบน GitHub ↗",
       supportEyebrow: "สนับสนุน",
       supportTitle: "ฟรีและเปิดซอร์ส 100%",
       supportSub: "หาก RightType ช่วยให้งานคุณสะดวกขึ้น ร่วมสนับสนุนค่ากาแฟได้ตามสะดวกครับ",
       footerBuiltBy: "พัฒนาโดย",
-      toastAccent: (name) => `เปลี่ยนสีเน้นเป็น ${name} แล้ว`,
       packMed: "คลังยา/แพทย์",
       packChem: "คลังเคมี",
       packTech: "คลังไอที",
       packEn: "คำอังกฤษ",
-      toastMode: (m) => `สลับเป็นโหมด${m}แล้ว`,
       toastPack: (name, on) => `${on ? "เปิด" : "ปิด"}${name}แล้ว`,
-      toastApp: (app, m) => `${app} → โหมด${m}`,
-      toastCmdDone: (label) => `เรียกใช้: ${label}`,
       toastUndo: "ย้อนการแก้ล่าสุดแล้ว",
       pillKept: (w, lbl) => `✓ คง ${w} (${lbl})`,
       pillFixed: (a, b) => `แก้แล้ว: ${a} → ${b}`,
@@ -235,7 +236,7 @@
     en: {
       pageTitle: "RightType — Wrong keyboard layout? Fixed automatically.",
       navDemo: "Live simulator",
-      navShowcase: "Interactive app",
+      navShowcase: "Gallery",
       navInstall: "Install",
       navPrivacy: "Privacy",
       heroTitle: "Wrong layout?<br>Fixed automatically.",
@@ -262,8 +263,6 @@
       modeAuto: "Auto",
       modeSuggest: "Suggest",
       modeManual: "Manual",
-      modeCode: "Code",
-      modeOff: "Off",
       simPlay: "Play live demo",
       simStop: "Stop demo",
       simClear: "Clear",
@@ -278,61 +277,12 @@
       btnAccept: "Accept offer",
       btnUndo: "Undo",
       demoDisclaimer: "* Browser simulator uses the Kedmanee map and a small sample dictionary. The desktop app runs locally with 61,600+ Thai words, 90,000+ English words, and full domain packs.",
-      showcaseEyebrow: "Real UI · 2.7.2",
-      showcaseTitle: "Click through the app, or browse screenshots",
-      showcaseSub: "Changes you make inside the interactive app below sync instantly with the typing simulator above.",
-      viewInteractive: "Clickable App (Interactive)",
-      viewScreenshots: "Real 2.7.2 Screenshots",
-      miniTitle: "RightType · Settings",
-      miniTagline: "Type freely in the right layout",
-      miniSearchPh: "Search settings... (Ctrl+F)",
-      miniVerLabel: "Version 2.7.2",
-      navPageFixing: "Fixing",
-      navPageWords: "Domain word packs",
-      navPageApps: "Per-app modes",
-      navPagePalette: "Command palette",
-      miniFixTitle: "Fixing",
-      miniTestLabel: "Try typing here",
-      miniTestPh: "Type l;ylfu + Space",
-      miniWhatFixed: "What gets fixed",
-      optLiveTitle: "Show Thai while typing",
-      optLiveDesc: "In Auto mode, converts as you type; otherwise converts at word boundary.",
-      optSpellTitle: "Fix spelling & adjacent keys",
-      optSpellDesc: "Fixes common Thai typos and adjacent-key slips in Auto mode.",
-      optAddrTitle: "Web addresses, emails & numbers",
-      optAddrDesc: "Fixes name@gmail.com, www...., 100, and 10:30 automatically.",
-      optAccentTitle: "Accent theme (Customization)",
-      optAccentDesc: "Matches RightType's real accent presets — updates the whole page live.",
-      miniWordsTitle: "Domain word packs",
-      miniWordsSub: "Toggle packs live — turn one off and click + metformin / + NaOH above to see the difference.",
-      packMedTitle: "Medical & drugs",
-      packMedDesc: "~1,480 Thai/English drug names, clinical terms & labs (HbA1c, eGFR, CBC).",
-      packChemTitle: "Chemistry & lab",
-      packChemDesc: "Formulas (NaOH, HCl, CaCO3), reagents & analytical methods (HPLC, qPCR).",
-      packTechTitle: "Tech & code",
-      packTechDesc: "Languages, frameworks, AI models (DeepSeek, Ollama, vLLM) & shell commands.",
-      miniAppsTitle: "Per-app modes",
-      miniAppsSub: "Select an app, then pick its mode below.",
-      palFilterPh: "↑↓ Enter · 1–9 · type to search (wrong layout works too)",
-      palModeHead: "Mode",
-      cmdFixField: "Fix this field",
-      cmdFixWrong: "Fix only wrong-layout words",
-      cmdThaiNorm: "Thai in standard form",
-      cmdPause: "Pause for 30 minutes",
-      palModeAuto: "Auto mode",
-      palModeSuggest: "Suggest mode",
-      palModeManual: "Manual mode",
-      statusAuto: "Active · fixes wrong-layout words automatically",
-      statusSuggest: "Active · shows an offer pill to accept with Tab",
-      statusManual: "Active · waits for Shift+Backspace",
-      tabSettings: "Settings",
-      tabWords: "Domain word packs",
-      tabApps: "Per-app modes",
-      tabPalette: "Command palette",
-      tabTools: "Keyboard tools",
-      tabPractice: "Thai practice",
-      tabFixer: "Fix text",
+      galleryEyebrow: "Gallery · Real 2.7.2 UI",
+      galleryTitle: "See RightType in action",
+      gallerySub: "Real screenshots captured from the Windows 2.7.2 app in light and dark modes. Use arrows or click any image to zoom.",
       zoomHint: "Click to zoom",
+      btnZoomFull: "View fullscreen ↗",
+      badgeNew: "NEW",
       installEyebrow: "Easy setup",
       installTitle: "Pick the installer for your PC",
       installSub: "No GitHub experience needed — click the option matching your device.",
@@ -364,19 +314,21 @@
       f4Title: "Full keyboard toolkit",
       f4Desc: "Thai typing practice, key tester, keyboard-cleaning lock, Command palette, snippets, math shortcuts, and tap-CapsLock language switching.",
       fullGuide: "Full guide",
+      clEyebrow: "What's new",
+      clTitle: "Release Changelog",
+      clSub: "Loaded directly from CHANGELOG.md — expand any version for full release notes.",
+      clMore: "Show older releases",
+      clLess: "Hide older releases",
+      clFull: "Open full CHANGELOG.md on GitHub ↗",
       supportEyebrow: "Support",
       supportTitle: "100% free and open source",
       supportSub: "If RightType saves you time, a coffee tip is always appreciated.",
       footerBuiltBy: "Built by",
-      toastAccent: (name) => `Accent theme changed to ${name}`,
       packMed: "Medical pack",
       packChem: "Chemistry pack",
       packTech: "Tech pack",
       packEn: "English word",
-      toastMode: (m) => `Switched to ${m} mode`,
       toastPack: (name, on) => `${on ? "Enabled" : "Disabled"} ${name}`,
-      toastApp: (app, m) => `${app} → ${m}`,
-      toastCmdDone: (label) => `Ran: ${label}`,
       toastUndo: "Undid last replacement",
       pillKept: (w, lbl) => `✓ Kept ${w} (${lbl})`,
       pillFixed: (a, b) => `Fixed: ${a} → ${b}`,
@@ -388,64 +340,14 @@
     }
   };
 
-  const SHOWCASE = {
-    settings: {
-      src: "img/settings.png",
-      th: ["ตั้งค่าหลัก", "เลือกโหมด Manual / Suggest / Auto ปรับการแสดงผลที่เคอร์เซอร์ และตั้งค่าพื้นฐานได้ครบในหน้าเดียว"],
-      en: ["Main settings", "Choose Manual, Suggest, or Auto mode, tweak cursor hints, and configure everyday options in one place."]
-    },
-    words: {
-      src: "img/words.png",
-      th: ["คลังคำศัพท์เฉพาะทาง (ใหม่ใน 2.7.2)", "เปิด-ปิดแยกคลังยาและการแพทย์, เคมีและห้องแล็บ, และไอทีและโค้ดได้ทันทีตามงานที่พิมพ์"],
-      en: ["Domain word packs (new in 2.7.2)", "Toggle medical/drug names, chemistry & lab formulas, and tech vocabulary independently."]
-    },
-    apps: {
-      src: "img/apps-dark.png",
-      th: ["โหมดแยกตามแอป", "ตั้งให้ editor เข้า Code mode อัตโนมัติ ปิดตัวเองใน terminal และเลือกเดาภาษาของแต่ละช่องได้"],
-      en: ["Per-app modes", "Automatically enable Code mode in editors, stay out of terminals, and optionally remember each field's language."]
-    },
-    palette: {
-      src: "img/palette-dark.png",
-      th: ["Command palette", "กด Ctrl+Alt+Space เพื่อซ่อมข้อความทั้งช่อง แปลง พ.ศ.↔ค.ศ. บาทเป็นตัวอักษร หรือสั่งพักชั่วคราว"],
-      en: ["Command palette", "Press Ctrl+Alt+Space to fix a whole field, convert Thai dates or Baht text, or pause temporarily."]
-    },
-    tools: {
-      src: "img/tools-dark.png",
-      th: ["เครื่องมือคีย์บอร์ด", "ตรวจปุ่มค้าง Sticky Keys / Filter Keys เปิดโหมดเช็ดแป้นพิมพ์ ทดสอบปุ่ม และดูผังคีย์บอร์ด"],
-      en: ["Keyboard tools", "Check stuck keys, Sticky/Filter Keys, launch cleaning mode, key tester, or the on-screen keymap."]
-    },
-    practice: {
-      src: "img/practice-th.png",
-      th: ["ฝึกพิมพ์ภาษาไทย", "รองรับทั้งเกษมณี ปัตตโชติ และมนูญชัย พร้อมโหมดบทเรียน จับเวลา 60 วินาที และเกมคำตก"],
-      en: ["Thai typing practice", "Supports Kedmanee, Pattachote, and Manoonchai with lessons, 60-second runs, and falling-word game."]
-    },
-    fixer: {
-      src: "img/fix-text-th.png",
-      th: ["ซ่อมข้อความทีละชุด", "วางย่อหน้าที่พิมพ์ผิดภาษาเพื่อแก้เฉพาะคำที่ผิด โดยคงคำอังกฤษและศัพท์เฉพาะทางที่ถูกไว้ครบ"],
-      en: ["Batch text fixer", "Paste mixed paragraphs to convert only the wrong-layout words while leaving valid terms untouched."]
-    }
-  };
-
   let currentLang = document.documentElement.dataset.lang === "en" ? "en" : "th";
-  let currentShot = "settings";
+  let currentSlide = 0;
   let detectedEnv = { os: "other", arch: "x64" };
   let releaseData = null;
+  let changelogExpandedAll = false;
 
   function t(key) {
     return (I18N[currentLang] && I18N[currentLang][key]) || I18N.th[key] || key;
-  }
-
-  function modeLabel(m) {
-    if (m === "auto") return t("modeAuto");
-    if (m === "suggest") return t("modeSuggest");
-    if (m === "manual") return t("modeManual");
-    if (m === "code") return t("modeCode");
-    return t("modeOff");
-  }
-
-  function modeBadge(m) {
-    const ico = m === "auto" ? "⚡" : m === "suggest" ? "💡" : m === "manual" ? "⌨" : m === "code" ? "{}" : "⏻";
-    return `${ico} ${modeLabel(m)}`;
   }
 
   function packLabel(p) {
@@ -456,7 +358,6 @@
     return "";
   }
 
-  // Raw Kedmanee flip
   function flipWord(word) {
     const hasThai = /[\u0E00-\u0E7F]/.test(word);
     const hasAscii = /[A-Za-z]/.test(word);
@@ -472,24 +373,15 @@
 
   function analyzeWord(word) {
     if (!word) return { kind: "empty", out: word, reason: "" };
-
-    // Exact-case protected tokens (formulas, clinical notation, brand casing)
     if (PROTECTED_EXACT.has(word)) {
       const pack = PROTECTED_EXACT.get(word);
-      if (pack === "en" || state.packs[pack]) {
-        return { kind: "kept", out: word, reason: pack };
-      }
+      if (pack === "en" || state.packs[pack]) return { kind: "kept", out: word, reason: pack };
     }
-
-    // Lowercase protected tokens (drugs, chem names, tech terms, base EN)
     const lower = word.toLowerCase();
     if (PROTECTED_LOWER.has(lower)) {
       const pack = PROTECTED_LOWER.get(lower);
-      if (pack === "en" || state.packs[pack]) {
-        return { kind: "kept", out: word, reason: pack };
-      }
+      if (pack === "en" || state.packs[pack]) return { kind: "kept", out: word, reason: pack };
     }
-
     const converted = flipWord(word);
     if (converted !== word) {
       return { kind: "convert", out: converted, reason: /[\u0E00-\u0E7F]/.test(word) ? "th2en" : "en2th" };
@@ -497,9 +389,8 @@
     return { kind: "keep", out: word, reason: "" };
   }
 
-  // Sync mode, vocab packs, options, and app list UI everywhere
-  function syncStateUI() {
-    document.querySelectorAll("#sim-mode-seg .seg-btn, #mini-mode-seg .seg-btn").forEach((btn) => {
+  function syncSimUI() {
+    document.querySelectorAll("#sim-mode-seg .seg-btn").forEach((btn) => {
       const active = btn.dataset.mode === state.mode;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
@@ -511,13 +402,6 @@
         : state.mode === "suggest" ? t("hintSuggest") : t("hintManual");
     }
 
-    const miniStatus = document.getElementById("mini-fix-status");
-    if (miniStatus) {
-      miniStatus.textContent = state.mode === "auto" ? t("statusAuto")
-        : state.mode === "suggest" ? t("statusSuggest") : t("statusManual");
-    }
-
-    // Pack pills in simulator
     document.querySelectorAll(".pack-pill[data-pack]").forEach((btn) => {
       const k = btn.dataset.pack;
       const on = Boolean(state.packs[k]);
@@ -526,49 +410,10 @@
       btn.textContent = `${on ? "✓" : "○"} ${base}`;
     });
 
-    // Pack switches in miniature app
-    document.querySelectorAll(".rt-switch[data-pack-switch]").forEach((sw) => {
-      const k = sw.dataset.packSwitch;
-      const on = Boolean(state.packs[k]);
-      sw.classList.toggle("on", on);
-      sw.setAttribute("aria-checked", on ? "true" : "false");
-    });
-
-    // Option switches in miniature app
-    document.querySelectorAll(".rt-switch[data-option]").forEach((sw) => {
-      const k = sw.dataset.option;
-      const on = Boolean(state.options[k]);
-      sw.classList.toggle("on", on);
-      sw.setAttribute("aria-checked", on ? "true" : "false");
-    });
-
-    // App mode badges + active mode button
-    Object.keys(state.appModes).forEach((app) => {
-      const badge = document.querySelector(`[data-app-badge="${app}"]`);
-      if (badge) badge.textContent = modeBadge(state.appModes[app]);
-    });
-    document.querySelectorAll("#mini-app-table .app-row").forEach((row) => {
-      row.classList.toggle("selected", row.dataset.app === state.selectedApp);
-    });
-    const curAppMode = state.appModes[state.selectedApp];
-    document.querySelectorAll("#mini-app-modes .app-mode-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.setAppMode === curAppMode);
-    });
-
     const acceptBtn = document.getElementById("sim-btn-accept");
     const undoBtn = document.getElementById("sim-btn-undo");
     if (acceptBtn) acceptBtn.disabled = !state.pendingOffer;
     if (undoBtn) undoBtn.disabled = !state.lastFix;
-  }
-
-  let toastTimer = null;
-  function showMiniToast(text) {
-    const el = document.getElementById("mini-toast");
-    if (!el) return;
-    el.textContent = text;
-    el.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
   }
 
   function showFloatPill(text, opts = {}) {
@@ -646,19 +491,11 @@
     const offer = state.pendingOffer;
     if (!input || !offer) return;
     replaceRange(input, offer.start, offer.end, offer.converted);
-    state.lastFix = {
-      start: offer.start,
-      end: offer.start + offer.converted.length,
-      before: offer.original,
-      after: offer.converted
-    };
+    state.lastFix = { start: offer.start, end: offer.start + offer.converted.length, before: offer.original, after: offer.converted };
     state.pendingOffer = null;
     pushLog({ input: offer.original, out: offer.converted, kept: false, reason: "accept" });
-    showFloatPill(t("pillFixed")(offer.original, offer.converted), {
-      actionLabel: t("btnUndo"),
-      onAction: undoLastFix
-    });
-    syncStateUI();
+    showFloatPill(t("pillFixed")(offer.original, offer.converted), { actionLabel: t("btnUndo"), onAction: undoLastFix });
+    syncSimUI();
   }
 
   function undoLastFix() {
@@ -670,7 +507,7 @@
     }
     state.lastFix = null;
     showFloatPill(t("toastUndo"), { kept: true });
-    syncStateUI();
+    syncSimUI();
   }
 
   function fixLastWordNow() {
@@ -685,11 +522,8 @@
     state.pendingOffer = null;
     state.lastFix = { start, end: start + flipped.length, before: word, after: flipped };
     pushLog({ input: word, out: flipped, kept: false, reason: "manual" });
-    showFloatPill(t("pillFixed")(word, flipped), {
-      actionLabel: t("btnUndo"),
-      onAction: undoLastFix
-    });
-    syncStateUI();
+    showFloatPill(t("pillFixed")(word, flipped), { actionLabel: t("btnUndo"), onAction: undoLastFix });
+    syncSimUI();
   }
 
   function processBoundary(el, boundaryPos) {
@@ -700,7 +534,7 @@
       state.pendingOffer = null;
       pushLog({ input: word, out: word, kept: true, reason: res.reason });
       showFloatPill(t("pillKept")(word, packLabel(res.reason)), { kept: true });
-      syncStateUI();
+      syncSimUI();
       return;
     }
     if (res.kind !== "convert") return;
@@ -710,27 +544,18 @@
       state.pendingOffer = null;
       state.lastFix = { start, end: start + res.out.length, before: word, after: res.out };
       pushLog({ input: word, out: res.out, kept: false, reason: res.reason });
-      showFloatPill(t("pillFixed")(word, res.out), {
-        actionLabel: t("btnUndo"),
-        onAction: undoLastFix
-      });
+      showFloatPill(t("pillFixed")(word, res.out), { actionLabel: t("btnUndo"), onAction: undoLastFix });
     } else if (state.mode === "suggest") {
       state.pendingOffer = { start, end, original: word, converted: res.out };
-      showFloatPill(t("pillOffer")(word, res.out), {
-        actionLabel: "Tab ↵",
-        onAction: acceptPendingOffer
-      });
+      showFloatPill(t("pillOffer")(word, res.out), { actionLabel: "Tab ↵", onAction: acceptPendingOffer });
     } else {
       state.pendingOffer = null;
-      showFloatPill(t("pillManualHint")(word), {
-        actionLabel: "Shift+⌫",
-        onAction: fixLastWordNow
-      });
+      showFloatPill(t("pillManualHint")(word), { actionLabel: "Shift+⌫", onAction: fixLastWordNow });
     }
-    syncStateUI();
+    syncSimUI();
   }
 
-  // Animated auto-type demo inside #sim-input
+  // Auto-type demo inside #sim-input
   let simDemoTimer = null;
   let simPlaying = false;
   function stopSimDemo() {
@@ -755,7 +580,7 @@
     state.history = [];
     renderLog();
     hideFloatPill();
-    syncStateUI();
+    syncSimUI();
 
     const words = ["l;ylfu8iy[", "แนพพำแะ", "metformin", "NaOH"];
     let wIdx = 0;
@@ -763,18 +588,14 @@
 
     const tick = () => {
       if (!simPlaying) return;
-      if (wIdx >= words.length) {
-        stopSimDemo();
-        return;
-      }
+      if (wIdx >= words.length) { stopSimDemo(); return; }
       const w = words[wIdx];
       if (cIdx < w.length) {
         input.value += w[cIdx++];
         simDemoTimer = setTimeout(tick, 75);
       } else {
         input.value += " ";
-        const endPos = input.value.length - 1;
-        processBoundary(input, endPos);
+        processBoundary(input, input.value.length - 1);
         wIdx++;
         cIdx = 0;
         if (state.mode === "suggest" && state.pendingOffer) {
@@ -783,17 +604,12 @@
             acceptPendingOffer();
             simDemoTimer = setTimeout(tick, 520);
           }, 560);
-        } else if (state.mode === "manual") {
-          const check = analyzeWord(w);
-          if (check.kind === "convert") {
-            simDemoTimer = setTimeout(() => {
-              if (!simPlaying) return;
-              fixLastWordNow();
-              simDemoTimer = setTimeout(tick, 520);
-            }, 560);
-          } else {
+        } else if (state.mode === "manual" && analyzeWord(w).kind === "convert") {
+          simDemoTimer = setTimeout(() => {
+            if (!simPlaying) return;
+            fixLastWordNow();
             simDemoTimer = setTimeout(tick, 520);
-          }
+          }, 560);
         } else {
           simDemoTimer = setTimeout(tick, 520);
         }
@@ -831,7 +647,7 @@
 
     let sIdx = 0;
     let cIdx = 0;
-    let phase = "typing"; // typing -> hold
+    let phase = "typing";
 
     const step = () => {
       if (heroPaused) return;
@@ -878,6 +694,205 @@
     heroTimer = setTimeout(step, 400);
   }
 
+  // Real 2.7.2 Screenshot Gallery
+  function renderGalleryThumbs() {
+    const wrap = document.getElementById("gallery-thumbs");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    GALLERY_ITEMS.forEach((item, idx) => {
+      const [title] = item[currentLang];
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "tab";
+      btn.className = "thumb-card" + (idx === currentSlide ? " active" : "");
+      btn.setAttribute("aria-selected", idx === currentSlide ? "true" : "false");
+      btn.innerHTML = `
+        <div class="thumb-img-wrap">
+          <img src="${item.src}" alt="${escapeHtml(title)}" loading="lazy">
+          ${item.isNew ? `<span class="thumb-badge-new">${t("badgeNew")}</span>` : ""}
+        </div>
+        <span class="thumb-title">${escapeHtml(title)}</span>
+      `;
+      btn.addEventListener("click", () => selectSlide(idx));
+      wrap.appendChild(btn);
+    });
+  }
+
+  function updateLightboxContent() {
+    const lbImg = document.getElementById("lightbox-img");
+    const lbCap = document.getElementById("lightbox-caption");
+    const item = GALLERY_ITEMS[currentSlide];
+    const [title, tag, desc] = item[currentLang];
+    if (lbImg) {
+      lbImg.src = item.src;
+      lbImg.alt = title;
+    }
+    if (lbCap) lbCap.textContent = `${currentSlide + 1} / ${GALLERY_ITEMS.length} · ${title} (${tag}) — ${desc}`;
+  }
+
+  function selectSlide(idx) {
+    const total = GALLERY_ITEMS.length;
+    currentSlide = ((idx % total) + total) % total;
+    const item = GALLERY_ITEMS[currentSlide];
+    const [title, tag, desc] = item[currentLang];
+
+    const img = document.getElementById("gallery-img");
+    const titleEl = document.getElementById("gallery-title");
+    const tagEl = document.getElementById("gallery-tag");
+    const descEl = document.getElementById("gallery-desc");
+    const counterEl = document.getElementById("gallery-counter");
+
+    if (img) {
+      img.src = item.src;
+      img.alt = title;
+    }
+    if (titleEl) titleEl.textContent = title;
+    if (tagEl) {
+      tagEl.textContent = tag;
+      tagEl.classList.toggle("is-new", item.isNew);
+    }
+    if (descEl) descEl.textContent = desc;
+    if (counterEl) counterEl.textContent = `${currentSlide + 1} / ${total}`;
+
+    document.querySelectorAll("#gallery-thumbs .thumb-card").forEach((card, i) => {
+      const active = i === currentSlide;
+      card.classList.toggle("active", active);
+      card.setAttribute("aria-selected", active ? "true" : "false");
+    });
+
+    const lightbox = document.getElementById("lightbox");
+    if (lightbox && !lightbox.hidden) updateLightboxContent();
+  }
+
+  function openLightbox() {
+    const lightbox = document.getElementById("lightbox");
+    if (!lightbox) return;
+    updateLightboxContent();
+    lightbox.hidden = false;
+  }
+
+  // Safe HTML escaping + inline markdown formatting for CHANGELOG.md
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function formatInlineMd(text) {
+    let s = escapeHtml(text);
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    return s;
+  }
+
+  function parseChangelog(md) {
+    const releases = [];
+    let current = null;
+    let group = null;
+    const lines = md.replace(/\r\n/g, "\n").split("\n");
+
+    for (const rawLine of lines) {
+      const verMatch = rawLine.match(/^##\s+\[([^\]]+)\]\s*(?:[-–—]\s*(.*))?$/);
+      if (verMatch) {
+        if (current) releases.push(current);
+        current = { version: verMatch[1].trim(), date: (verMatch[2] || "").trim(), groups: [] };
+        group = null;
+        continue;
+      }
+      if (!current) continue;
+
+      const secMatch = rawLine.match(/^###\s+(.+)$/);
+      if (secMatch) {
+        group = { title: secMatch[1].trim(), items: [] };
+        current.groups.push(group);
+        continue;
+      }
+
+      const bulletMatch = rawLine.match(/^-\s+(.+)$/);
+      if (bulletMatch) {
+        if (!group) {
+          group = { title: "Changes", items: [] };
+          current.groups.push(group);
+        }
+        group.items.push(bulletMatch[1].trim());
+        continue;
+      }
+
+      // Wrapped continuation line for previous bullet
+      const contMatch = rawLine.match(/^\s{2,}(\S.*)$/);
+      if (contMatch && group && group.items.length > 0) {
+        group.items[group.items.length - 1] += " " + contMatch[1].trim();
+      }
+    }
+    if (current) releases.push(current);
+    return releases.filter((r) => r.groups.some((g) => g.items.length > 0));
+  }
+
+  let parsedReleases = [];
+  function renderChangelog() {
+    const list = document.getElementById("changelog-list");
+    const moreBtn = document.getElementById("changelog-more");
+    if (!list || parsedReleases.length === 0) return;
+
+    const VISIBLE_DEFAULT = 4;
+    const showList = changelogExpandedAll ? parsedReleases : parsedReleases.slice(0, VISIBLE_DEFAULT);
+
+    list.innerHTML = showList.map((rel, idx) => {
+      const isLatest = idx === 0;
+      const groupsHtml = rel.groups.map((g) => {
+        const lower = g.title.toLowerCase();
+        const catCls = lower.includes("add") ? "cat-added"
+          : lower.includes("fix") ? "cat-fixed" : "";
+        const itemsHtml = g.items.map((item) => `<li>${formatInlineMd(item)}</li>`).join("");
+        return `
+          <div class="cl-group">
+            <span class="cl-cat ${catCls}">${escapeHtml(g.title)}</span>
+            <ul>${itemsHtml}</ul>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <details class="cl-card"${isLatest ? " open" : ""}>
+          <summary class="cl-summary">
+            <div class="cl-head-left">
+              <span class="cl-ver${isLatest ? " latest" : ""}">v${escapeHtml(rel.version)}</span>
+              ${isLatest ? `<span class="cl-badge-latest">${currentLang === "th" ? "ล่าสุด" : "Latest"}</span>` : ""}
+            </div>
+            <div class="cl-head-right">
+              <span class="cl-date">${escapeHtml(rel.date)}</span>
+              <span class="cl-chev" aria-hidden="true">⌄</span>
+            </div>
+          </summary>
+          <div class="cl-body">${groupsHtml}</div>
+        </details>
+      `;
+    }).join("");
+
+    if (moreBtn) {
+      const hasMore = parsedReleases.length > VISIBLE_DEFAULT;
+      moreBtn.hidden = !hasMore;
+      const remaining = parsedReleases.length - VISIBLE_DEFAULT;
+      moreBtn.textContent = changelogExpandedAll
+        ? t("clLess")
+        : `${t("clMore")} (+${remaining})`;
+    }
+  }
+
+  async function loadChangelog() {
+    try {
+      const res = await fetch("CHANGELOG.md");
+      if (!res.ok) return;
+      const md = await res.text();
+      parsedReleases = parseChangelog(md);
+      renderChangelog();
+    } catch (_) {
+      // Static fallback already rendered in index.html
+    }
+  }
+
   function applyLang(lang) {
     currentLang = lang === "en" ? "en" : "th";
     document.documentElement.lang = currentLang;
@@ -900,38 +915,18 @@
 
     const simInput = document.getElementById("sim-input");
     if (simInput) simInput.placeholder = t("simPlaceholder");
-    const miniSearch = document.getElementById("mini-search");
-    if (miniSearch) miniSearch.placeholder = t("miniSearchPh");
-    const miniTest = document.getElementById("mini-inline-test");
-    if (miniTest) miniTest.placeholder = t("miniTestPh");
-    const palFilter = document.getElementById("mini-palette-filter");
-    if (palFilter) palFilter.placeholder = t("palFilterPh");
 
     updateDetectUI();
-    updateShowcase(currentShot);
-    syncStateUI();
+    renderGalleryThumbs();
+    selectSlide(currentSlide);
+    syncSimUI();
     renderLog();
+    if (parsedReleases.length > 0) renderChangelog();
   }
 
   function applyTheme(dark) {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     try { localStorage.setItem("rt_theme", dark ? "dark" : "light"); } catch (_) {}
-  }
-
-  function applyAccent(accent, notify = false) {
-    const allowed = ["indigo", "teal", "forest", "amber", "crimson", "plum"];
-    const next = allowed.includes(accent) ? accent : "indigo";
-    document.documentElement.dataset.accent = next;
-    try { localStorage.setItem("rt_accent", next); } catch (_) {}
-    document.querySelectorAll(".accent-dot[data-accent]").forEach((dot) => {
-      const active = dot.dataset.accent === next;
-      dot.classList.toggle("active", active);
-      dot.setAttribute("aria-pressed", active ? "true" : "false");
-    });
-    if (notify) {
-      const label = next.charAt(0).toUpperCase() + next.slice(1);
-      showMiniToast(t("toastAccent")(label));
-    }
   }
 
   async function detectSystem() {
@@ -1065,50 +1060,6 @@
     } catch (_) {}
   }
 
-  function updateShowcase(key) {
-    const item = SHOWCASE[key] || SHOWCASE.settings;
-    currentShot = key in SHOWCASE ? key : "settings";
-    const img = document.getElementById("showcase-img");
-    const title = document.getElementById("showcase-title");
-    const desc = document.getElementById("showcase-desc");
-    if (img) {
-      img.src = item.src;
-      img.alt = item[currentLang][0];
-    }
-    if (title) title.textContent = item[currentLang][0];
-    if (desc) desc.textContent = item[currentLang][1];
-
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
-      const active = btn.dataset.shot === currentShot;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
-    });
-  }
-
-  function switchMiniPage(page) {
-    document.querySelectorAll("#mini-app .mini-nav-item").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.page === page);
-    });
-    document.querySelectorAll("#mini-app .mini-page").forEach((panel) => {
-      panel.hidden = panel.dataset.pagePanel !== page;
-    });
-  }
-
-  function setMode(nextMode, fromMini = false) {
-    state.mode = nextMode;
-    state.pendingOffer = null;
-    syncStateUI();
-    if (fromMini) showMiniToast(t("toastMode")(modeLabel(nextMode)));
-  }
-
-  function togglePack(key, fromMini = false) {
-    state.packs[key] = !state.packs[key];
-    syncStateUI();
-    const label = packLabel(key);
-    if (fromMini) showMiniToast(t("toastPack")(label, state.packs[key]));
-    else showFloatPill(t("toastPack")(label, state.packs[key]), { kept: state.packs[key] });
-  }
-
   function wireUI() {
     document.getElementById("lang-toggle")?.addEventListener("click", () => {
       applyLang(currentLang === "th" ? "en" : "th");
@@ -1118,12 +1069,7 @@
       applyTheme(document.documentElement.dataset.theme !== "dark");
     });
 
-    // Accent theme customization swatches
-    document.querySelectorAll(".accent-dot[data-accent]").forEach((dot) => {
-      dot.addEventListener("click", () => applyAccent(dot.dataset.accent || "indigo", true));
-    });
-
-    // Hero play/pause + hover pause
+    // Hero play/pause
     const heroCard = document.getElementById("hero-live-card");
     const heroPP = document.getElementById("hero-pp-btn");
     heroPP?.addEventListener("click", (e) => {
@@ -1133,41 +1079,29 @@
       if (heroPaused) clearTimeout(heroTimer);
       else startHeroLoop();
     });
-    heroCard?.addEventListener("mouseenter", () => {
-      if (!heroPaused) clearTimeout(heroTimer);
-    });
-    heroCard?.addEventListener("mouseleave", () => {
-      if (!heroPaused) startHeroLoop();
-    });
+    heroCard?.addEventListener("mouseenter", () => { if (!heroPaused) clearTimeout(heroTimer); });
+    heroCard?.addEventListener("mouseleave", () => { if (!heroPaused) startHeroLoop(); });
 
-    // Mode segmented controls (synced)
+    // Simulator mode segmented control
     document.querySelectorAll("#sim-mode-seg .seg-btn").forEach((btn) => {
-      btn.addEventListener("click", () => setMode(btn.dataset.mode || "auto", false));
-    });
-    document.querySelectorAll("#mini-mode-seg .seg-btn").forEach((btn) => {
-      btn.addEventListener("click", () => setMode(btn.dataset.mode || "auto", true));
-    });
-
-    // Vocab pack pills & switches (synced)
-    document.querySelectorAll(".pack-pill[data-pack]").forEach((btn) => {
-      btn.addEventListener("click", () => togglePack(btn.dataset.pack, false));
-    });
-    document.querySelectorAll(".rt-switch[data-pack-switch]").forEach((sw) => {
-      sw.addEventListener("click", () => togglePack(sw.dataset.packSwitch, true));
-    });
-
-    // Miniature Settings option switches
-    document.querySelectorAll(".rt-switch[data-option]").forEach((sw) => {
-      sw.addEventListener("click", () => {
-        const k = sw.dataset.option;
-        state.options[k] = !state.options[k];
-        syncStateUI();
-        const title = sw.closest(".mini-row")?.querySelector("strong")?.textContent || k;
-        showMiniToast(t("toastPack")(title, state.options[k]));
+      btn.addEventListener("click", () => {
+        state.mode = btn.dataset.mode || "auto";
+        state.pendingOffer = null;
+        syncSimUI();
       });
     });
 
-    // Real-time typing simulator
+    // Simulator vocab pack pills
+    document.querySelectorAll(".pack-pill[data-pack]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.pack;
+        state.packs[key] = !state.packs[key];
+        syncSimUI();
+        showFloatPill(t("toastPack")(packLabel(key), state.packs[key]), { kept: state.packs[key] });
+      });
+    });
+
+    // Real-time typing simulator input
     const simInput = document.getElementById("sim-input");
     simInput?.addEventListener("keydown", (e) => {
       if (e.key === "Tab" && state.pendingOffer) {
@@ -1179,23 +1113,21 @@
       } else if (e.key === "Escape" && state.pendingOffer) {
         state.pendingOffer = null;
         hideFloatPill();
-        syncStateUI();
+        syncSimUI();
       }
     });
 
     simInput?.addEventListener("input", (e) => {
       if (simPlaying) return;
-      const data = e.data;
-      if (data === " " || e.inputType === "insertLineBreak") {
+      if (e.data === " " || e.inputType === "insertLineBreak") {
         const pos = simInput.selectionStart ?? simInput.value.length;
         processBoundary(simInput, Math.max(0, pos - 1));
       } else if (state.pendingOffer) {
         state.pendingOffer = null;
-        syncStateUI();
+        syncSimUI();
       }
     });
 
-    // Quick-insert sample chips
     document.querySelectorAll(".preset-chip[data-insert]").forEach((chip) => {
       chip.addEventListener("click", () => {
         if (!simInput) return;
@@ -1221,121 +1153,34 @@
       state.history = [];
       renderLog();
       hideFloatPill();
-      syncStateUI();
+      syncSimUI();
     });
 
-    // Showcase view switcher (Interactive <-> Screenshots)
-    document.querySelectorAll(".view-tab[data-showcase-view]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const view = btn.dataset.showcaseView;
-        document.querySelectorAll(".view-tab").forEach((b) => {
-          const active = b.dataset.showcaseView === view;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        const inter = document.getElementById("showcase-interactive");
-        const shots = document.getElementById("showcase-screenshots");
-        if (inter) inter.hidden = view !== "interactive";
-        if (shots) shots.hidden = view !== "screenshots";
-      });
-    });
+    // Gallery controls
+    document.getElementById("gallery-prev")?.addEventListener("click", () => selectSlide(currentSlide - 1));
+    document.getElementById("gallery-next")?.addEventListener("click", () => selectSlide(currentSlide + 1));
+    document.getElementById("gallery-zoom-btn")?.addEventListener("click", openLightbox);
+    document.getElementById("gallery-open-btn")?.addEventListener("click", openLightbox);
 
-    // Miniature sidebar navigation + search
-    document.querySelectorAll("#mini-app .mini-nav-item").forEach((btn) => {
-      btn.addEventListener("click", () => switchMiniPage(btn.dataset.page || "fixing"));
-    });
-
-    const miniSearch = document.getElementById("mini-search");
-    miniSearch?.addEventListener("input", () => {
-      const q = miniSearch.value.trim().toLowerCase();
-      document.querySelectorAll("#mini-app .mini-nav-item").forEach((btn) => {
-        const text = btn.textContent.toLowerCase();
-        const match = !q || text.includes(q) || text.includes(flipWord(q).toLowerCase());
-        btn.classList.toggle("dimmed", !match);
-      });
-    });
-    miniSearch?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        const first = document.querySelector("#mini-app .mini-nav-item:not(.dimmed)");
-        if (first) switchMiniPage(first.dataset.page || "fixing");
-      }
-    });
-
-    // Inline test box inside miniature Settings
-    const miniTest = document.getElementById("mini-inline-test");
-    miniTest?.addEventListener("input", (e) => {
-      if (e.data !== " ") return;
-      const pos = miniTest.selectionStart ?? miniTest.value.length;
-      const { start, end, word } = findWordBefore(miniTest.value, Math.max(0, pos - 1));
-      if (!word) return;
-      const res = analyzeWord(word);
-      if (res.kind === "convert") {
-        replaceRange(miniTest, start, end, res.out);
-        showMiniToast(t("pillFixed")(word, res.out));
-      } else if (res.kind === "kept") {
-        showMiniToast(t("pillKept")(word, packLabel(res.reason)));
-      }
-    });
-
-    // Per-app table selection & mode updates
-    document.querySelectorAll("#mini-app-table .app-row").forEach((row) => {
-      row.addEventListener("click", () => {
-        state.selectedApp = row.dataset.app || "code.exe";
-        syncStateUI();
-      });
-    });
-    document.querySelectorAll("#mini-app-modes .app-mode-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const m = btn.dataset.setAppMode;
-        state.appModes[state.selectedApp] = m;
-        syncStateUI();
-        showMiniToast(t("toastApp")(state.selectedApp, modeLabel(m)));
-      });
-    });
-
-    // Command palette filter & execution (supports wrong-layout search!)
-    const palFilter = document.getElementById("mini-palette-filter");
-    palFilter?.addEventListener("input", () => {
-      const q = palFilter.value.trim().toLowerCase();
-      const alt = flipWord(q).toLowerCase();
-      document.querySelectorAll("#mini-palette-list .pal-item").forEach((item) => {
-        const text = item.textContent.toLowerCase();
-        item.hidden = Boolean(q && !text.includes(q) && !text.includes(alt));
-      });
-    });
-    document.querySelectorAll("#mini-palette-list .pal-item").forEach((item) => {
-      item.addEventListener("click", () => {
-        const cmd = item.dataset.cmd || "";
-        const label = item.querySelector("span:last-child")?.textContent || cmd;
-        if (cmd === "mode-auto") setMode("auto", true);
-        else if (cmd === "mode-suggest") setMode("suggest", true);
-        else if (cmd === "mode-manual") setMode("manual", true);
-        else showMiniToast(t("toastCmdDone")(label));
-      });
-    });
-
-    // Screenshot tabs & Lightbox
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => updateShowcase(btn.dataset.shot || "settings"));
-    });
-
+    // Lightbox controls + keyboard arrows
     const lightbox = document.getElementById("lightbox");
-    const lbImg = document.getElementById("lightbox-img");
-    const lbCap = document.getElementById("lightbox-caption");
     const closeLb = () => { if (lightbox) lightbox.hidden = true; };
-
-    document.getElementById("showcase-zoom-btn")?.addEventListener("click", () => {
-      if (!lightbox || !lbImg || !lbCap) return;
-      const item = SHOWCASE[currentShot];
-      lbImg.src = item.src;
-      lbImg.alt = item[currentLang][0];
-      lbCap.textContent = `${item[currentLang][0]} — ${item[currentLang][1]}`;
-      lightbox.hidden = false;
+    document.getElementById("lightbox-close")?.addEventListener("click", closeLb);
+    document.getElementById("lightbox-prev")?.addEventListener("click", () => selectSlide(currentSlide - 1));
+    document.getElementById("lightbox-next")?.addEventListener("click", () => selectSlide(currentSlide + 1));
+    lightbox?.addEventListener("click", (e) => { if (e.target === lightbox) closeLb(); });
+    document.addEventListener("keydown", (e) => {
+      if (!lightbox || lightbox.hidden) return;
+      if (e.key === "Escape") closeLb();
+      else if (e.key === "ArrowLeft") selectSlide(currentSlide - 1);
+      else if (e.key === "ArrowRight") selectSlide(currentSlide + 1);
     });
 
-    document.getElementById("lightbox-close")?.addEventListener("click", closeLb);
-    lightbox?.addEventListener("click", (e) => { if (e.target === lightbox) closeLb(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLb(); });
+    // Changelog expand/collapse older releases
+    document.getElementById("changelog-more")?.addEventListener("click", () => {
+      changelogExpandedAll = !changelogExpandedAll;
+      renderChangelog();
+    });
 
     // Copy buttons
     document.querySelectorAll("[data-copy]").forEach((btn) => {
@@ -1356,9 +1201,9 @@
   }
 
   wireUI();
-  applyAccent(document.documentElement.dataset.accent || "indigo", false);
   applyLang(currentLang);
   detectSystem();
   loadLatestRelease();
+  loadChangelog();
   startHeroLoop();
 })();
