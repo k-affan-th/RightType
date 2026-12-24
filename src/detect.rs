@@ -119,7 +119,12 @@ pub fn detect(word: &str, en: &Dictionary, th: &Dictionary) -> Option<Detection>
         }
         // A Thai word with punctuation after it is still that Thai word.
         let thai_core = word.trim_matches(|c: char| c.is_ascii_punctuation());
-        if thai_core.len() < word.len() && th.contains(thai_core) {
+        if thai_core.len() < word.len()
+            && (th.contains(thai_core)
+                || (thai_core.chars().count() >= 3
+                    && crate::segment::is_fully_known(thai_core, th)
+                    && !crate::policy::only_short_thai_words(thai_core, th)))
+        {
             return None;
         }
         let converted = th_to_en(word);

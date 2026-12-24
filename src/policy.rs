@@ -247,6 +247,9 @@ pub fn detect_token(
             if let Some(joined) = joined_prose_reading(token, &keys, token, layout, en, th) {
                 return Some(joined);
             }
+            if is_thai_with_trailing_mark(token, th) {
+                return None;
+            }
             // Thai text on screen is Thai, whatever its keys spell.
             let is_thai = th.contains(token)
                 || segment::is_fully_known(token, th)
@@ -492,6 +495,14 @@ pub fn closing_mark_for_live_run(keys: &str, rendered: &str, th: &Dictionary) ->
 /// [`thai_layout_trailing_mark`] when what comes before the mark's letter is
 /// itself a Thai dictionary word: strong enough to outrank the keys reading as
 /// an English word.
+fn is_thai_with_trailing_mark(token: &str, th: &Dictionary) -> bool {
+    let token = token.trim();
+    let core = token.trim_end_matches(['?', '!']);
+    !core.is_empty()
+        && core.len() < token.len()
+        && (th.contains(core) || is_well_formed_thai_chunk(core, th))
+}
+
 fn trailing_mark_after_word(token: &str, th: &Dictionary) -> Option<Detection> {
     let token = token.trim();
     let last = token.chars().last()?;
@@ -2458,6 +2469,9 @@ pub fn revise_converted(token: &str, en: &Dictionary, th: &Dictionary) -> Option
     if let Some(d) = trailing_mark_after_word(token, th) {
         return Some(d);
     }
+    if is_thai_with_trailing_mark(token, th) {
+        return None;
+    }
     let raw = th_to_en(token.trim());
     // Trailing sentence punctuation may follow a word (`middleware,`), but on
     // this layout most ASCII punctuation is a Thai letter (`[` is บ, `;` is น),
@@ -2674,6 +2688,22 @@ pub fn live_reading(run: &str, holding_thai: bool, en: &Dictionary, th: &Diction
         return Reading::AsTyped;
     }
     let converted = en_to_th(run);
+    if converted.ends_with(['?', '!']) {
+        let core = converted.trim_end_matches(['?', '!']);
+        if !core.is_empty() && segment::is_viable_prefix(core, th) {
+            return Reading::Thai(converted);
+        }
+    }
+    if run.ends_with(['?', '!']) {
+        let inner = run.trim_end_matches(['?', '!']);
+        let trail = &run[inner.len()..];
+        if !inner.is_empty() {
+            let inner_th = en_to_th(inner);
+            if segment::is_viable_prefix(&inner_th, th) {
+                return Reading::Thai(format!("{inner_th}{trail}"));
+            }
+        }
+    }
     if segment::is_viable_prefix(&converted, th) {
         Reading::Thai(converted)
     } else {
@@ -3579,5 +3609,60 @@ mod tests {
         assert!(OfferContext::AfterNumber.tab_may_take());
         assert!(!OfferContext::LoneDigit.tab_may_take());
         assert!(!OfferContext::AfterThaiWord.tab_may_take());
+    }
+
+    #[test]
+    fn thai_words_with_trailing_question_or_bang_stay_thai() {
+        let (en, th) = (crate::dict::english(), crate::dict::thai());
+        for w in [
+            "จริง?",
+            "มืด?",
+            "อะไร?",
+            "ได้ไหม?",
+            "ใช่ไหม?",
+            "ทำไม?",
+            "แก้ยังไงดี?",
+            "ดีไหม?",
+            "เหรอ?",
+            "นะ?",
+            "ดี!",
+        ] {
+            assert_eq!(
+                detect_token(w, InputLayout::ThaiKedmanee, en, th),
+                None,
+                "{w} should remain Thai"
+            );
+        }
+        assert_eq!(
+            detect_token("ฑฤ?", InputLayout::ThaiKedmanee, en, th)
+                .map(|d| d.corrected),
+            Some("RAM".into())
+        );
+        assert_eq!(
+            detect_token("ฏฯ?", InputLayout::ThaiKedmanee, en, th)
+                .map(|d| d.corrected),
+            Some("DOM".into())
+        );
+        // `ศศ` itself is in `assets/th_words.txt`, so `ศศ?` stays Thai.
+        assert_eq!(
+            detect_token("ศศ?", InputLayout::ThaiKedmanee, en, th),
+            None
+        );
+        // On Kedmanee `Shift+/` produces `ฦ` (`th_to_en("ฦ") == "?"`).
+        assert_eq!(
+            detect_token("แก้ิีเฦ", InputLayout::ThaiKedmanee, en, th)
+                .map(|d| d.corrected),
+            Some("แก้bug?".into())
+        );
+        assert_eq!(
+            live_reading("l;ylfuM", true, en, th),
+            Reading::Thai("สวัสดี?".into())
+        );
+        assert_eq!(
+            live_reading("l;ylfu?", true, en, th),
+            Reading::Thai("สวัสดี?".into())
+        );
+        assert_eq!(revise_converted("อะไร?", en, th), None);
+        assert_eq!(revise_converted("ได้ไหม?", en, th), None);
     }
 }

@@ -90,6 +90,22 @@ pub fn verdict(
 /// line worth reading.
 pub fn thai_keys_look_like_code(word: &str, th: &Dictionary) -> bool {
     let english = crate::layout::th_to_en(word);
+    let thai_core = word
+        .trim_start_matches(['(', '"'])
+        .trim_end_matches(['?', '!', ')', '"']);
+    if !thai_core.is_empty()
+        && (th.contains(thai_core) || crate::segment::is_fully_known(thai_core, th))
+    {
+        return false;
+    }
+    // Colloquial/OOV Thai words with `?` (e.g. `หรอ?`, `ปะ?`) map `?` to `M`,
+    // whereas uppercase acronyms (`ฑฤ?` -> `RAM`) have no lowercase letters.
+    if word.ends_with('?')
+        && word.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c))
+        && english.chars().any(|c| c.is_ascii_lowercase())
+    {
+        return false;
+    }
     english.chars().count() >= 2 && is_name(&english) && !crate::segment::is_fully_known(word, th)
 }
 
@@ -913,5 +929,23 @@ mod tests {
         for exe in ["cursor.exe", "windsurf.exe", "antigravity.exe", "trae.exe"] {
             assert!(!is_code_editor(exe), "{exe} defaulted to Code mode");
         }
+    }
+
+    #[test]
+    fn thai_words_with_question_mark_stay_thai_in_code_mode() {
+        let th = dict::thai();
+        for w in [
+            "อะไร?", "ได้?", "นะ?", "เหรอ?", "หรอ?", "ปะ?", "ได้ไหม?", "ใช่ไหม?", "มืด?",
+        ] {
+            assert_eq!(
+                verdict(w, InputLayout::ThaiKedmanee, None, Some(false), th),
+                Verdict::Leave,
+                "{w} should stay Thai in Code mode"
+            );
+        }
+        assert_eq!(
+            verdict("ฑฤ?", InputLayout::ThaiKedmanee, None, Some(false), th),
+            Verdict::Fix("RAM".into())
+        );
     }
 }

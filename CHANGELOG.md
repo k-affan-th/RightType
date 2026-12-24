@@ -12,6 +12,7 @@ All notable changes to RightType. Versions follow [Semantic Versioning](https://
 
 ### Fixed
 
+- **Thai words with attached `?` or `!`**: Keep known and colloquial Thai words/phrases ending with `?` or `!` (e.g., `อะไร?`, `ได้ไหม?`, `มืด?`) as Thai instead of flipping them to English in Auto, Live Typing, or Code mode, while continuing to recover acronyms such as `ฑฤ?` → `RAM` and `แก้ิีเ?` → `แก้bug?`.
 - **Guided Tour highlight alignment and navigation**: Eliminated stray async `PostMessageW(WM_NAVIGATE_PAGE)` calls that reset page/scroll position during tour steps, settled the 14 px page-entrance animation before measuring control rects, scrolled the full vertical band of multi-control tour targets into view, filtered hidden controls, clipped spotlight holes to the scroll viewport, framed full row/card control groups, and aligned the dimmed curtain to `DWMWA_EXTENDED_FRAME_BOUNDS`.
 
 ### Changed
