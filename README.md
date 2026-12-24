@@ -12,12 +12,16 @@
 
 <br>
 
-[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9P0XS6XQLMNC-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9P0XS6XQLMNC)
-[![GitHub Releases](https://img.shields.io/badge/GitHub%20Releases-Setup%20%26%20Portable-24292F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/k-affan-th/RightType/releases/latest)
-[![WinGet](https://img.shields.io/badge/WinGet-righttype-0078D4?style=for-the-badge&logo=windowsterminal&logoColor=white)](#ติดตั้ง-righttype)
-[![Scoop](https://img.shields.io/badge/Scoop-righttype-1F6FEB?style=for-the-badge&logo=powershell&logoColor=white)](#ติดตั้ง-righttype)
-[![Chocolatey](https://img.shields.io/badge/Chocolatey-righttype-80B5E3?style=for-the-badge&logo=chocolatey&logoColor=14181f)](https://community.chocolatey.org/packages/righttype/)
-[![macOS Port](https://img.shields.io/badge/macOS-Community%20Port-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lungkao/RightType-mac)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-Recommended-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9P0XS6XQLMNC)
+[![Download for Windows](https://img.shields.io/badge/Download-Windows%20x64%20%7C%20ARM64-24292F?style=for-the-badge&logo=github&logoColor=white)](#ติดตั้ง-righttype)
+
+<br>
+
+[![GitHub Releases](https://img.shields.io/badge/GitHub%20Releases-setup%20%26%20zip-24292F?style=flat-square&logo=github&logoColor=white)](https://github.com/k-affan-th/RightType/releases/latest)
+[![WinGet](https://img.shields.io/badge/WinGet-righttype-0078D4?style=flat-square&logo=windowsterminal&logoColor=white)](#ติดตั้ง-righttype)
+[![Scoop](https://img.shields.io/badge/Scoop-righttype-1F6FEB?style=flat-square&logo=powershell&logoColor=white)](#ติดตั้ง-righttype)
+[![Chocolatey](https://img.shields.io/badge/Chocolatey-righttype-80B5E3?style=flat-square&logo=chocolatey&logoColor=14181f)](https://community.chocolatey.org/packages/righttype/)
+[![macOS Port](https://img.shields.io/badge/macOS-Community%20Port-555555?style=flat-square&logo=apple&logoColor=white)](https://github.com/lungkao/RightType-mac)
 
 <br>
 
@@ -65,30 +69,37 @@
 
 ## ติดตั้ง RightType
 
-| ช่องทาง | วิธีติดตั้ง / ลิงก์ | หมายเหตุ |
-| --- | --- | --- |
-| **Microsoft Store** | [เปิดหน้า Store](https://apps.microsoft.com/detail/9P0XS6XQLMNC) | **แนะนำ** · ไม่ขึ้น SmartScreen, อัปเดตอัตโนมัติ |
-| **WinGet** | `winget install righttype` | x64 / ARM64 · อัปเดตจากใน Settings ได้ |
-| **Chocolatey** | [choco install righttype](https://community.chocolatey.org/packages/righttype/) | x64 |
-| **Scoop** | [k-affan-th/scoop-bucket](https://github.com/k-affan-th/scoop-bucket) | x64 / ARM64 · สาย CLI |
-| **GitHub Installer** | [setup.exe (x64) / arm64-setup.exe](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องใช้ admin · อัปเดตต่อผ่าน `winget` ได้ |
-| **Portable ZIP** | [x64.zip / arm64.zip](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องติดตั้ง พกใส่ USB ได้ |
-| **macOS** | [lungkao/RightType-mac](https://github.com/lungkao/RightType-mac) | macOS 13+ (Community port) |
+### 1. ผู้ใช้ทั่วไป — แนะนำที่สุด (Windows 10 / 11)
 
-```powershell
-winget install righttype                                                            # WinGet
-scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket; scoop install righttype  # Scoop
-choco install righttype                                                             # Chocolatey
-```
+[![Get it from Microsoft Store](https://img.shields.io/badge/Get%20it%20from-Microsoft%20Store-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9P0XS6XQLMNC)
+
+กดติดตั้งปุ่มเดียวจบ — เลือกรุ่นให้ตรงเครื่องอัตโนมัติ (รองรับทั้ง **Intel / AMD** และ **Snapdragon ARM64**), ไม่ขึ้นเตือน SmartScreen และอัปเดตเองอัตโนมัติ
+
+### 2. ไม่มี Microsoft Store หรืออยากโหลดไฟล์เอง
+
+เปิดหน้า **[GitHub Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest)** เลื่อนลงไปที่หัวข้อ **Assets** แล้วเลือกไฟล์ตามเครื่องของคุณ:
+
+| เครื่องของคุณ | ตัวติดตั้ง (แนะนำ) | แบบพกพา (ไม่ต้องติดตั้ง) |
+| --- | --- | --- |
+| **คอม Windows ทั่วไป** *(Intel / AMD — คนส่วนใหญ่)* | `RightType-...-setup.exe` | `RightType-...-x64.zip` |
+| **คอม Windows ชิป ARM** *(Snapdragon / Copilot+ PC)* | `RightType-...-arm64-setup.exe` | `RightType-...-arm64.zip` |
+
+> ติดตั้งได้โดยไม่ต้องใช้สิทธิ์ admin และอัปเดตต่อจากใน Settings ได้ · ถ้าขึ้นเตือน SmartScreen ให้กด **More info → Run anyway** (ไฟล์บน GitHub ยังไม่ได้ลงลายเซ็นดิจิทัล)
 
 <details>
-<summary><b>ติดตั้งจาก <code>setup.exe</code> และตรวจ SHA-256</b></summary>
+<summary><b>สาย Terminal / Developer (WinGet · Scoop · Chocolatey) และตรวจ SHA-256</b></summary>
 
-ดาวน์โหลดจาก [Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest) แล้วดับเบิลคลิก (ถ้าขึ้น SmartScreen ให้กด **More info → Run anyway** — ไฟล์ GitHub ยังไม่ได้ลงลายเซ็นดิจิทัล) เทียบ checksum กับ `SHA256.txt` ได้ด้วย:
+| ช่องทาง | คำสั่งติดตั้ง | รองรับ |
+| --- | --- | --- |
+| **WinGet** *(ติดมากับ Windows 11)* | `winget install righttype` | x64 · ARM64 |
+| **Scoop** | `scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket; scoop install righttype` | x64 · ARM64 |
+| **Chocolatey** ([หน้าแพ็กเกจ](https://community.chocolatey.org/packages/righttype/)) | `choco install righttype` | x64 |
+
+ตรวจ checksum ของไฟล์จาก GitHub เทียบกับ `SHA256.txt`:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe        # x64
-Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-arm64-setup.exe  # ARM64
+Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe        # x64 (Intel / AMD)
+Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-arm64-setup.exe  # ARM64 (Snapdragon)
 ```
 
 </details>
