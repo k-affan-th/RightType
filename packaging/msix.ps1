@@ -31,7 +31,7 @@ $exeDir = if ($Arch -eq "arm64") { "target\aarch64-pc-windows-msvc\release" } el
 $exe = Join-Path $root "$exeDir\righttype.exe"
 if (-not (Test-Path $exe)) { throw "$exe not found - run packaging\build_release.ps1 -Arch $Arch first" }
 
-$kitArch = if ($Arch -eq "arm64") { "arm64" } else { "x64" }
+$kitArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
 $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Directory -ErrorAction SilentlyContinue |
     Sort-Object Name -Descending |
     ForEach-Object { Join-Path $_.FullName "$kitArch\makeappx.exe" } |

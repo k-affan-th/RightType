@@ -580,9 +580,15 @@ try {
                         $needBuild = Confirm-Action "Rebuild release binary for $arch before packing MSIX?"
                     }
                     if ($needBuild) {
-                        $ok = Invoke-StepCmd "Build release binary ($arch)" {
-                            pwsh -File (Join-Path $PSScriptRoot "build_release.ps1") -Arch $arch
-                        } "pwsh -File packaging\build_release.ps1 -Arch $arch"
+                        if ($arch -eq "arm64") {
+                            $ok = Invoke-StepCmd "Build release binary ($arch)" {
+                                cargo build --release --features winos --target aarch64-pc-windows-msvc
+                            } "cargo build --release --features winos --target aarch64-pc-windows-msvc"
+                        } else {
+                            $ok = Invoke-StepCmd "Build release binary ($arch)" {
+                                cargo build --release --features winos
+                            } "cargo build --release --features winos"
+                        }
                         if (-not $ok) { break }
                     }
                     $ok = Invoke-StepCmd "Build MSIX package ($arch)" {

@@ -140,6 +140,7 @@ PackageLocale: en-US
 Publisher: k-affan-th
 PublisherUrl: https://github.com/k-affan-th
 PublisherSupportUrl: $repo/issues
+PrivacyUrl: $repo/blob/main/docs/PRIVACY.md
 PackageName: RightType
 PackageUrl: $repo
 License: MIT OR Apache-2.0
