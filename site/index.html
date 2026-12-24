@@ -43,8 +43,8 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary navigation">
-        <a href="#demo" data-i18n="navDemo">ทดลองใช้</a>
-        <a href="#showcase" data-i18n="navShowcase">หน้าตาแอป</a>
+        <a href="#demo" data-i18n="navDemo">จำลองพิมพ์จริง</a>
+        <a href="#showcase" data-i18n="navShowcase">ลองคลิกแอป</a>
         <a href="#install" data-i18n="navInstall">ติดตั้ง</a>
         <a href="#privacy" data-i18n="navPrivacy">ความเป็นส่วนตัว</a>
       </nav>
@@ -54,7 +54,7 @@
         <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme">
           <svg class="sun-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"></path>
           </svg>
           <svg class="moon-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
@@ -106,7 +106,7 @@
 
           <p class="hero-note" id="hero-note">
             <span data-i18n="heroTrust">ไม่ขึ้นเตือน SmartScreen · อัปเดตอัตโนมัติ · ไม่ออกเน็ต 100%</span>
-            <a href="#install" class="text-link" data-i18n="heroAllOptions">ดูช่องทางติดตั้งทั้งหมด</a>
+            <a href="#demo" class="text-link" data-i18n="heroTryLink">ลองพิมพ์จำลองด้านล่าง ↓</a>
           </p>
 
           <div class="trust-row">
@@ -121,60 +121,100 @@
           <div class="window-frame">
             <img src="img/settings.png" alt="RightType Settings window" id="hero-preview-img" loading="eager">
           </div>
-          <div class="hero-capsule" aria-hidden="true">
-            <span class="cap-wrong">แนพพำแะ</span>
-            <span class="cap-arrow">→</span>
-            <span class="cap-right">correct</span>
-            <span class="cap-sep">·</span>
-            <span class="cap-wrong">l;ylfu</span>
-            <span class="cap-arrow">→</span>
-            <span class="cap-right">สวัสดี</span>
-            <span class="cap-key">Shift+⌫</span>
+
+          <div class="hero-live-card" id="hero-live-card">
+            <div class="hero-live-head">
+              <span class="hero-live-label" data-i18n="heroLiveLabel">ตัวอย่างการแก้คำแบบเรียลไทม์</span>
+              <div class="hero-live-controls">
+                <div class="hero-dots" id="hero-dots" aria-hidden="true">
+                  <span class="active"></span><span></span><span></span><span></span>
+                </div>
+                <button class="hero-pp-btn" id="hero-pp-btn" type="button" aria-label="Pause or play animation">❚❚</button>
+              </div>
+            </div>
+            <a class="hero-live-field" href="#demo" aria-label="Try the live typing simulator">
+              <span class="hero-typed" id="hero-typed">l;ylfu8iy[</span><span class="caret-blink" aria-hidden="true"></span>
+            </a>
+            <div class="hero-pill" id="hero-pill">
+              <span id="hero-pill-text">กำลังพิมพ์…</span>
+              <span class="cap-key" id="hero-pill-key">Space</span>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Live Interactive Demo -->
+    <!-- Real-Time In-Field Typing Simulator -->
     <section class="section" id="demo">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow" data-i18n="demoEyebrow">ลองได้ทันที</span>
-          <h2 data-i18n="demoTitle">ทดลองพิมพ์ผิดภาษาในหน้านี้</h2>
-          <p data-i18n="demoSub">คลิกตัวอย่างหรือพิมพ์ข้อความที่ลืมสลับแป้น Kedmanee ↔ US QWERTY เพื่อดูการทำงานของ RightType</p>
+          <span class="eyebrow" data-i18n="demoEyebrow">จำลองการทำงานจริง</span>
+          <h2 data-i18n="demoTitle">ลองพิมพ์ผิดภาษาในช่องนี้ได้เลย</h2>
+          <p data-i18n="demoSub">พิมพ์แล้วกด Space เหมือนใช้งานจริง หรือกดปุ่มคำตัวอย่างเพื่อทดสอบโหมดอัตโนมัติ / แนะนำ / กดแก้เอง</p>
         </div>
 
-        <div class="demo-card">
-          <div class="demo-toolbar">
-            <div class="preset-list" role="group" aria-label="Sample inputs">
-              <button class="preset-chip active" type="button" data-sample="l;ylfu8iy[">l;ylfu8iy[</button>
-              <button class="preset-chip" type="button" data-sample="แนพพำแะ">แนพพำแะ</button>
-              <button class="preset-chip" type="button" data-sample="lj'wa]N,k.shsojvp">lj'wa]N,k.shsojvp</button>
-              <button class="preset-chip" type="button" data-sample="metformin">metformin</button>
-              <button class="preset-chip" type="button" data-sample="NaOH HbA1c">NaOH HbA1c</button>
+        <div class="sim-card">
+          <div class="sim-toolbar">
+            <div class="seg-control" role="tablist" aria-label="Correction mode" id="sim-mode-seg">
+              <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-mode="auto" data-i18n="modeAuto">อัตโนมัติ</button>
+              <button class="seg-btn" type="button" role="tab" aria-selected="false" data-mode="suggest" data-i18n="modeSuggest">แนะนำ</button>
+              <button class="seg-btn" type="button" role="tab" aria-selected="false" data-mode="manual" data-i18n="modeManual">กดแก้เอง</button>
             </div>
-            <label class="toggle-inline">
-              <input type="checkbox" id="demo-force">
-              <span data-i18n="demoForce">บังคับแปลงทุกคำ</span>
-            </label>
+
+            <div class="sim-toolbar-actions">
+              <button class="btn btn-sm-inline btn-primary-soft" id="sim-play" type="button">▶ <span data-i18n="simPlay">เล่นตัวอย่างพิมพ์จริง</span></button>
+              <button class="btn btn-sm-inline btn-ghost" id="sim-clear" type="button" data-i18n="simClear">ล้าง</button>
+            </div>
           </div>
 
-          <div class="demo-grid">
-            <div class="demo-pane">
-              <label for="demo-input" class="pane-label" data-i18n="demoInputLabel">สิ่งที่พิมพ์ (สมมติลืมสลับภาษา)</label>
-              <textarea id="demo-input" rows="3" spellcheck="false" autocomplete="off">l;ylfu8iy[</textarea>
-            </div>
-            <div class="demo-arrow" aria-hidden="true">→</div>
-            <div class="demo-pane demo-pane-out">
-              <div class="pane-label-row">
-                <span class="pane-label" data-i18n="demoOutputLabel">RightType แก้ให้เป็น</span>
-                <span class="demo-pill" id="demo-pill">แปลงแล้ว</span>
+          <div class="sim-editor-wrap">
+            <div class="sim-status-bar">
+              <span class="sim-status-text" id="sim-mode-hint">โหมดอัตโนมัติ: พิมพ์แล้วกด Space เพื่อแก้ให้ทันที</span>
+              <div class="sim-pack-pills" aria-label="Active vocabulary packs">
+                <button class="pack-pill active" type="button" data-pack="med" data-i18n="packPillMed">✓ ยา/แพทย์</button>
+                <button class="pack-pill active" type="button" data-pack="chem" data-i18n="packPillChem">✓ เคมี</button>
+                <button class="pack-pill active" type="button" data-pack="tech" data-i18n="packPillTech">✓ ไอที</button>
               </div>
-              <div class="demo-output" id="demo-output" aria-live="polite">สวัสดีครับ</div>
+            </div>
+
+            <div class="sim-field-container">
+              <textarea id="sim-input" rows="4" spellcheck="false" autocomplete="off" placeholder="ลองพิมพ์ l;ylfu8iy[ แล้วกด Space หรือคลิกคำตัวอย่างด้านล่าง..."></textarea>
+
+              <div class="sim-float-pill" id="sim-float-pill" hidden>
+                <span id="sim-float-text"></span>
+                <button class="pill-action" id="sim-float-action" type="button" hidden></button>
+              </div>
             </div>
           </div>
 
-          <div class="demo-breakdown" id="demo-breakdown"></div>
+          <div class="sim-controls">
+            <div class="preset-list" role="group" aria-label="Quick insert samples">
+              <button class="preset-chip" type="button" data-insert="l;ylfu8iy[">+ l;ylfu8iy[</button>
+              <button class="preset-chip" type="button" data-insert="แนพพำแะ">+ แนพพำแะ</button>
+              <button class="preset-chip" type="button" data-insert="lj'wa]N,k.shsojvp">+ lj'wa]N,k.shsojvp</button>
+              <button class="preset-chip" type="button" data-insert="metformin">+ metformin</button>
+              <button class="preset-chip" type="button" data-insert="NaOH">+ NaOH</button>
+              <button class="preset-chip" type="button" data-insert="HbA1c">+ HbA1c</button>
+              <button class="preset-chip" type="button" data-insert="DeepSeek">+ DeepSeek</button>
+            </div>
+
+            <div class="keycap-group">
+              <button class="keycap-btn" id="sim-btn-fix" type="button">
+                <kbd>Shift</kbd>+<kbd>⌫</kbd>
+                <span data-i18n="btnFixLast">แก้คำล่าสุด</span>
+              </button>
+              <button class="keycap-btn" id="sim-btn-accept" type="button" disabled>
+                <kbd>Tab</kbd>
+                <span data-i18n="btnAccept">รับคำแนะนำ</span>
+              </button>
+              <button class="keycap-btn" id="sim-btn-undo" type="button" disabled>
+                <span>↩</span>
+                <span data-i18n="btnUndo">ย้อนกลับ</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sim-log" id="sim-log" aria-live="polite"></div>
 
           <p class="demo-disclaimer" data-i18n="demoDisclaimer">
             * ตัวอย่างบนเว็บจำลองเฉพาะตารางแป้น Kedmanee และคลังตัวอย่างย่อ — ตัวแอปจริงทำงานในเครื่องพร้อมคลังคำไทย 61,600+ คำ คำอังกฤษ 90,000+ คำ และคลังศัพท์เฉพาะทางครบชุด
@@ -183,33 +223,221 @@
       </div>
     </section>
 
-    <!-- Screenshot Showcase -->
+    <!-- Interactive App Preview + Real 2.7.2 Screenshots -->
     <section class="section section-alt" id="showcase">
       <div class="container">
         <div class="section-head">
           <span class="eyebrow" data-i18n="showcaseEyebrow">หน้าตาจริง · 2.7.2</span>
-          <h2 data-i18n="showcaseTitle">ออกแบบมาให้อยู่นิ่ง สบายตา และใช้ง่าย</h2>
-          <p data-i18n="showcaseSub">สลับดูแต่ละหน้าของ RightType รุ่นล่าสุดได้ทันที คลิกที่ภาพเพื่อขยายเต็มจอ</p>
+          <h2 data-i18n="showcaseTitle">ลองกดเล่นหน้าตาแอปจริง หรือดูภาพหน้าจอ</h2>
+          <p data-i18n="showcaseSub">ค่าที่เปลี่ยนในหน้าต่างแอปจำลองด้านล่าง จะส่งผลกับช่องจำลองพิมพ์จริงด้านบนทันที</p>
         </div>
 
-        <div class="showcase-tabs" role="tablist" aria-label="RightType screenshots">
-          <button class="tab-btn active" role="tab" aria-selected="true" data-shot="settings" type="button" data-i18n="tabSettings">ตั้งค่า</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-shot="words" type="button" data-i18n="tabWords">คลังคำศัพท์เฉพาะทาง</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-shot="apps" type="button" data-i18n="tabApps">โหมดแยกตามแอป</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-shot="palette" type="button" data-i18n="tabPalette">Command palette</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-shot="tools" type="button" data-i18n="tabTools">เครื่องมือคีย์บอร์ด</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-shot="practice" type="button" data-i18n="tabPractice">ฝึกพิมพ์ภาษาไทย</button>
-          <button class="tab-btn" role="tab" aria-selected="false" data-shot="fixer" type="button" data-i18n="tabFixer">ซ่อมข้อความ</button>
+        <div class="view-switcher" role="tablist" aria-label="Showcase mode">
+          <button class="view-tab active" type="button" role="tab" aria-selected="true" data-showcase-view="interactive" data-i18n="viewInteractive">ลองคลิกหน้าตาแอป (Interactive)</button>
+          <button class="view-tab" type="button" role="tab" aria-selected="false" data-showcase-view="screenshots" data-i18n="viewScreenshots">ภาพหน้าจอจริง 2.7.2</button>
         </div>
 
-        <div class="showcase-stage">
-          <button class="showcase-img-btn" id="showcase-zoom-btn" type="button" aria-label="Zoom screenshot">
-            <img id="showcase-img" src="img/settings.png" alt="RightType Settings">
-            <span class="zoom-hint" data-i18n="zoomHint">คลิกเพื่อขยาย</span>
-          </button>
-          <div class="showcase-caption">
-            <h3 id="showcase-title">ตั้งค่าหลัก</h3>
-            <p id="showcase-desc">เลือกโหมด Manual / Suggest / Auto ปรับระดับการแสดงผลที่เคอร์เซอร์ และธีมสีได้ในหน้าเดียว</p>
+        <!-- Panel A: Clickable Miniature App -->
+        <div id="showcase-interactive">
+          <div class="mini-app" id="mini-app">
+            <div class="mini-titlebar">
+              <div class="mini-title-left">
+                <img src="img/icon.png" alt="" width="18" height="18">
+                <span data-i18n="miniTitle">RightType · ตั้งค่า</span>
+              </div>
+              <div class="mini-window-dots" aria-hidden="true">
+                <span>—</span><span>□</span><span>×</span>
+              </div>
+            </div>
+
+            <div class="mini-app-body">
+              <aside class="mini-sidebar">
+                <div class="mini-brand-block">
+                  <strong>RightType</strong>
+                  <small data-i18n="miniTagline">พิมพ์ไปเลย ไม่ต้องคอยดูภาษา</small>
+                </div>
+
+                <input class="mini-search" id="mini-search" type="search" placeholder="ค้นหาตั้งค่า... (Ctrl+F)" aria-label="Search settings">
+
+                <nav class="mini-nav" aria-label="Miniature settings pages">
+                  <button class="mini-nav-item active" type="button" data-page="fixing">
+                    <span class="mini-nav-ico" aria-hidden="true">⚙</span>
+                    <span data-i18n="navPageFixing">การแก้คำ</span>
+                  </button>
+                  <button class="mini-nav-item" type="button" data-page="words">
+                    <span class="mini-nav-ico" aria-hidden="true">▤</span>
+                    <span data-i18n="navPageWords">คลังคำศัพท์เฉพาะทาง</span>
+                  </button>
+                  <button class="mini-nav-item" type="button" data-page="apps">
+                    <span class="mini-nav-ico" aria-hidden="true">▣</span>
+                    <span data-i18n="navPageApps">โหมดแยกตามแอป</span>
+                  </button>
+                  <button class="mini-nav-item" type="button" data-page="palette">
+                    <span class="mini-nav-ico" aria-hidden="true">⌘</span>
+                    <span data-i18n="navPagePalette">Command palette</span>
+                  </button>
+                </nav>
+
+                <div class="mini-sidebar-foot">
+                  <span data-i18n="miniVerLabel">เวอร์ชัน 2.7.2</span>
+                </div>
+              </aside>
+
+              <div class="mini-content">
+                <!-- Page 1: Fixing -->
+                <div class="mini-page active" data-page-panel="fixing">
+                  <h3 data-i18n="miniFixTitle">การแก้คำ</h3>
+                  <p class="mini-status-line" id="mini-fix-status">เปิดอยู่ · แก้คำผิดภาษาอัตโนมัติ</p>
+
+                  <div class="seg-control mini-seg" role="tablist" aria-label="Mode in settings" id="mini-mode-seg">
+                    <button class="seg-btn active" type="button" data-mode="auto" data-i18n="modeAuto">อัตโนมัติ</button>
+                    <button class="seg-btn" type="button" data-mode="suggest" data-i18n="modeSuggest">แนะนำ</button>
+                    <button class="seg-btn" type="button" data-mode="manual" data-i18n="modeManual">กดแก้เอง</button>
+                  </div>
+
+                  <div class="mini-test-box">
+                    <label for="mini-inline-test" data-i18n="miniTestLabel">ลองพิมพ์ทดสอบที่นี่</label>
+                    <input id="mini-inline-test" type="text" spellcheck="false" autocomplete="off" placeholder="ลองพิมพ์ l;ylfu + เว้นวรรค">
+                  </div>
+
+                  <div class="mini-group-title" data-i18n="miniWhatFixed">สิ่งที่แก้ให้</div>
+
+                  <div class="mini-row">
+                    <div class="mini-row-text">
+                      <strong data-i18n="optLiveTitle">แสดงภาษาไทยขณะพิมพ์</strong>
+                      <span data-i18n="optLiveDesc">โหมดอัตโนมัติแปลงเป็นไทยขณะพิมพ์ ถ้าปิดจะแปลงเมื่อจบคำ</span>
+                    </div>
+                    <button class="rt-switch on" type="button" role="switch" aria-checked="true" data-option="liveTyping" aria-label="Toggle live typing"></button>
+                  </div>
+
+                  <div class="mini-row">
+                    <div class="mini-row-text">
+                      <strong data-i18n="optSpellTitle">แก้คำสะกดและการกดปุ่มข้างเคียง</strong>
+                      <span data-i18n="optSpellDesc">แก้คำไทยที่มักสะกดผิดและคำที่กดปุ่มข้างเคียงผิดในโหมดอัตโนมัติ</span>
+                    </div>
+                    <button class="rt-switch" type="button" role="switch" aria-checked="false" data-option="spelling" aria-label="Toggle spelling correction"></button>
+                  </div>
+
+                  <div class="mini-row">
+                    <div class="mini-row-text">
+                      <strong data-i18n="optAddrTitle">ที่อยู่เว็บ อีเมล และตัวเลข</strong>
+                      <span data-i18n="optAddrDesc">แก้ name@gmail.com, www...., 100, 10:30 ให้ถูก</span>
+                    </div>
+                    <button class="rt-switch on" type="button" role="switch" aria-checked="true" data-option="addresses" aria-label="Toggle address fixing"></button>
+                  </div>
+                </div>
+
+                <!-- Page 2: Vocab Packs -->
+                <div class="mini-page" data-page-panel="words" hidden>
+                  <h3 data-i18n="miniWordsTitle">คลังคำศัพท์เฉพาะทาง</h3>
+                  <p class="mini-status-line" data-i18n="miniWordsSub">เปิด-ปิดแยกคลังได้ทันที — ลองปิดแล้วกลับไปกด + metformin / + NaOH ด้านบน</p>
+
+                  <div class="mini-row">
+                    <div class="mini-row-text">
+                      <strong data-i18n="packMedTitle">ยาและการแพทย์</strong>
+                      <span data-i18n="packMedDesc">ชื่อยาไทย-อังกฤษ (~1,480 ชื่อ) โรค หัตถการ และค่าแล็บ (HbA1c, eGFR, CBC)</span>
+                    </div>
+                    <button class="rt-switch on" type="button" role="switch" aria-checked="true" data-pack-switch="med" aria-label="Toggle medical pack"></button>
+                  </div>
+
+                  <div class="mini-row">
+                    <div class="mini-row-text">
+                      <strong data-i18n="packChemTitle">เคมีและห้องแล็บ</strong>
+                      <span data-i18n="packChemDesc">สูตรเคมี (NaOH, HCl, CaCO3) สารเคมี รีเอเจนต์ และวิธีวิเคราะห์ (HPLC, qPCR)</span>
+                    </div>
+                    <button class="rt-switch on" type="button" role="switch" aria-checked="true" data-pack-switch="chem" aria-label="Toggle chemistry pack"></button>
+                  </div>
+
+                  <div class="mini-row">
+                    <div class="mini-row-text">
+                      <strong data-i18n="packTechTitle">ไอทีและโค้ด</strong>
+                      <span data-i18n="packTechDesc">ภาษาโปรแกรม เฟรมเวิร์ก ชื่อรุ่น AI (DeepSeek, Ollama, vLLM) และคำสั่งเทอร์มินัล</span>
+                    </div>
+                    <button class="rt-switch on" type="button" role="switch" aria-checked="true" data-pack-switch="tech" aria-label="Toggle tech pack"></button>
+                  </div>
+                </div>
+
+                <!-- Page 3: Per-App Modes -->
+                <div class="mini-page" data-page-panel="apps" hidden>
+                  <h3 data-i18n="miniAppsTitle">โหมดแยกตามแอป</h3>
+                  <p class="mini-status-line" data-i18n="miniAppsSub">คลิกเลือกแอป แล้วกดเปลี่ยนโหมดด้านล่างได้ทันที</p>
+
+                  <div class="mini-app-table" id="mini-app-table" role="listbox" aria-label="Applications">
+                    <button class="app-row selected" type="button" data-app="code.exe">
+                      <span class="app-name">code.exe</span>
+                      <span class="app-badge" data-app-badge="code.exe">{} โค้ด</span>
+                    </button>
+                    <button class="app-row" type="button" data-app="chrome.exe">
+                      <span class="app-name">chrome.exe</span>
+                      <span class="app-badge" data-app-badge="chrome.exe">⚡ อัตโนมัติ</span>
+                    </button>
+                    <button class="app-row" type="button" data-app="LINE.exe">
+                      <span class="app-name">LINE.exe</span>
+                      <span class="app-badge" data-app-badge="LINE.exe">💡 แนะนำ</span>
+                    </button>
+                    <button class="app-row" type="button" data-app="WINWORD.EXE">
+                      <span class="app-name">WINWORD.EXE</span>
+                      <span class="app-badge" data-app-badge="WINWORD.EXE">⚡ อัตโนมัติ</span>
+                    </button>
+                    <button class="app-row" type="button" data-app="wt.exe">
+                      <span class="app-name">wt.exe</span>
+                      <span class="app-badge" data-app-badge="wt.exe">⏻ ปิด</span>
+                    </button>
+                  </div>
+
+                  <div class="mini-app-modes" id="mini-app-modes">
+                    <button class="app-mode-btn" type="button" data-set-app-mode="auto" data-i18n="modeAuto">อัตโนมัติ</button>
+                    <button class="app-mode-btn" type="button" data-set-app-mode="suggest" data-i18n="modeSuggest">แนะนำ</button>
+                    <button class="app-mode-btn" type="button" data-set-app-mode="manual" data-i18n="modeManual">กดแก้เอง</button>
+                    <button class="app-mode-btn" type="button" data-set-app-mode="code" data-i18n="modeCode">โค้ด</button>
+                    <button class="app-mode-btn" type="button" data-set-app-mode="off" data-i18n="modeOff">ปิด</button>
+                  </div>
+                </div>
+
+                <!-- Page 4: Command Palette -->
+                <div class="mini-page" data-page-panel="palette" hidden>
+                  <div class="mini-palette-shell">
+                    <input class="mini-palette-filter" id="mini-palette-filter" type="text" spellcheck="false" autocomplete="off" placeholder="↑↓ Enter · 1–9 · พิมพ์เพื่อค้นหา (เช่น ซ่อม, หยุด, :jv,)">
+                    <div class="mini-palette-list" id="mini-palette-list">
+                      <button class="pal-item" type="button" data-cmd="fix-field"><kbd>1</kbd><span data-i18n="cmdFixField">ซ่อมทั้งช่องนี้</span></button>
+                      <button class="pal-item" type="button" data-cmd="fix-wrong"><kbd>3</kbd><span data-i18n="cmdFixWrong">แก้เฉพาะคำที่พิมพ์ผิดแป้น</span></button>
+                      <button class="pal-item" type="button" data-cmd="thai-norm"><kbd>4</kbd><span data-i18n="cmdThaiNorm">จัดอักษรไทยเป็นมาตรฐาน</span></button>
+                      <button class="pal-item" type="button" data-cmd="pause-30"><kbd>6</kbd><span data-i18n="cmdPause">หยุดชั่วคราว 30 นาที</span></button>
+                      <div class="pal-sep" data-i18n="palModeHead">โหมด</div>
+                      <button class="pal-item" type="button" data-cmd="mode-auto"><span class="pal-ico">⚡</span><span data-i18n="palModeAuto">โหมดอัตโนมัติ</span></button>
+                      <button class="pal-item" type="button" data-cmd="mode-suggest"><span class="pal-ico">💡</span><span data-i18n="palModeSuggest">โหมดแนะนำ</span></button>
+                      <button class="pal-item" type="button" data-cmd="mode-manual"><span class="pal-ico">⌨</span><span data-i18n="palModeManual">โหมดกดแก้เอง</span></button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mini-toast" id="mini-toast" hidden aria-live="polite"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel B: Real 2.7.2 Screenshots -->
+        <div id="showcase-screenshots" hidden>
+          <div class="showcase-tabs" role="tablist" aria-label="RightType screenshots">
+            <button class="tab-btn active" role="tab" aria-selected="true" data-shot="settings" type="button" data-i18n="tabSettings">ตั้งค่า</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-shot="words" type="button" data-i18n="tabWords">คลังคำศัพท์เฉพาะทาง</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-shot="apps" type="button" data-i18n="tabApps">โหมดแยกตามแอป</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-shot="palette" type="button" data-i18n="tabPalette">Command palette</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-shot="tools" type="button" data-i18n="tabTools">เครื่องมือคีย์บอร์ด</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-shot="practice" type="button" data-i18n="tabPractice">ฝึกพิมพ์ภาษาไทย</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-shot="fixer" type="button" data-i18n="tabFixer">ซ่อมข้อความ</button>
+          </div>
+
+          <div class="showcase-stage">
+            <button class="showcase-img-btn" id="showcase-zoom-btn" type="button" aria-label="Zoom screenshot">
+              <img id="showcase-img" src="img/settings.png" alt="RightType Settings">
+              <span class="zoom-hint" data-i18n="zoomHint">คลิกเพื่อขยาย</span>
+            </button>
+            <div class="showcase-caption">
+              <h3 id="showcase-title">ตั้งค่าหลัก</h3>
+              <p id="showcase-desc">เลือกโหมด Manual / Suggest / Auto ปรับการแสดงผลที่เคอร์เซอร์ และตั้งค่าพื้นฐานได้ครบในหน้าเดียว</p>
+            </div>
           </div>
         </div>
       </div>
@@ -225,7 +453,6 @@
         </div>
 
         <div class="install-grid">
-          <!-- Step 1: Microsoft Store -->
           <article class="install-card install-recommended">
             <div class="install-card-head">
               <span class="rec-tag" data-i18n="recTag">แนะนำที่สุด · ผู้ใช้ทั่วไป</span>
@@ -243,7 +470,6 @@
             <p class="card-meta">Product ID: <code>9P0XS6XQLMNC</code></p>
           </article>
 
-          <!-- Step 2: Direct Download -->
           <article class="install-card">
             <div class="install-card-head">
               <span class="step-tag" data-i18n="directTag">ไม่มี Store · โหลดไฟล์ตรง</span>
@@ -297,7 +523,6 @@
           </article>
         </div>
 
-        <!-- Step 3: CLI Package Managers -->
         <div class="cli-card">
           <div class="cli-head">
             <h3 data-i18n="cliTitle">สาย Terminal / Developer</h3>

@@ -1,4 +1,4 @@
-/* RightType GitHub Pages — zero-dependency interactive script */
+/* RightType GitHub Pages — zero-dependency interactive app preview & typing simulator */
 (function () {
   "use strict";
 
@@ -37,7 +37,7 @@
     if (!TH_TO_EN.has(th)) TH_TO_EN.set(th, en);
   }
 
-  // Small sample of protected words representing the bundled domain packs
+  // Sample protected vocabularies mapped to their toggleable domain pack
   const PROTECTED_EXACT = new Map([
     ["NaOH", "chem"], ["NaCl", "chem"], ["HCl", "chem"], ["H2SO4", "chem"],
     ["CaCO3", "chem"], ["CH3COOH", "chem"], ["C6H12O6", "chem"], ["CO2", "chem"],
@@ -55,20 +55,40 @@
     ["ethanol", "chem"], ["methanol", "chem"], ["benzene", "chem"],
     ["kubernetes", "tech"], ["docker", "tech"], ["ollama", "tech"],
     ["python", "tech"], ["rust", "tech"], ["typescript", "tech"], ["react", "tech"],
-    ["hello", "en"], ["answer", "en"], ["correct", "en"], ["windows", "en"]
+    ["hello", "en"], ["answer", "en"], ["correct", "en"], ["windows", "en"],
+    ["test", "en"], ["world", "en"], ["right", "en"], ["type", "en"], ["ok", "en"]
   ]);
+
+  // Shared reactive state syncing Simulator <-> Miniature App
+  const state = {
+    mode: "auto", // auto | suggest | manual
+    packs: { med: true, chem: true, tech: true },
+    options: { liveTyping: true, spelling: false, addresses: true },
+    appModes: {
+      "code.exe": "code",
+      "chrome.exe": "auto",
+      "LINE.exe": "suggest",
+      "WINWORD.EXE": "auto",
+      "wt.exe": "off"
+    },
+    selectedApp: "code.exe",
+    pendingOffer: null, // { start, end, original, converted }
+    lastFix: null,      // { start, end, before, after }
+    history: []         // [{ input, out, kept, reason }]
+  };
 
   const I18N = {
     th: {
       pageTitle: "RightType — พิมพ์ผิดภาษา แก้ให้เอง",
-      navDemo: "ทดลองใช้",
-      navShowcase: "หน้าตาแอป",
+      navDemo: "จำลองพิมพ์จริง",
+      navShowcase: "ลองคลิกแอป",
       navInstall: "ติดตั้ง",
       navPrivacy: "ความเป็นส่วนตัว",
       heroTitle: "พิมพ์ผิดภาษา<br>แก้ให้เอง",
       heroSub: "ไม่ต้องคอยลบแล้วพิมพ์ใหม่เวลาลืมสลับภาษา ไทย ↔ อังกฤษ รองรับ Kedmanee · Pattachote · Manoonchai และ US · UK · Dvorak · Colemak ฟรี เปิดซอร์ส และไม่มีโค้ดออกอินเทอร์เน็ต",
       heroTrust: "ไม่ขึ้นเตือน SmartScreen · อัปเดตอัตโนมัติ · ไม่ออกเน็ต 100%",
-      heroAllOptions: "ดูช่องทางติดตั้งทั้งหมด",
+      heroTryLink: "ลองพิมพ์จำลองด้านล่าง ↓",
+      heroLiveLabel: "ตัวอย่างการแก้คำแบบเรียลไทม์",
       badgeOffline: "ไม่มีโค้ดเครือข่าย",
       badgeFP: "แปลงคำถูกผิด 0 คำ",
       badgePacks: "คลังยา · เคมี · ไอที",
@@ -81,19 +101,73 @@
       ctaDownloadArm: "ดาวน์โหลดสำหรับ ARM64",
       ctaMac: "เปิด RightType-mac (Community Port)",
       ctaSeeWin: "ดูไฟล์สำหรับ Windows",
-      demoEyebrow: "ลองได้ทันที",
-      demoTitle: "ทดลองพิมพ์ผิดภาษาในหน้านี้",
-      demoSub: "คลิกตัวอย่างหรือพิมพ์ข้อความที่ลืมสลับแป้น Kedmanee ↔ US QWERTY เพื่อดูการทำงานของ RightType",
-      demoForce: "บังคับแปลงทุกคำ",
-      demoInputLabel: "สิ่งที่พิมพ์ (สมมติลืมสลับภาษา)",
-      demoOutputLabel: "RightType แก้ให้เป็น",
-      demoPillConverted: "แปลงแล้ว",
-      demoPillKept: "คงคำไว้",
-      demoPillEmpty: "พิมพ์เพื่อลอง",
+      demoEyebrow: "จำลองการทำงานจริง",
+      demoTitle: "ลองพิมพ์ผิดภาษาในช่องนี้ได้เลย",
+      demoSub: "พิมพ์แล้วกด Space เหมือนใช้งานจริง หรือกดปุ่มคำตัวอย่างเพื่อทดสอบโหมดอัตโนมัติ / แนะนำ / กดแก้เอง",
+      modeAuto: "อัตโนมัติ",
+      modeSuggest: "แนะนำ",
+      modeManual: "กดแก้เอง",
+      modeCode: "โค้ด",
+      modeOff: "ปิด",
+      simPlay: "เล่นตัวอย่างพิมพ์จริง",
+      simStop: "หยุดตัวอย่าง",
+      simClear: "ล้าง",
+      simPlaceholder: "ลองพิมพ์ l;ylfu8iy[ แล้วกด Space หรือคลิกคำตัวอย่างด้านล่าง...",
+      hintAuto: "โหมดอัตโนมัติ: พิมพ์แล้วกด Space เพื่อแก้ให้ทันที",
+      hintSuggest: "โหมดแนะนำ: พิมพ์แล้วกด Tab หรือคลิกป้ายเพื่อรับคำแนะนำ",
+      hintManual: "โหมดกดแก้เอง: ไม่แก้เองจนกว่าจะกด Shift+Backspace",
+      packPillMed: "ยา/แพทย์",
+      packPillChem: "เคมี",
+      packPillTech: "ไอที",
+      btnFixLast: "แก้คำล่าสุด",
+      btnAccept: "รับคำแนะนำ",
+      btnUndo: "ย้อนกลับ",
       demoDisclaimer: "* ตัวอย่างบนเว็บจำลองเฉพาะตารางแป้น Kedmanee และคลังตัวอย่างย่อ — ตัวแอปจริงทำงานในเครื่องพร้อมคลังคำไทย 61,600+ คำ คำอังกฤษ 90,000+ คำ และคลังศัพท์เฉพาะทางครบชุด",
       showcaseEyebrow: "หน้าตาจริง · 2.7.2",
-      showcaseTitle: "ออกแบบมาให้อยู่นิ่ง สบายตา และใช้ง่าย",
-      showcaseSub: "สลับดูแต่ละหน้าของ RightType รุ่นล่าสุดได้ทันที คลิกที่ภาพเพื่อขยายเต็มจอ",
+      showcaseTitle: "ลองกดเล่นหน้าตาแอปจริง หรือดูภาพหน้าจอ",
+      showcaseSub: "ค่าที่เปลี่ยนในหน้าต่างแอปจำลองด้านล่าง จะส่งผลกับช่องจำลองพิมพ์จริงด้านบนทันที",
+      viewInteractive: "ลองคลิกหน้าตาแอป (Interactive)",
+      viewScreenshots: "ภาพหน้าจอจริง 2.7.2",
+      miniTitle: "RightType · ตั้งค่า",
+      miniTagline: "พิมพ์ไปเลย ไม่ต้องคอยดูภาษา",
+      miniSearchPh: "ค้นหาตั้งค่า... (Ctrl+F)",
+      miniVerLabel: "เวอร์ชัน 2.7.2",
+      navPageFixing: "การแก้คำ",
+      navPageWords: "คลังคำศัพท์เฉพาะทาง",
+      navPageApps: "โหมดแยกตามแอป",
+      navPagePalette: "Command palette",
+      miniFixTitle: "การแก้คำ",
+      miniTestLabel: "ลองพิมพ์ทดสอบที่นี่",
+      miniTestPh: "ลองพิมพ์ l;ylfu + เว้นวรรค",
+      miniWhatFixed: "สิ่งที่แก้ให้",
+      optLiveTitle: "แสดงภาษาไทยขณะพิมพ์",
+      optLiveDesc: "โหมดอัตโนมัติแปลงเป็นไทยขณะพิมพ์ ถ้าปิดจะแปลงเมื่อจบคำ",
+      optSpellTitle: "แก้คำสะกดและการกดปุ่มข้างเคียง",
+      optSpellDesc: "แก้คำไทยที่มักสะกดผิดและคำที่กดปุ่มข้างเคียงผิดในโหมดอัตโนมัติ",
+      optAddrTitle: "ที่อยู่เว็บ อีเมล และตัวเลข",
+      optAddrDesc: "แก้ name@gmail.com, www...., 100, 10:30 ให้ถูก",
+      miniWordsTitle: "คลังคำศัพท์เฉพาะทาง",
+      miniWordsSub: "เปิด-ปิดแยกคลังได้ทันที — ลองปิดแล้วกลับไปกด + metformin / + NaOH ด้านบน",
+      packMedTitle: "ยาและการแพทย์",
+      packMedDesc: "ชื่อยาไทย-อังกฤษ (~1,480 ชื่อ) โรค หัตถการ และค่าแล็บ (HbA1c, eGFR, CBC)",
+      packChemTitle: "เคมีและห้องแล็บ",
+      packChemDesc: "สูตรเคมี (NaOH, HCl, CaCO3) สารเคมี รีเอเจนต์ และวิธีวิเคราะห์ (HPLC, qPCR)",
+      packTechTitle: "ไอทีและโค้ด",
+      packTechDesc: "ภาษาโปรแกรม เฟรมเวิร์ก ชื่อรุ่น AI (DeepSeek, Ollama, vLLM) และคำสั่งเทอร์มินัล",
+      miniAppsTitle: "โหมดแยกตามแอป",
+      miniAppsSub: "คลิกเลือกแอป แล้วกดเปลี่ยนโหมดด้านล่างได้ทันที",
+      palFilterPh: "↑↓ Enter · 1–9 · พิมพ์เพื่อค้นหา (เช่น ซ่อม, หยุด, :jv,)",
+      palModeHead: "โหมด",
+      cmdFixField: "ซ่อมทั้งช่องนี้",
+      cmdFixWrong: "แก้เฉพาะคำที่พิมพ์ผิดแป้น",
+      cmdThaiNorm: "จัดอักษรไทยเป็นมาตรฐาน",
+      cmdPause: "หยุดชั่วคราว 30 นาที",
+      palModeAuto: "โหมดอัตโนมัติ",
+      palModeSuggest: "โหมดแนะนำ",
+      palModeManual: "โหมดกดแก้เอง",
+      statusAuto: "เปิดอยู่ · แก้คำผิดภาษาอัตโนมัติ",
+      statusSuggest: "เปิดอยู่ · แสดงคำแนะนำให้กด Tab",
+      statusManual: "เปิดอยู่ · ไม่แก้อะไรจนกว่าคุณจะกด Shift+Backspace",
       tabSettings: "ตั้งค่า",
       tabWords: "คลังคำศัพท์เฉพาะทาง",
       tabApps: "โหมดแยกตามแอป",
@@ -140,18 +214,31 @@
       packMed: "คลังยา/แพทย์",
       packChem: "คลังเคมี",
       packTech: "คลังไอที",
-      packEn: "คำอังกฤษ"
+      packEn: "คำอังกฤษ",
+      toastMode: (m) => `สลับเป็นโหมด${m}แล้ว`,
+      toastPack: (name, on) => `${on ? "เปิด" : "ปิด"}${name}แล้ว`,
+      toastApp: (app, m) => `${app} → โหมด${m}`,
+      toastCmdDone: (label) => `เรียกใช้: ${label}`,
+      toastUndo: "ย้อนการแก้ล่าสุดแล้ว",
+      pillKept: (w, lbl) => `✓ คง ${w} (${lbl})`,
+      pillFixed: (a, b) => `แก้แล้ว: ${a} → ${b}`,
+      pillOffer: (a, b) => `${a} → ${b} · กด Tab`,
+      pillManualHint: (w) => `โหมดกดแก้เอง: กด Shift+⌫ เพื่อแก้ ${w}`,
+      heroTyping: "กำลังพิมพ์…",
+      heroFixed: "แก้ 1 คำ · Shift+⌫",
+      heroKept: "✓ คลังยา/เคมี"
     },
     en: {
       pageTitle: "RightType — Wrong keyboard layout? Fixed automatically.",
-      navDemo: "Try it",
-      navShowcase: "Screenshots",
+      navDemo: "Live simulator",
+      navShowcase: "Interactive app",
       navInstall: "Install",
       navPrivacy: "Privacy",
       heroTitle: "Wrong layout?<br>Fixed automatically.",
       heroSub: "Stop deleting and retyping when you forget to switch Thai ↔ English. Supports Kedmanee, Pattachote, Manoonchai and US, UK, Dvorak, Colemak. Free, open source, and zero network code.",
       heroTrust: "No SmartScreen warning · Auto-updates · 100% offline",
-      heroAllOptions: "All install options",
+      heroTryLink: "Try the live simulator ↓",
+      heroLiveLabel: "Live correction preview",
       badgeOffline: "Zero network code",
       badgeFP: "0 false positives",
       badgePacks: "Drugs · Chem · Tech",
@@ -164,19 +251,73 @@
       ctaDownloadArm: "Download for ARM64",
       ctaMac: "Open RightType-mac (Community Port)",
       ctaSeeWin: "See Windows downloads",
-      demoEyebrow: "Live preview",
-      demoTitle: "Try wrong-layout typing right here",
-      demoSub: "Click a preset or type text typed on the wrong Kedmanee ↔ US QWERTY layout to preview how RightType handles it.",
-      demoForce: "Force convert every token",
-      demoInputLabel: "Typed text (wrong layout)",
-      demoOutputLabel: "Fixed by RightType",
-      demoPillConverted: "Converted",
-      demoPillKept: "Kept as-is",
-      demoPillEmpty: "Type to try",
-      demoDisclaimer: "* Browser demo uses a small sample word list and the Kedmanee map. The desktop app runs locally with 61,600+ Thai words, 90,000+ English words, and toggleable domain packs.",
+      demoEyebrow: "Live simulator",
+      demoTitle: "Type wrong-layout text right in the field",
+      demoSub: "Type and press Space just like in the desktop app, or click a sample chip to try Auto / Suggest / Manual modes.",
+      modeAuto: "Auto",
+      modeSuggest: "Suggest",
+      modeManual: "Manual",
+      modeCode: "Code",
+      modeOff: "Off",
+      simPlay: "Play live demo",
+      simStop: "Stop demo",
+      simClear: "Clear",
+      simPlaceholder: "Try typing l;ylfu8iy[ then press Space, or click a sample below...",
+      hintAuto: "Auto mode: press Space to fix wrong-layout words in-place",
+      hintSuggest: "Suggest mode: press Tab or click the pill to accept",
+      hintManual: "Manual mode: untouched until you press Shift+Backspace",
+      packPillMed: "Medical",
+      packPillChem: "Chemistry",
+      packPillTech: "Tech",
+      btnFixLast: "Fix last word",
+      btnAccept: "Accept offer",
+      btnUndo: "Undo",
+      demoDisclaimer: "* Browser simulator uses the Kedmanee map and a small sample dictionary. The desktop app runs locally with 61,600+ Thai words, 90,000+ English words, and full domain packs.",
       showcaseEyebrow: "Real UI · 2.7.2",
-      showcaseTitle: "Calm, crisp, and built to stay out of your way",
-      showcaseSub: "Switch between pages of the latest release. Click any screenshot to zoom.",
+      showcaseTitle: "Click through the app, or browse screenshots",
+      showcaseSub: "Changes you make inside the interactive app below sync instantly with the typing simulator above.",
+      viewInteractive: "Clickable App (Interactive)",
+      viewScreenshots: "Real 2.7.2 Screenshots",
+      miniTitle: "RightType · Settings",
+      miniTagline: "Type freely in the right layout",
+      miniSearchPh: "Search settings... (Ctrl+F)",
+      miniVerLabel: "Version 2.7.2",
+      navPageFixing: "Fixing",
+      navPageWords: "Domain word packs",
+      navPageApps: "Per-app modes",
+      navPagePalette: "Command palette",
+      miniFixTitle: "Fixing",
+      miniTestLabel: "Try typing here",
+      miniTestPh: "Type l;ylfu + Space",
+      miniWhatFixed: "What gets fixed",
+      optLiveTitle: "Show Thai while typing",
+      optLiveDesc: "In Auto mode, converts as you type; otherwise converts at word boundary.",
+      optSpellTitle: "Fix spelling & adjacent keys",
+      optSpellDesc: "Fixes common Thai typos and adjacent-key slips in Auto mode.",
+      optAddrTitle: "Web addresses, emails & numbers",
+      optAddrDesc: "Fixes name@gmail.com, www...., 100, and 10:30 automatically.",
+      miniWordsTitle: "Domain word packs",
+      miniWordsSub: "Toggle packs live — turn one off and click + metformin / + NaOH above to see the difference.",
+      packMedTitle: "Medical & drugs",
+      packMedDesc: "~1,480 Thai/English drug names, clinical terms & labs (HbA1c, eGFR, CBC).",
+      packChemTitle: "Chemistry & lab",
+      packChemDesc: "Formulas (NaOH, HCl, CaCO3), reagents & analytical methods (HPLC, qPCR).",
+      packTechTitle: "Tech & code",
+      packTechDesc: "Languages, frameworks, AI models (DeepSeek, Ollama, vLLM) & shell commands.",
+      miniAppsTitle: "Per-app modes",
+      miniAppsSub: "Select an app, then pick its mode below.",
+      palFilterPh: "↑↓ Enter · 1–9 · type to search (wrong layout works too)",
+      palModeHead: "Mode",
+      cmdFixField: "Fix this field",
+      cmdFixWrong: "Fix only wrong-layout words",
+      cmdThaiNorm: "Thai in standard form",
+      cmdPause: "Pause for 30 minutes",
+      palModeAuto: "Auto mode",
+      palModeSuggest: "Suggest mode",
+      palModeManual: "Manual mode",
+      statusAuto: "Active · fixes wrong-layout words automatically",
+      statusSuggest: "Active · shows an offer pill to accept with Tab",
+      statusManual: "Active · waits for Shift+Backspace",
       tabSettings: "Settings",
       tabWords: "Domain word packs",
       tabApps: "Per-app modes",
@@ -223,7 +364,19 @@
       packMed: "Medical pack",
       packChem: "Chemistry pack",
       packTech: "Tech pack",
-      packEn: "English word"
+      packEn: "English word",
+      toastMode: (m) => `Switched to ${m} mode`,
+      toastPack: (name, on) => `${on ? "Enabled" : "Disabled"} ${name}`,
+      toastApp: (app, m) => `${app} → ${m}`,
+      toastCmdDone: (label) => `Ran: ${label}`,
+      toastUndo: "Undid last replacement",
+      pillKept: (w, lbl) => `✓ Kept ${w} (${lbl})`,
+      pillFixed: (a, b) => `Fixed: ${a} → ${b}`,
+      pillOffer: (a, b) => `${a} → ${b} · Tab`,
+      pillManualHint: (w) => `Manual mode: press Shift+⌫ to fix ${w}`,
+      heroTyping: "Typing…",
+      heroFixed: "Fixed 1 word · Shift+⌫",
+      heroKept: "✓ Domain pack"
     }
   };
 
@@ -268,9 +421,453 @@
   let currentLang = document.documentElement.dataset.lang === "en" ? "en" : "th";
   let currentShot = "settings";
   let detectedEnv = { os: "other", arch: "x64" };
+  let releaseData = null;
 
   function t(key) {
     return (I18N[currentLang] && I18N[currentLang][key]) || I18N.th[key] || key;
+  }
+
+  function modeLabel(m) {
+    if (m === "auto") return t("modeAuto");
+    if (m === "suggest") return t("modeSuggest");
+    if (m === "manual") return t("modeManual");
+    if (m === "code") return t("modeCode");
+    return t("modeOff");
+  }
+
+  function modeBadge(m) {
+    const ico = m === "auto" ? "⚡" : m === "suggest" ? "💡" : m === "manual" ? "⌨" : m === "code" ? "{}" : "⏻";
+    return `${ico} ${modeLabel(m)}`;
+  }
+
+  function packLabel(p) {
+    if (p === "med") return t("packMed");
+    if (p === "chem") return t("packChem");
+    if (p === "tech") return t("packTech");
+    if (p === "en") return t("packEn");
+    return "";
+  }
+
+  // Raw Kedmanee flip
+  function flipWord(word) {
+    const hasThai = /[\u0E00-\u0E7F]/.test(word);
+    const hasAscii = /[A-Za-z]/.test(word);
+    if (hasThai && hasAscii) return word;
+    let out = "";
+    if (hasThai) {
+      for (const ch of word) out += TH_TO_EN.get(ch) ?? ch;
+    } else {
+      for (const ch of word) out += EN_TO_TH.get(ch) ?? ch;
+    }
+    return out;
+  }
+
+  function analyzeWord(word) {
+    if (!word) return { kind: "empty", out: word, reason: "" };
+
+    // Exact-case protected tokens (formulas, clinical notation, brand casing)
+    if (PROTECTED_EXACT.has(word)) {
+      const pack = PROTECTED_EXACT.get(word);
+      if (pack === "en" || state.packs[pack]) {
+        return { kind: "kept", out: word, reason: pack };
+      }
+    }
+
+    // Lowercase protected tokens (drugs, chem names, tech terms, base EN)
+    const lower = word.toLowerCase();
+    if (PROTECTED_LOWER.has(lower)) {
+      const pack = PROTECTED_LOWER.get(lower);
+      if (pack === "en" || state.packs[pack]) {
+        return { kind: "kept", out: word, reason: pack };
+      }
+    }
+
+    const converted = flipWord(word);
+    if (converted !== word) {
+      return { kind: "convert", out: converted, reason: /[\u0E00-\u0E7F]/.test(word) ? "th2en" : "en2th" };
+    }
+    return { kind: "keep", out: word, reason: "" };
+  }
+
+  // Sync mode, vocab packs, options, and app list UI everywhere
+  function syncStateUI() {
+    document.querySelectorAll("#sim-mode-seg .seg-btn, #mini-mode-seg .seg-btn").forEach((btn) => {
+      const active = btn.dataset.mode === state.mode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+
+    const simHint = document.getElementById("sim-mode-hint");
+    if (simHint) {
+      simHint.textContent = state.mode === "auto" ? t("hintAuto")
+        : state.mode === "suggest" ? t("hintSuggest") : t("hintManual");
+    }
+
+    const miniStatus = document.getElementById("mini-fix-status");
+    if (miniStatus) {
+      miniStatus.textContent = state.mode === "auto" ? t("statusAuto")
+        : state.mode === "suggest" ? t("statusSuggest") : t("statusManual");
+    }
+
+    // Pack pills in simulator
+    document.querySelectorAll(".pack-pill[data-pack]").forEach((btn) => {
+      const k = btn.dataset.pack;
+      const on = Boolean(state.packs[k]);
+      btn.classList.toggle("active", on);
+      const base = k === "med" ? t("packPillMed") : k === "chem" ? t("packPillChem") : t("packPillTech");
+      btn.textContent = `${on ? "✓" : "○"} ${base}`;
+    });
+
+    // Pack switches in miniature app
+    document.querySelectorAll(".rt-switch[data-pack-switch]").forEach((sw) => {
+      const k = sw.dataset.packSwitch;
+      const on = Boolean(state.packs[k]);
+      sw.classList.toggle("on", on);
+      sw.setAttribute("aria-checked", on ? "true" : "false");
+    });
+
+    // Option switches in miniature app
+    document.querySelectorAll(".rt-switch[data-option]").forEach((sw) => {
+      const k = sw.dataset.option;
+      const on = Boolean(state.options[k]);
+      sw.classList.toggle("on", on);
+      sw.setAttribute("aria-checked", on ? "true" : "false");
+    });
+
+    // App mode badges + active mode button
+    Object.keys(state.appModes).forEach((app) => {
+      const badge = document.querySelector(`[data-app-badge="${app}"]`);
+      if (badge) badge.textContent = modeBadge(state.appModes[app]);
+    });
+    document.querySelectorAll("#mini-app-table .app-row").forEach((row) => {
+      row.classList.toggle("selected", row.dataset.app === state.selectedApp);
+    });
+    const curAppMode = state.appModes[state.selectedApp];
+    document.querySelectorAll("#mini-app-modes .app-mode-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.setAppMode === curAppMode);
+    });
+
+    const acceptBtn = document.getElementById("sim-btn-accept");
+    const undoBtn = document.getElementById("sim-btn-undo");
+    if (acceptBtn) acceptBtn.disabled = !state.pendingOffer;
+    if (undoBtn) undoBtn.disabled = !state.lastFix;
+  }
+
+  let toastTimer = null;
+  function showMiniToast(text) {
+    const el = document.getElementById("mini-toast");
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+  }
+
+  function showFloatPill(text, opts = {}) {
+    const pill = document.getElementById("sim-float-pill");
+    const txt = document.getElementById("sim-float-text");
+    const act = document.getElementById("sim-float-action");
+    if (!pill || !txt || !act) return;
+    txt.textContent = text;
+    pill.classList.toggle("kept", Boolean(opts.kept));
+    if (opts.actionLabel && typeof opts.onAction === "function") {
+      act.textContent = opts.actionLabel;
+      act.hidden = false;
+      act.onclick = opts.onAction;
+    } else {
+      act.hidden = true;
+      act.onclick = null;
+    }
+    pill.hidden = false;
+  }
+
+  function hideFloatPill() {
+    const pill = document.getElementById("sim-float-pill");
+    if (pill) pill.hidden = true;
+  }
+
+  function pushLog(entry) {
+    state.history.unshift(entry);
+    if (state.history.length > 6) state.history.pop();
+    renderLog();
+  }
+
+  function renderLog() {
+    const wrap = document.getElementById("sim-log");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    state.history.forEach((tk) => {
+      const chip = document.createElement("span");
+      chip.className = "token-chip" + (tk.kept ? " kept" : "");
+      if (tk.kept) {
+        const lbl = packLabel(tk.reason);
+        chip.textContent = lbl ? `✓ ${tk.input} (${lbl})` : `✓ ${tk.input}`;
+      } else {
+        chip.textContent = `${tk.input} → ${tk.out}`;
+      }
+      wrap.appendChild(chip);
+    });
+  }
+
+  function pulseField(el) {
+    if (!el) return;
+    el.classList.remove("flash");
+    void el.offsetWidth;
+    el.classList.add("flash");
+  }
+
+  function findWordBefore(value, pos) {
+    let end = pos;
+    while (end > 0 && /\s/.test(value[end - 1])) end--;
+    let start = end;
+    while (start > 0 && !/\s/.test(value[start - 1])) start--;
+    return { start, end, word: value.slice(start, end) };
+  }
+
+  function replaceRange(el, start, end, replacement) {
+    const prevEnd = el.selectionEnd ?? el.value.length;
+    el.value = el.value.slice(0, start) + replacement + el.value.slice(end);
+    const delta = replacement.length - (end - start);
+    const nextPos = Math.max(start + replacement.length, prevEnd + delta);
+    try { el.setSelectionRange(nextPos, nextPos); } catch (_) {}
+    pulseField(el);
+  }
+
+  function acceptPendingOffer() {
+    const input = document.getElementById("sim-input");
+    const offer = state.pendingOffer;
+    if (!input || !offer) return;
+    replaceRange(input, offer.start, offer.end, offer.converted);
+    state.lastFix = {
+      start: offer.start,
+      end: offer.start + offer.converted.length,
+      before: offer.original,
+      after: offer.converted
+    };
+    state.pendingOffer = null;
+    pushLog({ input: offer.original, out: offer.converted, kept: false, reason: "accept" });
+    showFloatPill(t("pillFixed")(offer.original, offer.converted), {
+      actionLabel: t("btnUndo"),
+      onAction: undoLastFix
+    });
+    syncStateUI();
+  }
+
+  function undoLastFix() {
+    const input = document.getElementById("sim-input");
+    const fix = state.lastFix;
+    if (!input || !fix) return;
+    if (input.value.slice(fix.start, fix.end) === fix.after) {
+      replaceRange(input, fix.start, fix.end, fix.before);
+    }
+    state.lastFix = null;
+    showFloatPill(t("toastUndo"), { kept: true });
+    syncStateUI();
+  }
+
+  function fixLastWordNow() {
+    const input = document.getElementById("sim-input");
+    if (!input) return;
+    const pos = input.selectionStart ?? input.value.length;
+    const { start, end, word } = findWordBefore(input.value, pos);
+    if (!word) return;
+    const flipped = flipWord(word);
+    if (flipped === word) return;
+    replaceRange(input, start, end, flipped);
+    state.pendingOffer = null;
+    state.lastFix = { start, end: start + flipped.length, before: word, after: flipped };
+    pushLog({ input: word, out: flipped, kept: false, reason: "manual" });
+    showFloatPill(t("pillFixed")(word, flipped), {
+      actionLabel: t("btnUndo"),
+      onAction: undoLastFix
+    });
+    syncStateUI();
+  }
+
+  function processBoundary(el, boundaryPos) {
+    const { start, end, word } = findWordBefore(el.value, boundaryPos);
+    if (!word) return;
+    const res = analyzeWord(word);
+    if (res.kind === "kept") {
+      state.pendingOffer = null;
+      pushLog({ input: word, out: word, kept: true, reason: res.reason });
+      showFloatPill(t("pillKept")(word, packLabel(res.reason)), { kept: true });
+      syncStateUI();
+      return;
+    }
+    if (res.kind !== "convert") return;
+
+    if (state.mode === "auto") {
+      replaceRange(el, start, end, res.out);
+      state.pendingOffer = null;
+      state.lastFix = { start, end: start + res.out.length, before: word, after: res.out };
+      pushLog({ input: word, out: res.out, kept: false, reason: res.reason });
+      showFloatPill(t("pillFixed")(word, res.out), {
+        actionLabel: t("btnUndo"),
+        onAction: undoLastFix
+      });
+    } else if (state.mode === "suggest") {
+      state.pendingOffer = { start, end, original: word, converted: res.out };
+      showFloatPill(t("pillOffer")(word, res.out), {
+        actionLabel: "Tab ↵",
+        onAction: acceptPendingOffer
+      });
+    } else {
+      state.pendingOffer = null;
+      showFloatPill(t("pillManualHint")(word), {
+        actionLabel: "Shift+⌫",
+        onAction: fixLastWordNow
+      });
+    }
+    syncStateUI();
+  }
+
+  // Animated auto-type demo inside #sim-input
+  let simDemoTimer = null;
+  let simPlaying = false;
+  function stopSimDemo() {
+    if (simDemoTimer) clearTimeout(simDemoTimer);
+    simDemoTimer = null;
+    simPlaying = false;
+    const btn = document.getElementById("sim-play");
+    if (btn) btn.innerHTML = `▶ <span>${t("simPlay")}</span>`;
+  }
+
+  function startSimDemo() {
+    const input = document.getElementById("sim-input");
+    if (!input) return;
+    if (simPlaying) { stopSimDemo(); return; }
+    simPlaying = true;
+    const btn = document.getElementById("sim-play");
+    if (btn) btn.innerHTML = `■ <span>${t("simStop")}</span>`;
+
+    input.value = "";
+    state.pendingOffer = null;
+    state.lastFix = null;
+    state.history = [];
+    renderLog();
+    hideFloatPill();
+    syncStateUI();
+
+    const words = ["l;ylfu8iy[", "แนพพำแะ", "metformin", "NaOH"];
+    let wIdx = 0;
+    let cIdx = 0;
+
+    const tick = () => {
+      if (!simPlaying) return;
+      if (wIdx >= words.length) {
+        stopSimDemo();
+        return;
+      }
+      const w = words[wIdx];
+      if (cIdx < w.length) {
+        input.value += w[cIdx++];
+        simDemoTimer = setTimeout(tick, 75);
+      } else {
+        input.value += " ";
+        const endPos = input.value.length - 1;
+        processBoundary(input, endPos);
+        wIdx++;
+        cIdx = 0;
+        if (state.mode === "suggest" && state.pendingOffer) {
+          simDemoTimer = setTimeout(() => {
+            if (!simPlaying) return;
+            acceptPendingOffer();
+            simDemoTimer = setTimeout(tick, 520);
+          }, 560);
+        } else if (state.mode === "manual") {
+          const check = analyzeWord(w);
+          if (check.kind === "convert") {
+            simDemoTimer = setTimeout(() => {
+              if (!simPlaying) return;
+              fixLastWordNow();
+              simDemoTimer = setTimeout(tick, 520);
+            }, 560);
+          } else {
+            simDemoTimer = setTimeout(tick, 520);
+          }
+        } else {
+          simDemoTimer = setTimeout(tick, 520);
+        }
+      }
+    };
+    simDemoTimer = setTimeout(tick, 180);
+  }
+
+  // Hero animated live-typing preview
+  let heroPaused = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let heroTimer = null;
+  const HERO_SCENARIOS = [
+    { raw: "l;ylfu8iy[", out: "สวัสดีครับ", kind: "fix" },
+    { raw: "แนพพำแะ", out: "correct", kind: "fix" },
+    { raw: "lj'wa]N,k.shsojvp", out: "ส่งไฟล์มาให้หน่อย", kind: "fix" },
+    { raw: "metformin · NaOH", out: "metformin · NaOH", kind: "kept" }
+  ];
+
+  function startHeroLoop() {
+    const typedEl = document.getElementById("hero-typed");
+    const fieldEl = typedEl ? typedEl.closest(".hero-live-field") : null;
+    const pillEl = document.getElementById("hero-pill");
+    const pillTxt = document.getElementById("hero-pill-text");
+    const pillKey = document.getElementById("hero-pill-key");
+    const dots = document.querySelectorAll("#hero-dots span");
+    if (!typedEl || !pillEl || !pillTxt || !pillKey) return;
+
+    if (heroPaused) {
+      typedEl.textContent = "สวัสดีครับ";
+      pillEl.classList.remove("kept");
+      pillTxt.textContent = t("heroFixed");
+      pillKey.textContent = "Shift+⌫";
+      return;
+    }
+
+    let sIdx = 0;
+    let cIdx = 0;
+    let phase = "typing"; // typing -> hold
+
+    const step = () => {
+      if (heroPaused) return;
+      const sc = HERO_SCENARIOS[sIdx];
+      dots.forEach((d, i) => d.classList.toggle("active", i === sIdx));
+
+      if (phase === "typing") {
+        if (cIdx === 0) {
+          pillEl.classList.remove("kept");
+          pillTxt.textContent = t("heroTyping");
+          pillKey.textContent = "Space";
+        }
+        if (cIdx < sc.raw.length) {
+          cIdx++;
+          typedEl.textContent = sc.raw.slice(0, cIdx);
+          heroTimer = setTimeout(step, 80);
+        } else {
+          phase = "morph";
+          heroTimer = setTimeout(step, 380);
+        }
+      } else if (phase === "morph") {
+        typedEl.textContent = sc.out;
+        if (fieldEl) pulseField(fieldEl);
+        if (sc.kind === "kept") {
+          pillEl.classList.add("kept");
+          pillTxt.textContent = t("heroKept");
+          pillKey.textContent = "OK";
+        } else {
+          pillEl.classList.remove("kept");
+          pillTxt.textContent = t("heroFixed");
+          pillKey.textContent = "Shift+⌫";
+        }
+        phase = "next";
+        heroTimer = setTimeout(step, 1900);
+      } else {
+        sIdx = (sIdx + 1) % HERO_SCENARIOS.length;
+        cIdx = 0;
+        phase = "typing";
+        typedEl.textContent = "";
+        heroTimer = setTimeout(step, 260);
+      }
+    };
+    clearTimeout(heroTimer);
+    heroTimer = setTimeout(step, 400);
   }
 
   function applyLang(lang) {
@@ -293,9 +890,19 @@
       }
     });
 
+    const simInput = document.getElementById("sim-input");
+    if (simInput) simInput.placeholder = t("simPlaceholder");
+    const miniSearch = document.getElementById("mini-search");
+    if (miniSearch) miniSearch.placeholder = t("miniSearchPh");
+    const miniTest = document.getElementById("mini-inline-test");
+    if (miniTest) miniTest.placeholder = t("miniTestPh");
+    const palFilter = document.getElementById("mini-palette-filter");
+    if (palFilter) palFilter.placeholder = t("palFilterPh");
+
     updateDetectUI();
     updateShowcase(currentShot);
-    runDemo();
+    syncStateUI();
+    renderLog();
   }
 
   function applyTheme(dark) {
@@ -332,8 +939,6 @@
     detectedEnv = { os, arch };
     updateDetectUI();
   }
-
-  let releaseData = null;
 
   function formatSize(bytes) {
     if (!bytes || !Number.isFinite(bytes)) return "";
@@ -433,104 +1038,7 @@
       try {
         sessionStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ at: Date.now(), data }));
       } catch (_) {}
-    } catch (_) {
-      // Fallback links already point to /releases/latest
-    }
-  }
-
-  // Demo conversion logic
-  function convertToken(token, force) {
-    if (!token || /^\s+$/.test(token)) return { out: token, kept: false, reason: "" };
-
-    if (!force) {
-      if (PROTECTED_EXACT.has(token)) {
-        return { out: token, kept: true, reason: PROTECTED_EXACT.get(token) };
-      }
-      const lower = token.toLowerCase();
-      if (PROTECTED_LOWER.has(lower)) {
-        return { out: token, kept: true, reason: PROTECTED_LOWER.get(lower) };
-      }
-    }
-
-    const hasThai = /[\u0E00-\u0E7F]/.test(token);
-    const hasAsciiLetter = /[A-Za-z]/.test(token);
-    let out = "";
-    if (hasThai && !hasAsciiLetter) {
-      for (const ch of token) out += TH_TO_EN.get(ch) ?? ch;
-    } else if (!hasThai) {
-      for (const ch of token) out += EN_TO_TH.get(ch) ?? ch;
-    } else {
-      return { out: token, kept: true, reason: "mixed" };
-    }
-    return { out, kept: false, reason: hasThai ? "th2en" : "en2th" };
-  }
-
-  function reasonLabel(reason) {
-    if (reason === "med") return t("packMed");
-    if (reason === "chem") return t("packChem");
-    if (reason === "tech") return t("packTech");
-    if (reason === "en") return t("packEn");
-    return "";
-  }
-
-  function runDemo() {
-    const input = document.getElementById("demo-input");
-    const output = document.getElementById("demo-output");
-    const pill = document.getElementById("demo-pill");
-    const breakdown = document.getElementById("demo-breakdown");
-    const forceEl = document.getElementById("demo-force");
-    if (!input || !output || !pill || !breakdown) return;
-
-    const text = input.value;
-    if (!text.trim()) {
-      output.textContent = "";
-      pill.textContent = t("demoPillEmpty");
-      pill.classList.remove("kept");
-      breakdown.innerHTML = "";
-      return;
-    }
-
-    const force = Boolean(forceEl && forceEl.checked);
-    const parts = text.split(/(\s+)/);
-    const convertedParts = [];
-    const tokens = [];
-    let anyConverted = false;
-    let anyKept = false;
-
-    for (const part of parts) {
-      const r = convertToken(part, force);
-      convertedParts.push(r.out);
-      if (part.trim()) {
-        if (r.kept) anyKept = true;
-        else if (r.out !== part) anyConverted = true;
-        tokens.push({ input: part, ...r });
-      }
-    }
-
-    output.textContent = convertedParts.join("");
-    if (anyConverted) {
-      pill.textContent = t("demoPillConverted");
-      pill.classList.remove("kept");
-    } else if (anyKept) {
-      pill.textContent = t("demoPillKept");
-      pill.classList.add("kept");
-    } else {
-      pill.textContent = t("demoPillKept");
-      pill.classList.add("kept");
-    }
-
-    breakdown.innerHTML = "";
-    tokens.slice(0, 8).forEach((tk) => {
-      const chip = document.createElement("span");
-      chip.className = "token-chip" + (tk.kept ? " kept" : "");
-      if (tk.kept) {
-        const lbl = reasonLabel(tk.reason);
-        chip.textContent = lbl ? `✓ ${tk.input} (${lbl})` : `✓ ${tk.input}`;
-      } else {
-        chip.textContent = `${tk.input} → ${tk.out}`;
-      }
-      breakdown.appendChild(chip);
-    });
+    } catch (_) {}
   }
 
   function updateShowcase(key) {
@@ -553,41 +1061,235 @@
     });
   }
 
+  function switchMiniPage(page) {
+    document.querySelectorAll("#mini-app .mini-nav-item").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.page === page);
+    });
+    document.querySelectorAll("#mini-app .mini-page").forEach((panel) => {
+      panel.hidden = panel.dataset.pagePanel !== page;
+    });
+  }
+
+  function setMode(nextMode, fromMini = false) {
+    state.mode = nextMode;
+    state.pendingOffer = null;
+    syncStateUI();
+    if (fromMini) showMiniToast(t("toastMode")(modeLabel(nextMode)));
+  }
+
+  function togglePack(key, fromMini = false) {
+    state.packs[key] = !state.packs[key];
+    syncStateUI();
+    const label = packLabel(key);
+    if (fromMini) showMiniToast(t("toastPack")(label, state.packs[key]));
+    else showFloatPill(t("toastPack")(label, state.packs[key]), { kept: state.packs[key] });
+  }
+
   function wireUI() {
     document.getElementById("lang-toggle")?.addEventListener("click", () => {
       applyLang(currentLang === "th" ? "en" : "th");
     });
 
     document.getElementById("theme-toggle")?.addEventListener("click", () => {
-      const isDark = document.documentElement.dataset.theme === "dark";
-      applyTheme(!isDark);
+      applyTheme(document.documentElement.dataset.theme !== "dark");
     });
 
-    const input = document.getElementById("demo-input");
-    input?.addEventListener("input", () => {
-      document.querySelectorAll(".preset-chip").forEach((c) => {
-        c.classList.toggle("active", c.dataset.sample === input.value);
+    // Hero play/pause + hover pause
+    const heroCard = document.getElementById("hero-live-card");
+    const heroPP = document.getElementById("hero-pp-btn");
+    heroPP?.addEventListener("click", (e) => {
+      e.preventDefault();
+      heroPaused = !heroPaused;
+      heroPP.textContent = heroPaused ? "▶" : "❚❚";
+      if (heroPaused) clearTimeout(heroTimer);
+      else startHeroLoop();
+    });
+    heroCard?.addEventListener("mouseenter", () => {
+      if (!heroPaused) clearTimeout(heroTimer);
+    });
+    heroCard?.addEventListener("mouseleave", () => {
+      if (!heroPaused) startHeroLoop();
+    });
+
+    // Mode segmented controls (synced)
+    document.querySelectorAll("#sim-mode-seg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setMode(btn.dataset.mode || "auto", false));
+    });
+    document.querySelectorAll("#mini-mode-seg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setMode(btn.dataset.mode || "auto", true));
+    });
+
+    // Vocab pack pills & switches (synced)
+    document.querySelectorAll(".pack-pill[data-pack]").forEach((btn) => {
+      btn.addEventListener("click", () => togglePack(btn.dataset.pack, false));
+    });
+    document.querySelectorAll(".rt-switch[data-pack-switch]").forEach((sw) => {
+      sw.addEventListener("click", () => togglePack(sw.dataset.packSwitch, true));
+    });
+
+    // Miniature Settings option switches
+    document.querySelectorAll(".rt-switch[data-option]").forEach((sw) => {
+      sw.addEventListener("click", () => {
+        const k = sw.dataset.option;
+        state.options[k] = !state.options[k];
+        syncStateUI();
+        const title = sw.closest(".mini-row")?.querySelector("strong")?.textContent || k;
+        showMiniToast(t("toastPack")(title, state.options[k]));
       });
-      runDemo();
     });
 
-    document.getElementById("demo-force")?.addEventListener("change", runDemo);
+    // Real-time typing simulator
+    const simInput = document.getElementById("sim-input");
+    simInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Tab" && state.pendingOffer) {
+        e.preventDefault();
+        acceptPendingOffer();
+      } else if (e.key === "Backspace" && e.shiftKey) {
+        e.preventDefault();
+        fixLastWordNow();
+      } else if (e.key === "Escape" && state.pendingOffer) {
+        state.pendingOffer = null;
+        hideFloatPill();
+        syncStateUI();
+      }
+    });
 
-    document.querySelectorAll(".preset-chip").forEach((chip) => {
+    simInput?.addEventListener("input", (e) => {
+      if (simPlaying) return;
+      const data = e.data;
+      if (data === " " || e.inputType === "insertLineBreak") {
+        const pos = simInput.selectionStart ?? simInput.value.length;
+        processBoundary(simInput, Math.max(0, pos - 1));
+      } else if (state.pendingOffer) {
+        state.pendingOffer = null;
+        syncStateUI();
+      }
+    });
+
+    // Quick-insert sample chips
+    document.querySelectorAll(".preset-chip[data-insert]").forEach((chip) => {
       chip.addEventListener("click", () => {
-        if (!input) return;
-        input.value = chip.dataset.sample || "";
-        document.querySelectorAll(".preset-chip").forEach((c) => c.classList.remove("active"));
-        chip.classList.add("active");
-        runDemo();
+        if (!simInput) return;
+        stopSimDemo();
+        const word = chip.dataset.insert || "";
+        const prefix = simInput.value && !/\s$/.test(simInput.value) ? " " : "";
+        simInput.value += prefix + word + " ";
+        const endPos = simInput.value.length - 1;
+        try { simInput.setSelectionRange(simInput.value.length, simInput.value.length); } catch (_) {}
+        processBoundary(simInput, endPos);
       });
     });
 
+    document.getElementById("sim-btn-fix")?.addEventListener("click", fixLastWordNow);
+    document.getElementById("sim-btn-accept")?.addEventListener("click", acceptPendingOffer);
+    document.getElementById("sim-btn-undo")?.addEventListener("click", undoLastFix);
+    document.getElementById("sim-play")?.addEventListener("click", startSimDemo);
+    document.getElementById("sim-clear")?.addEventListener("click", () => {
+      stopSimDemo();
+      if (simInput) simInput.value = "";
+      state.pendingOffer = null;
+      state.lastFix = null;
+      state.history = [];
+      renderLog();
+      hideFloatPill();
+      syncStateUI();
+    });
+
+    // Showcase view switcher (Interactive <-> Screenshots)
+    document.querySelectorAll(".view-tab[data-showcase-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const view = btn.dataset.showcaseView;
+        document.querySelectorAll(".view-tab").forEach((b) => {
+          const active = b.dataset.showcaseView === view;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        const inter = document.getElementById("showcase-interactive");
+        const shots = document.getElementById("showcase-screenshots");
+        if (inter) inter.hidden = view !== "interactive";
+        if (shots) shots.hidden = view !== "screenshots";
+      });
+    });
+
+    // Miniature sidebar navigation + search
+    document.querySelectorAll("#mini-app .mini-nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => switchMiniPage(btn.dataset.page || "fixing"));
+    });
+
+    const miniSearch = document.getElementById("mini-search");
+    miniSearch?.addEventListener("input", () => {
+      const q = miniSearch.value.trim().toLowerCase();
+      document.querySelectorAll("#mini-app .mini-nav-item").forEach((btn) => {
+        const text = btn.textContent.toLowerCase();
+        const match = !q || text.includes(q) || text.includes(flipWord(q).toLowerCase());
+        btn.classList.toggle("dimmed", !match);
+      });
+    });
+    miniSearch?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        const first = document.querySelector("#mini-app .mini-nav-item:not(.dimmed)");
+        if (first) switchMiniPage(first.dataset.page || "fixing");
+      }
+    });
+
+    // Inline test box inside miniature Settings
+    const miniTest = document.getElementById("mini-inline-test");
+    miniTest?.addEventListener("input", (e) => {
+      if (e.data !== " ") return;
+      const pos = miniTest.selectionStart ?? miniTest.value.length;
+      const { start, end, word } = findWordBefore(miniTest.value, Math.max(0, pos - 1));
+      if (!word) return;
+      const res = analyzeWord(word);
+      if (res.kind === "convert") {
+        replaceRange(miniTest, start, end, res.out);
+        showMiniToast(t("pillFixed")(word, res.out));
+      } else if (res.kind === "kept") {
+        showMiniToast(t("pillKept")(word, packLabel(res.reason)));
+      }
+    });
+
+    // Per-app table selection & mode updates
+    document.querySelectorAll("#mini-app-table .app-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        state.selectedApp = row.dataset.app || "code.exe";
+        syncStateUI();
+      });
+    });
+    document.querySelectorAll("#mini-app-modes .app-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = btn.dataset.setAppMode;
+        state.appModes[state.selectedApp] = m;
+        syncStateUI();
+        showMiniToast(t("toastApp")(state.selectedApp, modeLabel(m)));
+      });
+    });
+
+    // Command palette filter & execution (supports wrong-layout search!)
+    const palFilter = document.getElementById("mini-palette-filter");
+    palFilter?.addEventListener("input", () => {
+      const q = palFilter.value.trim().toLowerCase();
+      const alt = flipWord(q).toLowerCase();
+      document.querySelectorAll("#mini-palette-list .pal-item").forEach((item) => {
+        const text = item.textContent.toLowerCase();
+        item.hidden = Boolean(q && !text.includes(q) && !text.includes(alt));
+      });
+    });
+    document.querySelectorAll("#mini-palette-list .pal-item").forEach((item) => {
+      item.addEventListener("click", () => {
+        const cmd = item.dataset.cmd || "";
+        const label = item.querySelector("span:last-child")?.textContent || cmd;
+        if (cmd === "mode-auto") setMode("auto", true);
+        else if (cmd === "mode-suggest") setMode("suggest", true);
+        else if (cmd === "mode-manual") setMode("manual", true);
+        else showMiniToast(t("toastCmdDone")(label));
+      });
+    });
+
+    // Screenshot tabs & Lightbox
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => updateShowcase(btn.dataset.shot || "settings"));
     });
 
-    // Lightbox
     const lightbox = document.getElementById("lightbox");
     const lbImg = document.getElementById("lightbox-img");
     const lbCap = document.getElementById("lightbox-caption");
@@ -606,7 +1308,7 @@
     lightbox?.addEventListener("click", (e) => { if (e.target === lightbox) closeLb(); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLb(); });
 
-    // Copy buttons (CLI + support addresses)
+    // Copy buttons
     document.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const text = btn.getAttribute("data-copy") || "";
@@ -614,11 +1316,7 @@
           await navigator.clipboard.writeText(text);
           const original = btn.innerHTML;
           btn.classList.add("copied");
-          if (btn.classList.contains("copy-btn")) {
-            btn.textContent = t("copied");
-          } else {
-            btn.textContent = `✓ ${t("copied")}`;
-          }
+          btn.textContent = btn.classList.contains("copy-btn") ? t("copied") : `✓ ${t("copied")}`;
           setTimeout(() => {
             btn.classList.remove("copied");
             btn.innerHTML = original;
@@ -632,4 +1330,5 @@
   applyLang(currentLang);
   detectSystem();
   loadLatestRelease();
+  startHeroLoop();
 })();
