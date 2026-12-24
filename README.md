@@ -19,6 +19,7 @@
 [![GitHub Releases](https://img.shields.io/badge/GitHub%20Releases-Setup%20%26%20Portable-24292F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/k-affan-th/RightType/releases/latest)
 [![WinGet](https://img.shields.io/badge/WinGet-k--affan--th.RightType-0078D4?style=for-the-badge&logo=windowsterminal&logoColor=white)](#ติดตั้ง-righttype)
 [![Scoop](https://img.shields.io/badge/Scoop-righttype-1F6FEB?style=for-the-badge&logo=powershell&logoColor=white)](#ติดตั้ง-righttype)
+[![Chocolatey](https://img.shields.io/badge/Chocolatey-righttype-80B5E3?style=for-the-badge&logo=chocolatey&logoColor=14181f)](https://community.chocolatey.org/packages/righttype/)
 [![macOS Port](https://img.shields.io/badge/macOS-Community%20Port-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lungkao/RightType-mac)
 
 <br>
@@ -86,7 +87,7 @@ sections further down; the full guide is in [docs/GUIDE.md](docs/GUIDE.md).*
 | **GitHub Installer** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | `setup.exe` (x64 & ARM64) | [ดาวน์โหลดจาก Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องใช้สิทธิ์ admin · อัปเดตต่อผ่าน `winget` จากใน Settings ได้ |
 | **Portable ZIP** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | `.zip` (x64 & ARM64) | [ดาวน์โหลดจาก Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องติดตั้ง วางไฟล์ว่าง `portable` ข้าง `.exe` พกใส่ USB ได้ |
 | **Scoop** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | `.zip` (x64 & ARM64) | [k-affan-th/scoop-bucket](https://github.com/k-affan-th/scoop-bucket) | เหมาะกับสาย dev / command line |
-| **Chocolatey** | ![รอตรวจ](https://img.shields.io/badge/รอตรวจ-d29922?style=flat-square) | `.nupkg` (x64 & ARM64) | กำลังรอผู้ดูแลอนุมัติ (มีไฟล์แนบใน [Releases](https://github.com/k-affan-th/RightType/releases/latest)) | จะติดตั้งด้วย `choco install` ได้หลังผ่านการตรวจ |
+| **Chocolatey** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | `.nupkg` (x64 & ARM64) | [community.chocolatey.org/packages/righttype](https://community.chocolatey.org/packages/righttype/) · `choco install righttype` | ติดตั้งและอัปเดตผ่าน Chocolatey Package Manager |
 | **macOS** | ![Community](https://img.shields.io/badge/Community-3f6fd1?style=flat-square) | macOS 13+ (Apple Silicon & Intel) | [lungkao/RightType-mac](https://github.com/lungkao/RightType-mac) | พอร์ตโดยชุมชน ใช้แกนแก้ภาษาตัวเดียวกัน |
 
 **ติดตั้งด่วนผ่าน Terminal (PowerShell)**
@@ -98,6 +99,9 @@ winget install righttype
 # หรือ Scoop
 scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket
 scoop install righttype
+
+# หรือ Chocolatey
+choco install righttype
 ```
 
 <details>
