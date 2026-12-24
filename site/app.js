@@ -89,6 +89,7 @@
       heroTrust: "ไม่ขึ้นเตือน SmartScreen · อัปเดตอัตโนมัติ · ไม่ออกเน็ต 100%",
       heroTryLink: "ลองพิมพ์จำลองด้านล่าง ↓",
       heroLiveLabel: "ตัวอย่างการแก้คำแบบเรียลไทม์",
+      badgeAuthor: "พัฒนาโดย k-affan-th",
       badgeOffline: "ไม่มีโค้ดเครือข่าย",
       badgeFP: "แปลงคำถูกผิด 0 คำ",
       badgePacks: "คลังยา · เคมี · ไอที",
@@ -146,6 +147,8 @@
       optSpellDesc: "แก้คำไทยที่มักสะกดผิดและคำที่กดปุ่มข้างเคียงผิดในโหมดอัตโนมัติ",
       optAddrTitle: "ที่อยู่เว็บ อีเมล และตัวเลข",
       optAddrDesc: "แก้ name@gmail.com, www...., 100, 10:30 ให้ถูก",
+      optAccentTitle: "ธีมสีเน้น (Customization)",
+      optAccentDesc: "เลือกสีเน้นเดียวกับในแอปจริง — เปลี่ยนทั้งหน้าเว็บทันที",
       miniWordsTitle: "คลังคำศัพท์เฉพาะทาง",
       miniWordsSub: "เปิด-ปิดแยกคลังได้ทันที — ลองปิดแล้วกลับไปกด + metformin / + NaOH ด้านบน",
       packMedTitle: "ยาและการแพทย์",
@@ -210,7 +213,8 @@
       supportEyebrow: "สนับสนุน",
       supportTitle: "ฟรีและเปิดซอร์ส 100%",
       supportSub: "หาก RightType ช่วยให้งานคุณสะดวกขึ้น ร่วมสนับสนุนค่ากาแฟได้ตามสะดวกครับ",
-      footerSign: "Free code signing by",
+      footerBuiltBy: "พัฒนาโดย",
+      toastAccent: (name) => `เปลี่ยนสีเน้นเป็น ${name} แล้ว`,
       packMed: "คลังยา/แพทย์",
       packChem: "คลังเคมี",
       packTech: "คลังไอที",
@@ -239,6 +243,7 @@
       heroTrust: "No SmartScreen warning · Auto-updates · 100% offline",
       heroTryLink: "Try the live simulator ↓",
       heroLiveLabel: "Live correction preview",
+      badgeAuthor: "Built by k-affan-th",
       badgeOffline: "Zero network code",
       badgeFP: "0 false positives",
       badgePacks: "Drugs · Chem · Tech",
@@ -296,6 +301,8 @@
       optSpellDesc: "Fixes common Thai typos and adjacent-key slips in Auto mode.",
       optAddrTitle: "Web addresses, emails & numbers",
       optAddrDesc: "Fixes name@gmail.com, www...., 100, and 10:30 automatically.",
+      optAccentTitle: "Accent theme (Customization)",
+      optAccentDesc: "Matches RightType's real accent presets — updates the whole page live.",
       miniWordsTitle: "Domain word packs",
       miniWordsSub: "Toggle packs live — turn one off and click + metformin / + NaOH above to see the difference.",
       packMedTitle: "Medical & drugs",
@@ -360,7 +367,8 @@
       supportEyebrow: "Support",
       supportTitle: "100% free and open source",
       supportSub: "If RightType saves you time, a coffee tip is always appreciated.",
-      footerSign: "Free code signing by",
+      footerBuiltBy: "Built by",
+      toastAccent: (name) => `Accent theme changed to ${name}`,
       packMed: "Medical pack",
       packChem: "Chemistry pack",
       packTech: "Tech pack",
@@ -910,6 +918,22 @@
     try { localStorage.setItem("rt_theme", dark ? "dark" : "light"); } catch (_) {}
   }
 
+  function applyAccent(accent, notify = false) {
+    const allowed = ["indigo", "teal", "forest", "amber", "crimson", "plum"];
+    const next = allowed.includes(accent) ? accent : "indigo";
+    document.documentElement.dataset.accent = next;
+    try { localStorage.setItem("rt_accent", next); } catch (_) {}
+    document.querySelectorAll(".accent-dot[data-accent]").forEach((dot) => {
+      const active = dot.dataset.accent === next;
+      dot.classList.toggle("active", active);
+      dot.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    if (notify) {
+      const label = next.charAt(0).toUpperCase() + next.slice(1);
+      showMiniToast(t("toastAccent")(label));
+    }
+  }
+
   async function detectSystem() {
     const ua = navigator.userAgent || "";
     const plat = navigator.platform || "";
@@ -1092,6 +1116,11 @@
 
     document.getElementById("theme-toggle")?.addEventListener("click", () => {
       applyTheme(document.documentElement.dataset.theme !== "dark");
+    });
+
+    // Accent theme customization swatches
+    document.querySelectorAll(".accent-dot[data-accent]").forEach((dot) => {
+      dot.addEventListener("click", () => applyAccent(dot.dataset.accent || "indigo", true));
     });
 
     // Hero play/pause + hover pause
@@ -1327,6 +1356,7 @@
   }
 
   wireUI();
+  applyAccent(document.documentElement.dataset.accent || "indigo", false);
   applyLang(currentLang);
   detectSystem();
   loadLatestRelease();

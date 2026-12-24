@@ -50,6 +50,49 @@
   --shadow-lg: 0 16px 42px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.25);
 }
 
+/* Official RightType accent themes (mirrored from src/theme.rs) */
+:root[data-accent="teal"] { --ink: #0E6B6B; --ink-hover: #117E7E; --ink-pressed: #0A5454; --wash: #E3F4F4; --on-ink: #FFFFFF; }
+:root[data-theme="dark"][data-accent="teal"] { --ink: #76D6D6; --ink-hover: #90E1E1; --ink-pressed: #5CC4C4; --wash: #1A3B3D; --on-ink: #072628; }
+
+:root[data-accent="forest"] { --ink: #1F6A3B; --ink-hover: #257D46; --ink-pressed: #17522E; --wash: #E6F4EB; --on-ink: #FFFFFF; }
+:root[data-theme="dark"][data-accent="forest"] { --ink: #7FD99F; --ink-hover: #99E3B3; --ink-pressed: #67C78A; --wash: #1C3828; --on-ink: #082916; }
+
+:root[data-accent="amber"] { --ink: #9A5600; --ink-hover: #B06400; --ink-pressed: #7C4500; --wash: #FDF1DC; --on-ink: #FFFFFF; }
+:root[data-theme="dark"][data-accent="amber"] { --ink: #F2BA66; --ink-hover: #F6CA85; --ink-pressed: #E6A84C; --wash: #3D2D14; --on-ink: #2C1B00; }
+
+:root[data-accent="crimson"] { --ink: #B3263A; --ink-hover: #C92E44; --ink-pressed: #921D2E; --wash: #FCE8EC; --on-ink: #FFFFFF; }
+:root[data-theme="dark"][data-accent="crimson"] { --ink: #FF98A6; --ink-hover: #FFB1BC; --ink-pressed: #F07E8E; --wash: #401D24; --on-ink: #360710; }
+
+:root[data-accent="plum"] { --ink: #6E3A9C; --ink-hover: #8045B5; --ink-pressed: #582D7F; --wash: #F2EAFB; --on-ink: #FFFFFF; }
+:root[data-theme="dark"][data-accent="plum"] { --ink: #CFA6FF; --ink-hover: #DCBFFF; --ink-pressed: #BD8CFF; --wash: #322244; --on-ink: #210B38; }
+
+/* Custom sleek scrollbars */
+html,
+.cli-row code,
+.mini-nav,
+#sim-input {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--border) 45%, transparent) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border) 45%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink);
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -352,6 +395,18 @@ code, kbd {
   background: var(--surface);
   border: 1px solid var(--hairline);
   color: var(--text2);
+}
+
+.author-badge {
+  background: var(--wash);
+  border-color: color-mix(in srgb, var(--ink) 35%, transparent);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.author-badge:hover {
+  text-decoration: none;
+  border-color: var(--ink);
 }
 
 /* Hero visual + animated live typing card */
@@ -1137,6 +1192,36 @@ code, kbd {
   background: var(--on-ink);
 }
 
+/* Accent theme customization swatches */
+.accent-swatches {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+  flex-shrink: 0;
+}
+
+.accent-dot {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid var(--surface);
+  background: var(--swatch);
+  box-shadow: 0 0 0 1px var(--hairline);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.accent-dot:hover {
+  transform: scale(1.12);
+}
+
+.accent-dot.active {
+  box-shadow: 0 0 0 2px var(--swatch);
+  transform: scale(1.08);
+}
+
 /* Per-app list */
 .mini-app-table {
   display: grid;
@@ -1539,8 +1624,17 @@ code, kbd {
 }
 
 .cli-row code {
+  display: block;
+  width: 100%;
+  padding: 0.48rem 0.72rem;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  white-space: pre-wrap;
+  word-break: break-word;
   overflow-x: auto;
-  white-space: nowrap;
+  line-height: 1.5;
+  font-size: 0.84rem;
   color: var(--text);
 }
 

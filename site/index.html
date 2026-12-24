@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RightType — พิมพ์ผิดภาษา แก้ให้เอง</title>
   <meta name="description" content="RightType แก้คำที่พิมพ์ผิดภาษา (ไทย ↔ อังกฤษ) อัตโนมัติหรือด้วยปุ่มลัด ฟรี เปิดซอร์ส ไม่มีโค้ดเครือข่าย รองรับ Windows 10/11 (x64 และ ARM64)">
+  <meta name="author" content="k-affan-th">
   <meta property="og:title" content="RightType — พิมพ์ผิดภาษา แก้ให้เอง">
   <meta property="og:description" content="แก้คำพิมพ์ผิดภาษา ไทย ↔ อังกฤษ ฟรี เปิดซอร์ส ไม่ออกเน็ต พร้อมคลังคำศัพท์ยา เคมี และไอที">
   <meta property="og:image" content="img/settings.png">
@@ -18,6 +19,12 @@
         var saved = localStorage.getItem("rt_theme");
         var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
         document.documentElement.dataset.theme = dark ? "dark" : "light";
+        var accent = localStorage.getItem("rt_accent");
+        if (["indigo", "teal", "forest", "amber", "crimson", "plum"].indexOf(accent) !== -1) {
+          document.documentElement.dataset.accent = accent;
+        } else {
+          document.documentElement.dataset.accent = "indigo";
+        }
         var lang = localStorage.getItem("rt_lang");
         if (lang === "en" || lang === "th") {
           document.documentElement.lang = lang;
@@ -110,6 +117,7 @@
           </p>
 
           <div class="trust-row">
+            <a class="trust-badge author-badge" href="https://github.com/k-affan-th" target="_blank" rel="noopener" data-i18n="badgeAuthor">พัฒนาโดย k-affan-th</a>
             <span class="trust-badge" data-i18n="badgeOffline">ไม่มีโค้ดเครือข่าย</span>
             <span class="trust-badge" data-i18n="badgeFP">แปลงคำถูกผิด 0 คำ</span>
             <span class="trust-badge" data-i18n="badgePacks">คลังยา · เคมี · ไอที</span>
@@ -324,6 +332,21 @@
                       <span data-i18n="optAddrDesc">แก้ name@gmail.com, www...., 100, 10:30 ให้ถูก</span>
                     </div>
                     <button class="rt-switch on" type="button" role="switch" aria-checked="true" data-option="addresses" aria-label="Toggle address fixing"></button>
+                  </div>
+
+                  <div class="mini-row">
+                    <div class="mini-row-text">
+                      <strong data-i18n="optAccentTitle">ธีมสีเน้น (Customization)</strong>
+                      <span data-i18n="optAccentDesc">เลือกสีเน้นเดียวกับในแอปจริง — เปลี่ยนทั้งหน้าเว็บทันที</span>
+                    </div>
+                    <div class="accent-swatches" role="group" aria-label="Accent color theme">
+                      <button class="accent-dot active" type="button" data-accent="indigo" aria-label="Indigo" aria-pressed="true" title="Indigo" style="--swatch:#2F45B5"></button>
+                      <button class="accent-dot" type="button" data-accent="teal" aria-label="Teal" aria-pressed="false" title="Teal" style="--swatch:#0E6B6B"></button>
+                      <button class="accent-dot" type="button" data-accent="forest" aria-label="Forest" aria-pressed="false" title="Forest" style="--swatch:#1F6A3B"></button>
+                      <button class="accent-dot" type="button" data-accent="amber" aria-label="Amber" aria-pressed="false" title="Amber" style="--swatch:#9A5600"></button>
+                      <button class="accent-dot" type="button" data-accent="crimson" aria-label="Crimson" aria-pressed="false" title="Crimson" style="--swatch:#B3263A"></button>
+                      <button class="accent-dot" type="button" data-accent="plum" aria-label="Plum" aria-pressed="false" title="Plum" style="--swatch:#6E3A9C"></button>
+                    </div>
                   </div>
                 </div>
 
@@ -542,7 +565,7 @@
                 <strong>Scoop</strong>
                 <span>x64 · ARM64</span>
               </div>
-              <code id="cmd-scoop">scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket; scoop install righttype</code>
+              <code id="cmd-scoop">scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket<br>scoop install righttype</code>
               <button class="copy-btn" type="button" data-copy="scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket; scoop install righttype" data-i18n="copy">คัดลอก</button>
             </div>
             <div class="cli-row">
@@ -640,9 +663,10 @@
   <footer class="footer">
     <div class="container footer-inner">
       <div>
-        <strong>RightType</strong> · MIT / Apache-2.0 ·
-        <span data-i18n="footerSign">Free code signing by</span>
-        <a href="https://signpath.io" target="_blank" rel="noopener">SignPath.io</a>
+        <strong>RightType</strong> ·
+        <span data-i18n="footerBuiltBy">พัฒนาโดย</span>
+        <a href="https://github.com/k-affan-th" target="_blank" rel="noopener"><strong>k-affan-th</strong></a>
+        · © 2026 k-affan-th · MIT / Apache-2.0
       </div>
       <div class="footer-links">
         <a href="https://github.com/k-affan-th/RightType" target="_blank" rel="noopener">GitHub</a>

@@ -248,7 +248,6 @@ RightType ฟรีและเปิดซอร์ส 100% หากช่ว�
 | <img src="docs/img/qr-promptpay.svg" width="160" alt="PromptPay QR"> | <img src="docs/img/qr-lightning.svg" width="160" alt="Lightning QR"> | <img src="docs/img/qr-bitcoin.svg" width="160" alt="Bitcoin QR"> |
 | `004-666-008749073` (e-Wallet) | `yawninggrass92@walletofsatoshi.com` | `bc1qdac8h7hl57x3kv8x8xpz6zg0fgw6zvp7uld3a6` |
 
-## License & Code Signing
+## License
 
-MIT หรือ Apache-2.0 — ดู [LICENSE-MIT](LICENSE-MIT) และ [LICENSE-APACHE](LICENSE-APACHE)<br>
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+พัฒนาโดย [k-affan-th](https://github.com/k-affan-th) · MIT หรือ Apache-2.0 — ดู [LICENSE-MIT](LICENSE-MIT) และ [LICENSE-APACHE](LICENSE-APACHE)
