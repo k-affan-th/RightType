@@ -1,4 +1,4 @@
-/* RightType GitHub Pages — zero-dependency simulator, real screenshot gallery & live changelog */
+/* RightType GitHub Pages: zero-dependency simulator, real screenshot gallery & live changelog */
 (function () {
   "use strict";
 
@@ -62,59 +62,67 @@
   const GALLERY_ITEMS = [
     {
       id: "settings",
-      src: "img/settings.png",
+      light: "img/settings.png",
+      dark: "img/settings-dark.png",
       isNew: false,
-      th: ["ตั้งค่าหลัก", "โหมดสว่าง", "เลือกโหมด Manual / Suggest / Auto ปรับระดับคำใบ้ที่เคอร์เซอร์ และลองพิมพ์ทดสอบได้ทันทีในหน้า Settings"],
-      en: ["Main settings", "Light mode", "Choose Manual, Suggest, or Auto mode, tune cursor hints, and test typing right inside Settings."]
+      th: ["ตั้งค่าหลัก", "เลือกโหมด Manual / Suggest / Auto ปรับระดับคำใบ้ที่เคอร์เซอร์ และลองพิมพ์ทดสอบได้ทันทีในหน้า Settings"],
+      en: ["Main settings", "Choose Manual, Suggest, or Auto mode, tune cursor hints, and test typing right inside Settings."]
     },
     {
       id: "words",
-      src: "img/words.png",
+      light: "img/words.png",
+      dark: "img/words-dark.png",
       isNew: true,
-      th: ["คลังคำศัพท์เฉพาะทาง", "ใหม่ใน 2.7.2", "เปิด-ปิดแยกคลังยาและการแพทย์, เคมีและห้องแล็บ, และไอทีและโค้ดได้ทันทีโดยไม่ต้องรีสตาร์ตแอป"],
-      en: ["Domain word packs", "New in 2.7.2", "Toggle medical & drug names, chemistry & lab formulas, and tech terms independently with instant effect."]
+      th: ["คลังคำศัพท์เฉพาะทาง", "เปิด-ปิดแยกคลังยาและการแพทย์, เคมีและห้องแล็บ, และไอทีและโค้ดได้ทันทีโดยไม่ต้องรีสตาร์ตแอป"],
+      en: ["Domain word packs", "Toggle medical & drug names, chemistry & lab formulas, and tech terms independently with instant effect."]
     },
     {
       id: "apps",
-      src: "img/apps-dark.png",
+      light: "img/apps-light.png",
+      dark: "img/apps-dark.png",
       isNew: false,
-      th: ["โหมดแยกตามแอป", "โหมดมืด", "ตั้งให้ editor เข้า Code mode อัตโนมัติ ปิดตัวเองใน terminal และเลือกจำภาษาของแต่ละช่องได้"],
-      en: ["Per-app modes", "Dark mode", "Auto-enable Code mode in editors, stay out of terminals, and configure each app independently."]
+      th: ["โหมดแยกตามแอป", "ตั้งให้ editor เข้า Code mode อัตโนมัติ ปิดตัวเองใน terminal และเลือกจำภาษาของแต่ละช่องได้"],
+      en: ["Per-app modes", "Auto-enable Code mode in editors, stay out of terminals, and configure each app independently."]
     },
     {
       id: "palette",
-      src: "img/palette-dark.png",
+      light: "img/palette-light.png",
+      dark: "img/palette-dark.png",
       isNew: false,
-      th: ["Command palette", "โหมดมืด", "กด Ctrl+Alt+Space เพื่อซ่อมทั้งช่อง แปลง พ.ศ.↔ค.ศ. บาทเป็นตัวอักษร หรือสั่งหยุดชั่วคราว"],
-      en: ["Command palette", "Dark mode", "Press Ctrl+Alt+Space to fix a whole field, convert Thai dates or Baht text, or pause temporarily."]
+      th: ["Command palette", "กด Ctrl+Alt+Space เพื่อซ่อมทั้งช่อง แปลง พ.ศ.↔ค.ศ. บาทเป็นตัวอักษร หรือสั่งหยุดชั่วคราว"],
+      en: ["Command palette", "Press Ctrl+Alt+Space to fix a whole field, convert Thai dates or Baht text, or pause temporarily."]
     },
     {
       id: "tools",
-      src: "img/tools-dark.png",
+      light: "img/tools-light.png",
+      dark: "img/tools-dark.png",
       isNew: false,
-      th: ["เครื่องมือคีย์บอร์ด", "โหมดมืด", "ตรวจสุขภาพปุ่มค้าง Sticky Keys / Filter Keys เปิดโหมดเช็ดแป้นพิมพ์ ทดสอบปุ่ม และดูผังคีย์บอร์ด"],
-      en: ["Keyboard tools", "Dark mode", "Check stuck keys and Sticky/Filter Keys, lock keys to clean, test switches, or open the keymap."]
+      th: ["เครื่องมือคีย์บอร์ด", "ตรวจสุขภาพปุ่มค้าง Sticky Keys / Filter Keys เปิดโหมดเช็ดแป้นพิมพ์ ทดสอบปุ่ม และดูผังคีย์บอร์ด"],
+      en: ["Keyboard tools", "Check stuck keys and Sticky/Filter Keys, lock keys to clean, test switches, or open the keymap."]
     },
     {
       id: "hotkeys",
-      src: "img/hotkeys-th.png",
+      light: "img/hotkeys-th.png",
+      dark: "img/hotkeys-dark.png",
       isNew: false,
-      th: ["แป้นและปุ่มลัด", "โหมดสว่าง", "ตรวจแป้นพิมพ์ที่ติดตั้งให้อัตโนมัติ (ไทย Kedmanee/Pattachote/Manoonchai · อังกฤษ US/UK/Dvorak/Colemak) และเปลี่ยนปุ่มลัดได้ทุกปุ่ม"],
-      en: ["Layouts & hotkeys", "Light mode", "Auto-detects installed Thai & English layouts and lets you rebind every RightType shortcut."]
+      th: ["แป้นและปุ่มลัด", "ตรวจแป้นพิมพ์ที่ติดตั้งให้อัตโนมัติ (ไทย Kedmanee/Pattachote/Manoonchai · อังกฤษ US/UK/Dvorak/Colemak) และเปลี่ยนปุ่มลัดได้ทุกปุ่ม"],
+      en: ["Layouts & hotkeys", "Auto-detects installed Thai & English layouts and lets you rebind every RightType shortcut."]
     },
     {
       id: "practice",
-      src: "img/practice-th.png",
+      light: "img/practice-th.png",
+      dark: "img/practice-dark.png",
       isNew: false,
-      th: ["ฝึกพิมพ์ภาษาไทย", "โหมดสว่าง", "รองรับทั้งเกษมณี ปัตตโชติ และมนูญชัย พร้อมโหมดบทเรียน จับเวลา 60 วินาที และเกมคำตก"],
-      en: ["Thai typing practice", "Light mode", "Supports Kedmanee, Pattachote, and Manoonchai with lessons, 60-second runs, and falling-word game."]
+      th: ["ฝึกพิมพ์ภาษาไทย", "รองรับทั้งเกษมณี ปัตตโชติ และมนูญชัย พร้อมโหมดบทเรียน จับเวลา 60 วินาที และเกมคำตก"],
+      en: ["Thai typing practice", "Supports Kedmanee, Pattachote, and Manoonchai with lessons, 60-second runs, and falling-word game."]
     },
     {
       id: "fixer",
-      src: "img/fix-text-th.png",
+      light: "img/fix-text-th.png",
+      dark: "img/fix-text-dark.png",
       isNew: false,
-      th: ["ซ่อมข้อความทีละชุด", "โหมดสว่าง", "วางย่อหน้าที่พิมพ์ผิดภาษาเพื่อแก้เฉพาะคำที่ผิด โดยคงคำอังกฤษและศัพท์เฉพาะทางที่ถูกไว้ครบ"],
-      en: ["Batch text fixer", "Light mode", "Paste mixed paragraphs to fix only the wrong-layout words while leaving valid terms untouched."]
+      th: ["ซ่อมข้อความทีละชุด", "วางย่อหน้าที่พิมพ์ผิดภาษาเพื่อแก้เฉพาะคำที่ผิด โดยคงคำอังกฤษและศัพท์เฉพาะทางที่ถูกไว้ครบ"],
+      en: ["Batch text fixer", "Paste mixed paragraphs to fix only the wrong-layout words while leaving valid terms untouched."]
     }
   ];
 
@@ -129,7 +137,7 @@
 
   const I18N = {
     th: {
-      pageTitle: "RightType — พิมพ์ผิดภาษา แก้ให้เอง",
+      pageTitle: "RightType | พิมพ์ผิดภาษา แก้ให้เอง",
       navDemo: "จำลองพิมพ์จริง",
       navShowcase: "แกลเลอรี",
       navInstall: "ติดตั้ง",
@@ -145,7 +153,7 @@
       badgePacks: "คลังยา · เคมี · ไอที",
       detectWinX64: "ตรวจพบ: Windows (Intel / AMD x64)",
       detectWinArm: "ตรวจพบ: Windows ARM64 (Snapdragon)",
-      detectMac: "ตรวจพบ: macOS — มีเวอร์ชันชุมชนโดยคุณ lungkao",
+      detectMac: "ตรวจพบ: macOS (มีเวอร์ชันชุมชนโดยคุณ lungkao)",
       detectOther: "รองรับ Windows 10 / 11 (x64 และ ARM64)",
       ctaStoreRec: "ติดตั้งจาก Microsoft Store (แนะนำ)",
       ctaDownloadX64: "ดาวน์โหลดสำหรับ Windows (x64)",
@@ -171,18 +179,21 @@
       btnFixLast: "แก้คำล่าสุด",
       btnAccept: "รับคำแนะนำ",
       btnUndo: "ย้อนกลับ",
-      demoDisclaimer: "* ตัวอย่างบนเว็บจำลองเฉพาะตารางแป้น Kedmanee และคลังตัวอย่างย่อ — ตัวแอปจริงทำงานในเครื่องพร้อมคลังคำไทย 61,600+ คำ คำอังกฤษ 90,000+ คำ และคลังศัพท์เฉพาะทางครบชุด",
+      demoDisclaimer: "* ตัวอย่างบนเว็บจำลองเฉพาะตารางแป้น Kedmanee และคลังตัวอย่างย่อ ส่วนแอปจริงทำงานในเครื่องพร้อมคลังคำไทย 61,600+ คำ คำอังกฤษ 90,000+ คำ และคลังศัพท์เฉพาะทางครบชุด",
       galleryEyebrow: "แกลเลอรี · ภาพจริงรุ่น 2.7.2",
       galleryTitle: "หน้าตาจริงของ RightType",
       gallerySub: "ภาพจับหน้าจอจากแอป Windows รุ่น 2.7.2 ทั้งโหมดสว่างและโหมดมืด กดลูกศรหรือคลิกภาพเพื่อขยายเต็มจอ",
       zoomHint: "คลิกเพื่อขยาย",
       btnZoomFull: "ดูภาพเต็มจอ ↗",
       badgeNew: "ใหม่",
+      themeLight: "โหมดสว่าง",
+      themeDark: "โหมดมืด",
+      tagNew272: "ใหม่ใน 2.7.2",
       installEyebrow: "ติดตั้งง่าย",
       installTitle: "เลือกวิธีที่เหมาะกับเครื่องของคุณ",
-      installSub: "ไม่จำเป็นต้องใช้ GitHub เป็น — กดปุ่มที่ตรงกับคอมพิวเตอร์ของคุณแล้วติดตั้งได้ทันที",
+      installSub: "ไม่จำเป็นต้องใช้ GitHub เป็น กดปุ่มที่ตรงกับคอมพิวเตอร์ของคุณแล้วติดตั้งได้ทันที",
       recTag: "แนะนำที่สุด · ผู้ใช้ทั่วไป",
-      storeDesc: "กดติดตั้งปุ่มเดียวจบ — เลือกรุ่นให้ตรงเครื่องอัตโนมัติ (ทั้ง Intel/AMD และ Snapdragon ARM64) ไม่ขึ้นเตือน SmartScreen และอัปเดตเอง",
+      storeDesc: "กดติดตั้งปุ่มเดียวจบ เลือกรุ่นให้ตรงเครื่องอัตโนมัติ (ทั้ง Intel/AMD และ Snapdragon ARM64) ไม่ขึ้นเตือน SmartScreen และอัปเดตเอง",
       storeBtn: "เปิดใน Microsoft Store",
       directTag: "ไม่มี Store · โหลดไฟล์ตรง",
       directTitle: "ดาวน์โหลดไฟล์สำหรับ Windows",
@@ -211,7 +222,7 @@
       fullGuide: "คู่มือฉบับเต็ม",
       clEyebrow: "อัปเดตล่าสุด",
       clTitle: "ประวัติการเปลี่ยนแปลง (Changelog)",
-      clSub: "ดึงจากไฟล์ CHANGELOG.md โดยตรง — กดแต่ละเวอร์ชันเพื่ออ่านรายละเอียด",
+      clSub: "ดึงจากไฟล์ CHANGELOG.md โดยตรง กดแต่ละเวอร์ชันเพื่ออ่านรายละเอียด",
       clMore: "ดูเวอร์ชันเก่ากว่า",
       clLess: "ซ่อนเวอร์ชันเก่า",
       clFull: "เปิด CHANGELOG.md เต็มบน GitHub ↗",
@@ -234,7 +245,7 @@
       heroKept: "✓ คลังยา/เคมี"
     },
     en: {
-      pageTitle: "RightType — Wrong keyboard layout? Fixed automatically.",
+      pageTitle: "RightType | Wrong keyboard layout? Fixed automatically.",
       navDemo: "Live simulator",
       navShowcase: "Gallery",
       navInstall: "Install",
@@ -250,7 +261,7 @@
       badgePacks: "Drugs · Chem · Tech",
       detectWinX64: "Detected: Windows (Intel / AMD x64)",
       detectWinArm: "Detected: Windows ARM64 (Snapdragon)",
-      detectMac: "Detected: macOS — try the community port by lungkao",
+      detectMac: "Detected: macOS (community port by lungkao available)",
       detectOther: "Supports Windows 10 / 11 (x64 & ARM64)",
       ctaStoreRec: "Get from Microsoft Store (Recommended)",
       ctaDownloadX64: "Download for Windows (x64)",
@@ -283,16 +294,19 @@
       zoomHint: "Click to zoom",
       btnZoomFull: "View fullscreen ↗",
       badgeNew: "NEW",
+      themeLight: "Light mode",
+      themeDark: "Dark mode",
+      tagNew272: "New in 2.7.2",
       installEyebrow: "Easy setup",
       installTitle: "Pick the installer for your PC",
-      installSub: "No GitHub experience needed — click the option matching your device.",
+      installSub: "No GitHub experience needed. Click the option matching your device.",
       recTag: "Recommended · Everyday users",
       storeDesc: "One-click install. Automatically picks Intel/AMD or Snapdragon ARM64, skips SmartScreen warnings, and keeps itself updated.",
       storeBtn: "Open in Microsoft Store",
       directTag: "No Store · Direct file",
       directTitle: "Direct Windows downloads",
       x64Name: "Standard Windows PC",
-      x64Sub: "Intel / AMD (x64) — most PCs",
+      x64Sub: "Intel / AMD (x64), most PCs",
       armName: "ARM Windows PC",
       armSub: "Snapdragon / Copilot+ PC (ARM64)",
       btnSetup: "Installer (.exe)",
@@ -307,16 +321,15 @@
       trustTitle: "Fast, accurate, and private by design",
       f1Title: "Zero false positives",
       f1Desc: "Tested against 61,600+ Thai words and 200,000 phrases with 0 wrongly changed words. Atomic replacement keeps Word clean.",
-      f2Title: "Domain word packs",
-      f2Desc: "Includes ~1,480 drug & medical names, chemical formulas & lab markers (<code>NaOH</code>, <code>HbA1c</code>), and tech terms — toggleable per pack.",
+      f2Desc: "Includes ~1,480 drug & medical names, chemical formulas & lab markers (<code>NaOH</code>, <code>HbA1c</code>), and tech terms (toggleable per pack).",
       f3Title: "100% offline",
-      f3Desc: "Zero network code and zero telemetry — verifiable in <code>Cargo.lock</code>. Automatically pauses in password fields, terminals, and full-screen games.",
+      f3Desc: "Zero network code and zero telemetry (verifiable in <code>Cargo.lock</code>). Automatically pauses in password fields, terminals, and full-screen games.",
       f4Title: "Full keyboard toolkit",
       f4Desc: "Thai typing practice, key tester, keyboard-cleaning lock, Command palette, snippets, math shortcuts, and tap-CapsLock language switching.",
       fullGuide: "Full guide",
       clEyebrow: "What's new",
       clTitle: "Release Changelog",
-      clSub: "Loaded directly from CHANGELOG.md — expand any version for full release notes.",
+      clSub: "Loaded directly from CHANGELOG.md. Expand any version for full release notes.",
       clMore: "Show older releases",
       clLess: "Hide older releases",
       clFull: "Open full CHANGELOG.md on GitHub ↗",
@@ -342,6 +355,7 @@
 
   let currentLang = document.documentElement.dataset.lang === "en" ? "en" : "th";
   let currentSlide = 0;
+  let galleryTheme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   let detectedEnv = { os: "other", arch: "x64" };
   let releaseData = null;
   let changelogExpandedAll = false;
@@ -373,6 +387,9 @@
 
   function analyzeWord(word) {
     if (!word) return { kind: "empty", out: word, reason: "" };
+    if (/[\u0E00-\u0E7F]/.test(word) && /[?!]$/.test(word)) {
+      return { kind: "keep", out: word, reason: "" };
+    }
     if (PROTECTED_EXACT.has(word)) {
       const pack = PROTECTED_EXACT.get(word);
       if (pack === "en" || state.packs[pack]) return { kind: "kept", out: word, reason: pack };
@@ -694,7 +711,26 @@
     heroTimer = setTimeout(step, 400);
   }
 
-  // Real 2.7.2 Screenshot Gallery
+  // Real 2.7.2 Screenshot Gallery (dual Light + Dark themes)
+  function gallerySrc(item) {
+    return galleryTheme === "dark" ? item.dark : item.light;
+  }
+
+  function syncGalleryThemeSeg() {
+    document.querySelectorAll("#gallery-theme-seg .seg-btn").forEach((btn) => {
+      const active = btn.dataset.gtheme === galleryTheme;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+  }
+
+  function setGalleryTheme(theme) {
+    galleryTheme = theme === "dark" ? "dark" : "light";
+    syncGalleryThemeSeg();
+    renderGalleryThumbs();
+    selectSlide(currentSlide);
+  }
+
   function renderGalleryThumbs() {
     const wrap = document.getElementById("gallery-thumbs");
     if (!wrap) return;
@@ -708,7 +744,7 @@
       btn.setAttribute("aria-selected", idx === currentSlide ? "true" : "false");
       btn.innerHTML = `
         <div class="thumb-img-wrap">
-          <img src="${item.src}" alt="${escapeHtml(title)}" loading="lazy">
+          <img src="${gallerySrc(item)}" alt="${escapeHtml(title)}" loading="lazy">
           ${item.isNew ? `<span class="thumb-badge-new">${t("badgeNew")}</span>` : ""}
         </div>
         <span class="thumb-title">${escapeHtml(title)}</span>
@@ -722,19 +758,21 @@
     const lbImg = document.getElementById("lightbox-img");
     const lbCap = document.getElementById("lightbox-caption");
     const item = GALLERY_ITEMS[currentSlide];
-    const [title, tag, desc] = item[currentLang];
+    const [title, desc] = item[currentLang];
+    const tag = item.isNew ? t("tagNew272") : (galleryTheme === "dark" ? t("themeDark") : t("themeLight"));
     if (lbImg) {
-      lbImg.src = item.src;
+      lbImg.src = gallerySrc(item);
       lbImg.alt = title;
     }
-    if (lbCap) lbCap.textContent = `${currentSlide + 1} / ${GALLERY_ITEMS.length} · ${title} (${tag}) — ${desc}`;
+    if (lbCap) lbCap.textContent = `${currentSlide + 1} / ${GALLERY_ITEMS.length} · ${title} (${tag}): ${desc}`;
   }
 
   function selectSlide(idx) {
     const total = GALLERY_ITEMS.length;
     currentSlide = ((idx % total) + total) % total;
     const item = GALLERY_ITEMS[currentSlide];
-    const [title, tag, desc] = item[currentLang];
+    const [title, desc] = item[currentLang];
+    const tag = item.isNew ? t("tagNew272") : (galleryTheme === "dark" ? t("themeDark") : t("themeLight"));
 
     const img = document.getElementById("gallery-img");
     const titleEl = document.getElementById("gallery-title");
@@ -743,7 +781,7 @@
     const counterEl = document.getElementById("gallery-counter");
 
     if (img) {
-      img.src = item.src;
+      img.src = gallerySrc(item);
       img.alt = title;
     }
     if (titleEl) titleEl.textContent = title;
@@ -925,8 +963,12 @@
   }
 
   function applyTheme(dark) {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-    try { localStorage.setItem("rt_theme", dark ? "dark" : "light"); } catch (_) {}
+    const theme = dark ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("rt_theme", theme); } catch (_) {}
+    const heroImg = document.getElementById("hero-preview-img");
+    if (heroImg) heroImg.src = dark ? "img/settings-dark.png" : "img/settings.png";
+    setGalleryTheme(theme);
   }
 
   async function detectSystem() {
@@ -1156,6 +1198,11 @@
       syncSimUI();
     });
 
+    // Gallery theme toggle
+    document.querySelectorAll("#gallery-theme-seg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setGalleryTheme(btn.dataset.gtheme || "light"));
+    });
+
     // Gallery controls
     document.getElementById("gallery-prev")?.addEventListener("click", () => selectSlide(currentSlide - 1));
     document.getElementById("gallery-next")?.addEventListener("click", () => selectSlide(currentSlide + 1));
@@ -1201,6 +1248,7 @@
   }
 
   wireUI();
+  applyTheme(document.documentElement.dataset.theme === "dark");
   applyLang(currentLang);
   detectSystem();
   loadLatestRelease();

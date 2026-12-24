@@ -890,10 +890,20 @@ code, kbd {
   color: var(--text2);
 }
 
+.seg-control.seg-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 /* Polished Screenshot Gallery */
 .gallery-shell {
   max-width: 960px;
   margin: 0 auto;
+}
+
+.gallery-toolbar {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 1.15rem;
 }
 
 .gallery-stage {

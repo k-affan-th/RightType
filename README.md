@@ -55,16 +55,16 @@
 
 | ตั้งค่า | คลังคำศัพท์เฉพาะทาง | โหมดแยกตามแอป |
 | :---: | :---: | :---: |
-| ![Settings](docs/img/settings.png) | ![Domain word packs](docs/img/words.png) | ![Apps](docs/img/apps-dark.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/settings-dark.png"><img src="docs/img/settings.png" alt="Settings"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/words-dark.png"><img src="docs/img/words.png" alt="Domain word packs"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/apps-dark.png"><img src="docs/img/apps-light.png" alt="Apps"></picture> |
 
 <details>
 <summary><b>ดูภาพหน้าจอเพิ่มเติม</b></summary>
 
 | Command palette | เครื่องมือคีย์บอร์ด | ฝึกพิมพ์ภาษาไทย |
 | :---: | :---: | :---: |
-| ![Command palette](docs/img/palette-dark.png) | ![Tools](docs/img/tools-dark.png) | ![Practice](docs/img/practice-th.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/palette-dark.png"><img src="docs/img/palette-light.png" alt="Command palette"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/tools-dark.png"><img src="docs/img/tools-light.png" alt="Tools"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/practice-dark.png"><img src="docs/img/practice-th.png" alt="Practice"></picture> |
 
-<p align="center"><b>ซ่อมข้อความทีละชุด</b><br><img src="docs/img/fix-text-th.png" width="560" alt="Fix text"></p>
+<p align="center"><b>ซ่อมข้อความทีละชุด</b><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/fix-text-dark.png"><img src="docs/img/fix-text-th.png" width="560" alt="Fix text"></picture></p>
 
 </details>
 
@@ -72,11 +72,11 @@
 
 ## ติดตั้ง RightType
 
-### 1. ผู้ใช้ทั่วไป — แนะนำที่สุด (Windows 10 / 11)
+### 1. ผู้ใช้ทั่วไป (แนะนำที่สุด, Windows 10 / 11)
 
 [![Get it from Microsoft Store](https://img.shields.io/badge/Get%20it%20from-Microsoft%20Store-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9P0XS6XQLMNC)
 
-กดติดตั้งปุ่มเดียวจบ — เลือกรุ่นให้ตรงเครื่องอัตโนมัติ (รองรับทั้ง **Intel / AMD** และ **Snapdragon ARM64**), ไม่ขึ้นเตือน SmartScreen และอัปเดตเองอัตโนมัติ
+กดติดตั้งปุ่มเดียวจบ เลือกรุ่นให้ตรงเครื่องอัตโนมัติ (รองรับทั้ง **Intel / AMD** และ **Snapdragon ARM64**) ไม่ขึ้นเตือน SmartScreen และอัปเดตเองอัตโนมัติ
 
 ### 2. ไม่มี Microsoft Store หรืออยากโหลดไฟล์เอง
 
@@ -84,7 +84,7 @@
 
 | เครื่องของคุณ | ตัวติดตั้ง (แนะนำ) | แบบพกพา (ไม่ต้องติดตั้ง) |
 | --- | --- | --- |
-| **คอม Windows ทั่วไป** *(Intel / AMD — คนส่วนใหญ่)* | `RightType-...-setup.exe` | `RightType-...-x64.zip` |
+| **คอม Windows ทั่วไป** *(Intel / AMD, คนส่วนใหญ่)* | `RightType-...-setup.exe` | `RightType-...-x64.zip` |
 | **คอม Windows ชิป ARM** *(Snapdragon / Copilot+ PC)* | `RightType-...-arm64-setup.exe` | `RightType-...-arm64.zip` |
 
 > ติดตั้งได้โดยไม่ต้องใช้สิทธิ์ admin และอัปเดตต่อจากใน Settings ได้ · ถ้าขึ้นเตือน SmartScreen ให้กด **More info → Run anyway** (ไฟล์บน GitHub ยังไม่ได้ลงลายเซ็นดิจิทัล)
@@ -130,7 +130,7 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-arm64-setu
 | --- | --- |
 | **แก้แล้วไม่เพี้ยน** | แทนข้อความทีเดียว ไม่เล่นปุ่มซ้ำ ไม่มี `ggg…` ไม่ตกหล่นใน Word |
 | **ตื่นแล้วทำต่อ** | หลับเครื่อง/ล็อกจอแล้วกลับมาทำงานเองได้ทันที |
-| **ไม่แก้คำถูกให้ผิด** | ทดสอบคำไทย 61,600+ คำ และวลี 200,000 วลี — แปลงผิด 0 ([ผลทดสอบ](docs/TYPING_BENCHMARK.md)) |
+| **ไม่แก้คำถูกให้ผิด** | ทดสอบคำไทย 61,600+ คำ และวลี 200,000 วลี แปลงผิด 0 ([ผลทดสอบ](docs/TYPING_BENCHMARK.md)) |
 | **คลังศัพท์เฉพาะทาง** | มียา/แพทย์, สูตรเคมี (`NaOH`, `HbA1c`), ไอที เปิด-ปิดแยกคลังได้ใน Settings |
 | **ไม่ออกเน็ต** | ไม่มีโค้ดเครือข่าย ปิดตัวเองในช่องรหัสผ่าน ไม่ต้องใช้สิทธิ์ admin |
 
@@ -206,7 +206,7 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-arm64-setu
 <details>
 <summary><b>แป้นพิมพ์ที่รองรับ</b></summary>
 
-ตรวจอัตโนมัติจาก Windows: ไทย (**Kedmanee, Pattachote, Manoonchai**) · อังกฤษ (**US, UK, Dvorak, Colemak**) — แป้นนอกตารางจะหยุดทำงานอัตโนมัติเพื่อไม่ให้พิมพ์เพี้ยน
+ตรวจอัตโนมัติจาก Windows: ไทย (**Kedmanee, Pattachote, Manoonchai**) · อังกฤษ (**US, UK, Dvorak, Colemak**) แป้นนอกตารางจะหยุดทำงานอัตโนมัติเพื่อไม่ให้พิมพ์เพี้ยน
 
 </details>
 
@@ -237,7 +237,7 @@ pwsh -File packaging\build_release.ps1 -Arch arm64 # ARM64: arm64-setup.exe + ar
 
 ## ใช้บน Mac
 
-ระหว่างรอเวอร์ชันทางการ คุณ [lungkao](https://github.com/lungkao) พอร์ตแกนแก้ภาษาของ RightType เป็นแอปเมนูบาร์ macOS 13+ (Apple Silicon & Intel) ที่ [lungkao/RightType-mac](https://github.com/lungkao/RightType-mac) (MIT/Apache-2.0, ไม่ออกเน็ตเหมือนกัน) — สร้างบนแกน **2.6.2** (ฝั่ง Windows ปัจจุบัน **2.7.2**) แจ้งปัญหาของฝั่ง Mac ได้ที่ [issues ของเขา](https://github.com/lungkao/RightType-mac/issues)
+ระหว่างรอเวอร์ชันทางการ คุณ [lungkao](https://github.com/lungkao) พอร์ตแกนแก้ภาษาของ RightType เป็นแอปเมนูบาร์ macOS 13+ (Apple Silicon & Intel) ที่ [lungkao/RightType-mac](https://github.com/lungkao/RightType-mac) (MIT/Apache-2.0, ไม่ออกเน็ตเหมือนกัน) สร้างบนแกน **2.6.2** (ฝั่ง Windows ปัจจุบัน **2.7.2**) แจ้งปัญหาของฝั่ง Mac ได้ที่ [issues ของเขา](https://github.com/lungkao/RightType-mac/issues)
 
 ## สนับสนุน
 
@@ -250,4 +250,4 @@ RightType ฟรีและเปิดซอร์ส 100% หากช่ว�
 
 ## License
 
-พัฒนาโดย [k-affan-th](https://github.com/k-affan-th) · MIT หรือ Apache-2.0 — ดู [LICENSE-MIT](LICENSE-MIT) และ [LICENSE-APACHE](LICENSE-APACHE)
+พัฒนาโดย [k-affan-th](https://github.com/k-affan-th) · MIT หรือ Apache-2.0 · ดู [LICENSE-MIT](LICENSE-MIT) และ [LICENSE-APACHE](LICENSE-APACHE)
