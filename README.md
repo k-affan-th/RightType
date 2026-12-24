@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/img/icon.png" width="72" alt="RightType icon">
+<img src="docs/img/icon.png" width="80" alt="RightType icon">
 
 # RightType
 
@@ -8,26 +8,39 @@
 
 แปลงข้อความที่พิมพ์ผิดคีย์บอร์ด ไทย ↔ อังกฤษ กลับให้ถูกต้อง โดยไม่ต้องลบแล้วพิมพ์ใหม่
 
-~~แนพพำแะ~~ → **correct**  ·  ~~l;ylfu~~ → **สวัสดี**
+~~แนพพำแะ~~ → **correct** &nbsp;·&nbsp; ~~l;ylfu~~ → **สวัสดี**
 
 **รองรับแป้นพิมพ์หลายแบบ และตรวจให้เองอัตโนมัติ** ไม่ต้องตั้งค่าว่าคุณใช้แป้นไหน<br>
-ไทย: Kedmanee · Pattachote · Manoonchai  |  อังกฤษ: US · UK · Dvorak · Colemak
+ไทย: Kedmanee · Pattachote · Manoonchai &nbsp;|&nbsp; อังกฤษ: US · UK · Dvorak · Colemak
+
+<br>
+
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9P0XS6XQLMNC-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9P0XS6XQLMNC)
+[![GitHub Releases](https://img.shields.io/badge/GitHub%20Releases-Setup%20%26%20Portable-24292F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/k-affan-th/RightType/releases/latest)
+[![WinGet](https://img.shields.io/badge/WinGet-k--affan--th.RightType-0078D4?style=for-the-badge&logo=windowsterminal&logoColor=white)](#ติดตั้ง-righttype)
+[![Scoop](https://img.shields.io/badge/Scoop-righttype-1F6FEB?style=for-the-badge&logo=powershell&logoColor=white)](#ติดตั้ง-righttype)
+[![macOS Port](https://img.shields.io/badge/macOS-Community%20Port-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lungkao/RightType-mac)
+
+<br>
 
 [![Release](https://img.shields.io/github/v/release/k-affan-th/RightType?style=flat-square&labelColor=14181f&color=3f6fd1)](https://github.com/k-affan-th/RightType/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/k-affan-th/RightType/total?style=flat-square&labelColor=14181f&color=3f6fd1)](https://github.com/k-affan-th/RightType/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/k-affan-th/RightType/rust.yml?branch=main&style=flat-square&labelColor=14181f&label=CI)](https://github.com/k-affan-th/RightType/actions/workflows/rust.yml)
 [![Stars](https://img.shields.io/github/stars/k-affan-th/RightType?style=flat-square&labelColor=14181f&color=3f6fd1)](https://github.com/k-affan-th/RightType/stargazers)
 <br>
-![Platform](https://img.shields.io/badge/platform-Windows-3f6fd1?style=flat-square&labelColor=14181f)
-[![macOS port](https://img.shields.io/badge/macOS-community%20port-3f6fd1?style=flat-square&labelColor=14181f)](https://github.com/lungkao/RightType-mac)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-3f6fd1?style=flat-square&labelColor=14181f)
+![Arch](https://img.shields.io/badge/arch-x64%20%7C%20ARM64-3f6fd1?style=flat-square&labelColor=14181f)
 ![Rust](https://img.shields.io/badge/rust-1.75%2B-3f6fd1?style=flat-square&labelColor=14181f&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-3f6fd1?style=flat-square&labelColor=14181f)
-![Network code](https://img.shields.io/badge/network%20code-none-3f6fd1?style=flat-square&labelColor=14181f)
-![Admin](https://img.shields.io/badge/admin%20rights-not%20needed-3f6fd1?style=flat-square&labelColor=14181f)
+![Network code](https://img.shields.io/badge/network%20code-none-2ea043?style=flat-square&labelColor=14181f)
+![Admin](https://img.shields.io/badge/admin%20rights-not%20needed-2ea043?style=flat-square&labelColor=14181f)
 
-[**ดาวน์โหลด**](https://github.com/k-affan-th/RightType/releases/latest) ·
-[เริ่มใช้](#เริ่มใช้ใน-3-นาที) ·
+<br>
+
+[**ติดตั้ง**](#ติดตั้ง-righttype) ·
+[เริ่มใช้ใน 3 นาที](#เริ่มใช้ใน-3-นาที) ·
 [ต่างจากตัวอื่น](#ต่างจากตัวอื่นตรงไหน) ·
+[ความเป็นส่วนตัว](#ความเป็นส่วนตัว) ·
 [ผู้ใช้ขั้นสูง](#สำหรับผู้ใช้ขั้นสูง) ·
 [นักพัฒนา](#สำหรับนักพัฒนา) ·
 [ใช้บน Mac](#ใช้บน-mac) ·
@@ -39,16 +52,68 @@
 
 *English: RightType fixes text typed in the wrong keyboard layout (Thai typed while
 English is active, or the other way round) without retyping. Free, open source,
-no network code. Quick start below; power-user and developer sections further
-down; the full guide is in [docs/GUIDE.md](docs/GUIDE.md).*
+no network code. All install channels below; quick start, power-user and developer
+sections further down; the full guide is in [docs/GUIDE.md](docs/GUIDE.md).*
 
-> **ใช้ Mac อยู่? เวอร์ชัน Mac ของเรากำลังทำอยู่ 💙** ระหว่างนี้ ถ้าอยากลองก่อน คุณ
+> [!TIP]
+> **ใช้ Mac อยู่? เวอร์ชัน Mac ของเรากำลังทำอยู่ 💙** ระหว่างนี้ คุณ
 > [lungkao](https://github.com/lungkao) ลงแรงพอร์ต RightType เป็นแอปเมนูบาร์ให้แล้ว ใช้ระบบแก้ภาษาตัวเดียวกันนี้
 > ไปดูและลองได้ที่ [**RightType-mac**](https://github.com/lungkao/RightType-mac) (ฝากกดดาวให้เขาด้วยนะครับ ⭐)
 
 | ตั้งค่า | แต่ละแอปตั้งโหมดได้ | Command palette |
-| --- | --- | --- |
+| :---: | :---: | :---: |
 | ![Settings](docs/img/settings.png) | ![Apps](docs/img/apps-dark.png) | ![Command palette](docs/img/palette-dark.png) |
+
+<details>
+<summary><b>ดูภาพหน้าจอเพิ่มเติม</b> (เครื่องมือ, ฝึกพิมพ์, แก้ข้อความ)</summary>
+
+| เครื่องมือคีย์บอร์ด | ฝึกพิมพ์ภาษาไทย | แก้ข้อความทีละชุด |
+| :---: | :---: | :---: |
+| ![Tools](docs/img/tools-dark.png) | ![Practice](docs/img/practice-th.png) | ![Fix text](docs/img/fix-text-th.png) |
+
+</details>
+
+---
+
+## ติดตั้ง RightType
+
+เลือกช่องทางที่ถนัดได้เลยครับ (สถานะ ณ 24 ธ.ค. 2026) — เลขรุ่นของแต่ละช่องทางอาจไม่เท่ากันเพราะเวลาตรวจอนุมัติต่างกัน ดูรุ่นล่าสุดได้เสมอที่ [GitHub Releases](https://github.com/k-affan-th/RightType/releases/latest)
+
+| ช่องทาง | สถานะ | รูปแบบ / สถาปัตยกรรม | ลิงก์ / วิธีติดตั้ง | จุดเด่น |
+| --- | :---: | --- | --- | --- |
+| **Microsoft Store** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | MSIX (x64 & ARM64) | [เปิดหน้า RightType ใน Store](https://apps.microsoft.com/detail/9P0XS6XQLMNC) | **แนะนำสำหรับผู้ใช้ทั่วไป** · Microsoft ลงนามให้ ไม่ขึ้น SmartScreen อัปเดตอัตโนมัติ |
+| **WinGet** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | Inno Setup (x64 & ARM64) | `winget install righttype` หรือ `winget install k-affan-th.RightType` | จัดการผ่าน Windows Package Manager อัปเดตจากใน Settings ได้เลย |
+| **GitHub Installer** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | `setup.exe` (x64 & ARM64) | [ดาวน์โหลดจาก Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องใช้สิทธิ์ admin · อัปเดตต่อผ่าน `winget` จากใน Settings ได้ |
+| **Portable ZIP** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | `.zip` (x64 & ARM64) | [ดาวน์โหลดจาก Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องติดตั้ง วางไฟล์ว่าง `portable` ข้าง `.exe` พกใส่ USB ได้ |
+| **Scoop** | ![พร้อมใช้](https://img.shields.io/badge/พร้อมใช้-2ea043?style=flat-square) | `.zip` (x64 & ARM64) | [k-affan-th/scoop-bucket](https://github.com/k-affan-th/scoop-bucket) | เหมาะกับสาย dev / command line |
+| **Chocolatey** | ![รอตรวจ](https://img.shields.io/badge/รอตรวจ-d29922?style=flat-square) | `.nupkg` (x64 & ARM64) | กำลังรอผู้ดูแลอนุมัติ (มีไฟล์แนบใน [Releases](https://github.com/k-affan-th/RightType/releases/latest)) | จะติดตั้งด้วย `choco install` ได้หลังผ่านการตรวจ |
+| **macOS** | ![Community](https://img.shields.io/badge/Community-3f6fd1?style=flat-square) | macOS 13+ (Apple Silicon & Intel) | [lungkao/RightType-mac](https://github.com/lungkao/RightType-mac) | พอร์ตโดยชุมชน ใช้แกนแก้ภาษาตัวเดียวกัน |
+
+**ติดตั้งด่วนผ่าน Terminal (PowerShell)**
+
+```powershell
+# WinGet (Windows 10/11)
+winget install righttype
+
+# หรือ Scoop
+scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket
+scoop install righttype
+```
+
+<details>
+<summary><b>ขั้นตอนติดตั้งจาก <code>setup.exe</code> และวิธีตรวจ SHA-256</b></summary>
+
+1. ดาวน์โหลด `RightType-<เวอร์ชัน>-setup.exe` จากหน้า [Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest)
+2. ดับเบิลคลิก — หาก Windows แสดง **"Windows protected your PC"** ให้กด **More info → Run anyway** (ไฟล์จาก GitHub ยังไม่ได้ลงลายเซ็นดิจิทัล จึงอาจขึ้นคำเตือนนี้) ไม่ต้องใช้สิทธิ์ admin
+3. หลังเปิดใช้งาน RightType จะอยู่ที่มุมขวาล่างของจอ (ไอคอน **Aก**) คลิกเพื่อเปิดเมนูและหน้าตั้งค่า
+
+อยากตรวจว่าไฟล์ไม่เสียหายระหว่างดาวน์โหลด? เทียบค่ากับ `SHA256.txt` ในหน้า Release เดียวกัน:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
+```
+
+</details>
 
 ---
 
@@ -56,41 +121,15 @@ down; the full guide is in [docs/GUIDE.md](docs/GUIDE.md).*
 
 > สำหรับทุกคน ไม่ต้องรู้เรื่องเทคนิคอะไรเลย
 
-**1. ติดตั้ง**
-
-1. ดาวน์โหลด `RightType-<เวอร์ชัน>-setup.exe` จากหน้า
-   [Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest)
-2. ดับเบิลคลิก ถ้า Windows ขึ้น "Windows protected your PC" ให้กด **More info → Run anyway**
-   (ไฟล์ยังไม่ได้ลงลายเซ็นดิจิทัล จึงขึ้นคำเตือนนี้ทุกครั้ง) ไม่ต้องใช้สิทธิ์ admin
-3. RightType อยู่ที่มุมขวาล่างของจอ (ไอคอน **Aก**) คลิกเพื่อเปิดเมนูและหน้าตั้งค่า
-
-**ติดตั้งจากที่อื่นก็ได้** (สถานะ ณ 24 ธ.ค. 2026)
-
-| ช่องทาง | สถานะ | วิธี |
-| --- | --- | --- |
-| Microsoft Store | พร้อมใช้ | [เปิดหน้า RightType ใน Store](https://apps.microsoft.com/detail/9P0XS6XQLMNC) |
-| Scoop | พร้อมใช้ | `scoop bucket add righttype https://github.com/k-affan-th/scoop-bucket` แล้ว `scoop install righttype` |
-| winget | พร้อมใช้ | `winget install k-affan-th.RightType` |
-| Chocolatey | รอผู้ดูแลตรวจ | ยังติดตั้งด้วย `choco install` ไม่ได้ |
-
-เลขรุ่นของแต่ละช่องทางอาจไม่เท่ากัน เพราะแต่ละที่อนุมัติไม่พร้อมกัน ดูรุ่นล่าสุดได้ที่
-[Releases](https://github.com/k-affan-th/RightType/releases/latest)
-
-อยากตรวจว่าไฟล์ไม่เสียหายระหว่างโหลด? เทียบกับ `SHA256.txt` ในหน้าเดียวกัน:
-
-```powershell
-Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
-```
-
-**2. ลองใช้**
+**1. ลองใช้**
 
 พิมพ์ตามปกติ พอเห็นว่าพิมพ์ผิดภาษา กด **`Shift` + `Backspace`** ครั้งเดียว
 คำล่าสุดจะถูกแก้ให้ทันที กดซ้ำเพื่อแก้คำก่อนหน้าได้อีก (สูงสุด 8 คำ)
 ถ้าแก้แล้วไม่ใช่ที่ต้องการ กดอีกครั้งเพื่อย้อนกลับ
 
-**3. อยากให้แก้เองโดยไม่ต้องกด?**
+**2. อยากให้แก้เองโดยไม่ต้องกด?**
 
-คลิกไอคอนที่มุมขวาล่าง แล้วเลือกโหมด:
+คลิกไอคอน **Aก** ที่มุมขวาล่าง แล้วเลือกโหมด:
 
 | โหมด | เหมาะกับ | เกิดอะไรขึ้น |
 | --- | --- | --- |
@@ -101,10 +140,10 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
 เปลี่ยนโหมดได้ทุกเมื่อด้วย `Ctrl`+`CapsLock` เท่านี้ก็ใช้งานได้แล้ว
 หน้าตั้งค่ามีภาษาไทยและอังกฤษ และเปลี่ยนตามธีมสว่าง/มืดของ Windows
 
-**อยากให้ CapsLock เป็นปุ่มสลับภาษา?** ไปที่ Settings → แป้นพิมพ์ → การสลับภาษา → ปุ่ม CapsLock แล้วเลือก
-**แตะสลับ** จากนั้นแตะ CapsLock เพื่อสลับไทย/อังกฤษ ส่วนกดค้างจะเป็น CapsLock ปกติ (ปรับเวลากดค้างได้ ค่าเริ่มต้น 0.5 วินาที)
-ถ้าไม่ต้องการ CapsLock เลย เลือก **ปิดแคปส์** กด CapsLock ตามด้วยตัวอักษรเร็ว ๆ ตัวอักษรนั้นจะออกเป็นภาษาใหม่ และใช้ในช่องรหัสผ่านได้
-โดยไม่ได้ตัวพิมพ์ใหญ่ติดมา รายละเอียดอยู่ใน[คู่มือ](docs/GUIDE.md)
+**3. อยากให้ CapsLock เป็นปุ่มสลับภาษา?**
+
+ไปที่ **Settings → แป้นพิมพ์ → การสลับภาษา → ปุ่ม CapsLock** แล้วเลือก **แตะสลับ** จากนั้นแตะ CapsLock เพื่อสลับไทย/อังกฤษ ส่วนกดค้างจะเป็น CapsLock ปกติ (ปรับเวลากดค้างได้ ค่าเริ่มต้น 0.5 วินาที)
+ถ้าไม่ต้องการ CapsLock เลย เลือก **ปิดแคปส์** กด CapsLock ตามด้วยตัวอักษรเร็ว ๆ ตัวอักษรนั้นจะออกเป็นภาษาใหม่ และใช้ในช่องรหัสผ่านได้โดยไม่ได้ตัวพิมพ์ใหญ่ติดมา รายละเอียดอยู่ใน[คู่มือ](docs/GUIDE.md)
 
 ---
 
@@ -114,7 +153,8 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
 | --- | --- | --- |
 | **แก้แล้วไม่เพี้ยน** | ใส่ตัวอักษรที่ถูกให้ทีเดียว ไม่เล่นปุ่มซ้ำ จึงไม่มี `ggg…` โผล่ และไม่ตกหล่นใน Word | [ที่มา](docs/GUIDE.md#why-a-rebuild) |
 | **ตื่นแล้วทำต่อ** | เครื่องหลับหรือล็อกจอแล้วกลับมา ยังทำงานเองได้ ไม่ต้องปิดเปิดโปรแกรม | [ที่มา](docs/GUIDE.md#why-a-rebuild) |
-| **ไม่แก้คำที่ถูกให้ผิด** | ทดสอบกับคำไทย 60,964 คำและวลี 200,000 วลีที่พิมพ์ถูก แปลงผิด 0 | [ผลทดสอบ](docs/TYPING_BENCHMARK.md) |
+| **ไม่แก้คำที่ถูกให้ผิด** | ทดสอบกับคำไทย 61,600+ คำและวลี 200,000 วลีที่พิมพ์ถูก แปลงผิด 0 | [ผลทดสอบ](docs/TYPING_BENCHMARK.md) |
+| **คลังคำศัพท์เฉพาะทางในตัว** | มียาและการแพทย์, เคมีและสูตรเคมี (`NaOH`, `HbA1c`), ไอทีและโค้ด เปิด-ปิดแยกคลังได้ทันทีใน Settings | [ดูรายละเอียด](#สำหรับผู้ใช้ขั้นสูง) |
 | **ไม่ออกเน็ต** | ไม่มีโค้ดเครือข่าย ปิดเองในช่องรหัสผ่าน ไม่ต้องใช้สิทธิ์ admin | [Threat model](docs/THREAT_MODEL.md) |
 
 ## ความเป็นส่วนตัว
@@ -126,7 +166,7 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
 - **ปิดตัวเอง** ในช่องรหัสผ่าน, password manager, กระเป๋าคริปโต, terminal, remote desktop และเกมเต็มจอ
 - **ไม่ต้องใช้สิทธิ์ admin**
 
-รายละเอียด: [Privacy & security](docs/GUIDE.md#privacy--security-built-for-sensitive-typing)
+รายละเอียด: [Privacy policy](docs/PRIVACY.md), [Privacy & security](docs/GUIDE.md#privacy--security-built-for-sensitive-typing)
 และ [Threat model](docs/THREAT_MODEL.md)
 
 ---
@@ -152,6 +192,19 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
 | `Shift` สองครั้ง | รายการที่เคอร์เซอร์: ค้นหาอักขระตามชื่อ, Snippets, คำสั่งของแอป |
 | `Ctrl`+`Backspace` | หลังพิมพ์ไทย ลบทีละคำไทย |
 | `Ctrl`+`Alt`+`K` | แผนผังคีย์บอร์ด คลิกปุ่มเพื่อพิมพ์ |
+
+</details>
+
+<details>
+<summary><b>คลังคำศัพท์เฉพาะทางในตัว</b> (Built-in word packs)</summary>
+
+เปิด-ปิดแยกคลังได้ทันทีโดยไม่ต้องรีสตาร์ตแอปที่ **Settings → คำและแอปของคุณ → คำที่จำไว้ → คลังคำศัพท์เฉพาะทาง**:
+
+- **ยาและการแพทย์**: ชื่อยาไทย–อังกฤษ (~1,480 ชื่อ), ชื่อโรค/หัตถการ และค่าแล็บคลินิก (`HbA1c`, `eGFR`, `CrCl`, `CBC` ฯลฯ)
+- **เคมีและห้องแล็บ**: สูตรเคมีตัวพิมพ์ผสม (`NaOH`, `HCl`, `CaCO3`, `C6H12O6` ฯลฯ), ชื่อสารเคมี, รีเอเจนต์ และวิธีวิเคราะห์แล็บ (`HPLC`, `qPCR`, `FTIR` ฯลฯ)
+- **ไอทีและโค้ด**: ภาษาโปรแกรม, เฟรมเวิร์ก, เครื่องมือนักพัฒนา, ชื่อรุ่น AI (`DeepSeek`, `PromptPay`, `Ollama`, `vLLM` ฯลฯ) และคำสั่งเทอร์มินัล
+
+การตั้งค่าถูกเก็บและซิงก์ผ่าน `disabled_vocab_packs` ใน `config.toml` (ค่าเริ่มต้นเปิดครบทั้ง 3 คลัง)
 
 </details>
 
@@ -252,7 +305,7 @@ pwsh -File packaging\build_release.ps1       # installer + zip + SHA256.txt ล�
 
 | คุณคือ | อ่านอะไร |
 | --- | --- |
-| **ผู้ใช้ทั่วไป** | [เริ่มใช้ใน 3 นาที](#เริ่มใช้ใน-3-นาที) · [ความเป็นส่วนตัว](#ความเป็นส่วนตัว) |
+| **ผู้ใช้ทั่วไป** | [ติดตั้ง](#ติดตั้ง-righttype) · [เริ่มใช้ใน 3 นาที](#เริ่มใช้ใน-3-นาที) · [ความเป็นส่วนตัว](#ความเป็นส่วนตัว) |
 | **ผู้ใช้ขั้นสูง** | [สำหรับผู้ใช้ขั้นสูง](#สำหรับผู้ใช้ขั้นสูง) · [คู่มือฉบับเต็ม](docs/GUIDE.md) · [Undo](docs/UNDO.md) |
 | **นักพัฒนา** | [สำหรับนักพัฒนา](#สำหรับนักพัฒนา) · [Typing benchmark](docs/TYPING_BENCHMARK.md) · [Threat model](docs/THREAT_MODEL.md) |
 | **ตามความเปลี่ยนแปลง** | [Changelog](CHANGELOG.md) |
@@ -270,7 +323,7 @@ pwsh -File packaging\build_release.ps1       # installer + zip + SHA256.txt ล�
 - เขาใช้ตรรกะแก้ภาษา พจนานุกรม และรายการคำสะกดผิดของที่นี่ (`src/` และ `assets/`) ตามที่เขียนไว้ใน README ของเขา
   แล้วเพิ่มส่วนของ Mac เองทั้งหมด (ตัวเชื่อมกับ Swift แอปเมนูบาร์ และสคริปต์ติดตั้ง)
 - **เริ่มจากฐานรุ่นไหน:** แอป Mac รุ่น 0.1.0 (ปล่อยเมื่อ 28 ต.ค. 2026) สร้างบนแกนของ RightType **2.6.2** ดูจากเลขรุ่นใน
-  `Cargo.toml` ของเขา (เขาไม่ได้เขียนไว้ใน README) ฝั่ง Windows ที่นี่ตอนนี้ไปถึง 2.6.6 แล้ว การแก้ไขและแป้นพิมพ์ที่เพิ่มหลัง
+  `Cargo.toml` ของเขา (เขาไม่ได้เขียนไว้ใน README) ฝั่ง Windows ที่นี่ตอนนี้ไปถึง **2.7.2** แล้ว การแก้ไข คลังคำศัพท์ และแป้นพิมพ์ที่เพิ่มหลัง
   2.6.2 (เช่น Dvorak และ Colemak) จึงยังไม่อยู่ในแอป Mac จนกว่าเขาจะอัปเดตฐาน
 - ไลเซนส์เดียวกัน (MIT หรือ Apache-2.0) และไม่มีโค้ดเชื่อมต่ออินเทอร์เน็ตเหมือนกัน
 - เป็นโปรเจกต์ของเขา แยกจากที่นี่ ถ้าเจอปัญหาหรืออยากขอฟีเจอร์ของแอป Mac แจ้งที่
@@ -290,7 +343,6 @@ RightType ฟรีและเปิดซอร์ส ทุกฟีเจอ
 ## License
 
 MIT หรือ Apache-2.0 ตามที่คุณเลือก — ดู [LICENSE-MIT](LICENSE-MIT) และ [LICENSE-APACHE](LICENSE-APACHE)
-
 
 ## Code Signing
 
