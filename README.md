@@ -69,10 +69,10 @@
 | --- | --- | --- |
 | **Microsoft Store** | [เปิดหน้า Store](https://apps.microsoft.com/detail/9P0XS6XQLMNC) | **แนะนำ** · ไม่ขึ้น SmartScreen, อัปเดตอัตโนมัติ |
 | **WinGet** | `winget install righttype` | x64 / ARM64 · อัปเดตจากใน Settings ได้ |
-| **Chocolatey** | [choco install righttype](https://community.chocolatey.org/packages/righttype/) | x64 / ARM64 |
+| **Chocolatey** | [choco install righttype](https://community.chocolatey.org/packages/righttype/) | x64 |
 | **Scoop** | [k-affan-th/scoop-bucket](https://github.com/k-affan-th/scoop-bucket) | x64 / ARM64 · สาย CLI |
-| **GitHub Installer** | [setup.exe](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องใช้ admin · อัปเดตต่อผ่าน `winget` ได้ |
-| **Portable ZIP** | [.zip](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องติดตั้ง พกใส่ USB ได้ |
+| **GitHub Installer** | [setup.exe (x64) / arm64-setup.exe](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องใช้ admin · อัปเดตต่อผ่าน `winget` ได้ |
+| **Portable ZIP** | [x64.zip / arm64.zip](https://github.com/k-affan-th/RightType/releases/latest) | ไม่ต้องติดตั้ง พกใส่ USB ได้ |
 | **macOS** | [lungkao/RightType-mac](https://github.com/lungkao/RightType-mac) | macOS 13+ (Community port) |
 
 ```powershell
@@ -87,7 +87,8 @@ choco install righttype                                                         
 ดาวน์โหลดจาก [Releases ล่าสุด](https://github.com/k-affan-th/RightType/releases/latest) แล้วดับเบิลคลิก (ถ้าขึ้น SmartScreen ให้กด **More info → Run anyway** — ไฟล์ GitHub ยังไม่ได้ลงลายเซ็นดิจิทัล) เทียบ checksum กับ `SHA256.txt` ได้ด้วย:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
+Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe        # x64
+Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-arm64-setup.exe  # ARM64
 ```
 
 </details>
@@ -210,7 +211,8 @@ Get-FileHash -Algorithm SHA256 .\RightType-<เวอร์ชัน>-setup.exe
 cargo test                                   # ตรรกะหลัก (ทุก OS)
 cargo run --features winos                   # แอปเต็มบน Windows
 cargo build --release --features winos
-pwsh -File packaging\build_release.ps1       # installer + zip + SHA256.txt
+pwsh -File packaging\build_release.ps1             # x64: installer + zip + SHA256.txt
+pwsh -File packaging\build_release.ps1 -Arch arm64 # ARM64: arm64-setup.exe + arm64.zip
 ```
 
 - ต้องการ Rust 1.75+ (MSVC) และ Visual Studio C++ Build Tools
