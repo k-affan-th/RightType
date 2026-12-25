@@ -11,7 +11,7 @@ had their own look and place. This script types in a real app with the debug
 build and, for each feedback level (minimal / normal / detailed), with
 Liquid-Ink on and the Glow capsule:
 
-  * grabs the whole screen (PIL.ImageGrab, every ~20-40 ms while anything of
+  * grabs the whole screen (mss, every ~20-40 ms while anything of
     RightType's is on screen) and keeps representative frames in
     target/scratch/overlay/;
   * lists RightType's own overlay windows (EnumWindows, every ~10 ms) and reads
@@ -42,7 +42,8 @@ import threading
 import time
 from pathlib import Path
 
-from PIL import ImageGrab
+import mss
+import mss.tools
 
 import ci_sweep as cs
 import full_sweep as fs
@@ -108,6 +109,30 @@ def kind_of_class(name):
     return {"RightTypeLiquidInk": "Effect", "RightTypeMark": "Mark"}.get(name, "Toast")
 
 
+def _crop_rgb(rgb, width, box):
+    left, top, right, bottom = box
+    mv = memoryview(rgb)
+    stride = width * 3
+    x0, x1 = left * 3, right * 3
+    cropped = b"".join(
+        mv[y * stride + x0 : y * stride + x1] for y in range(top, bottom)
+    )
+    return cropped, (right - left, bottom - top)
+
+
+def _scale_rgb(rgb, size, factor=3):
+    w, h = size
+    stride = w * 3
+    rows = []
+    for y in range(h):
+        row = rgb[y * stride : (y + 1) * stride]
+        scaled_row = b"".join(
+            row[x : x + 3] * factor for x in range(0, stride, 3)
+        )
+        rows.extend((scaled_row,) * factor)
+    return b"".join(rows), (w * factor, h * factor)
+
+
 class Recorder(threading.Thread):
     """Lists the overlay windows every ~10 ms and, while there are any,
     grabs the screen as fast as it goes (a crop round them is kept)."""
@@ -116,28 +141,33 @@ class Recorder(threading.Thread):
         super().__init__(daemon=True)
         self.pid = pid
         self.samples = []  # (t, [(hwnd, class, rect)])
-        self.frames = []  # (t, windows, crop image, crop origin, full image or None)
+        self.frames = []  # (t, windows, (crop_rgb, crop_size), crop origin, (full_rgb, full_size) or None)
         self.stopping = False
         self.full_kept = 0
 
     def run(self):
         last_grab = 0.0
-        while not self.stopping:
-            t = time.perf_counter()
-            wins = overlay_windows(self.pid)
-            self.samples.append((t, wins))
-            if wins and t - last_grab > 0.015:
-                image = ImageGrab.grab(all_screens=True)
-                last_grab = time.perf_counter()
-                left = max(0, min(w[2][0] for w in wins) - 260)
-                top = max(0, min(w[2][1] for w in wins) - 160)
-                right = min(image.width, max(w[2][2] for w in wins) + 160)
-                bottom = min(image.height, max(w[2][3] for w in wins) + 160)
-                crop = image.crop((left, top, right, bottom))
-                full = image if self.full_kept < 40 else None
-                self.full_kept += 1 if full is not None else 0
-                self.frames.append((t, wins, crop, (left, top), full))
-            time.sleep(0.008)
+        with mss.mss() as sct:
+            mon = sct.monitors[0]
+            mon_left, mon_top = mon["left"], mon["top"]
+            while not self.stopping:
+                t = time.perf_counter()
+                wins = overlay_windows(self.pid)
+                self.samples.append((t, wins))
+                if wins and t - last_grab > 0.015:
+                    shot = sct.grab(mon)
+                    last_grab = time.perf_counter()
+                    left = max(0, min(w[2][0] for w in wins) - mon_left - 260)
+                    top = max(0, min(w[2][1] for w in wins) - mon_top - 160)
+                    right = min(shot.width, max(w[2][2] for w in wins) - mon_left + 160)
+                    bottom = min(shot.height, max(w[2][3] for w in wins) - mon_top + 160)
+                    if right > left and bottom > top:
+                        rgb = shot.rgb
+                        crop = _crop_rgb(rgb, shot.width, (left, top, right, bottom))
+                        full = (rgb, (shot.width, shot.height)) if self.full_kept < 40 else None
+                        self.full_kept += 1 if full is not None else 0
+                        self.frames.append((t, wins, crop, (left + mon_left, top + mon_top), full))
+                time.sleep(0.008)
 
     def stop(self):
         self.stopping = True
@@ -301,10 +331,13 @@ def save_frame(rec, run_kind_t, label, app, level, start_t, end_t):
         return None
     t, wins, crop, origin, full = pick
     base = SHOTS / f"{app}_{level}_{label}"
-    crop.resize((crop.width * 3, crop.height * 3)).save(str(base) + "_crop3x.png")
+    crop_rgb, crop_size = crop
+    scaled_rgb, scaled_size = _scale_rgb(crop_rgb, crop_size, 3)
+    mss.tools.to_png(scaled_rgb, scaled_size, output=str(base) + "_crop3x.png")
     saved = [str(base) + "_crop3x.png"]
     if full is not None:
-        full.save(str(base) + "_full.png")
+        full_rgb, full_size = full
+        mss.tools.to_png(full_rgb, full_size, output=str(base) + "_full.png")
         saved.append(str(base) + "_full.png")
     return saved
 
