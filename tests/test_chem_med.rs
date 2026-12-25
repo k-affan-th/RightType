@@ -14,15 +14,18 @@ fn chem_med_lists_are_clean_unique_and_disjoint_from_base_lists() {
         .chain(dict::drug_names_en().map(|d| d.to_ascii_lowercase()))
         .collect();
     let mut en_seen = HashSet::new();
-    for w in dict::medical_en().chain(dict::chem_en()) {
+    for (idx, w) in dict::medical_en().chain(dict::chem_en()).enumerate() {
         assert!(
             w.len() >= 5 && w.bytes().all(|b| b.is_ascii_lowercase()),
-            "invalid English chem/med entry: {w:?}"
+            "invalid English chem/med entry at index {idx}"
         );
-        assert!(en_seen.insert(w), "duplicate English chem/med entry: {w:?}");
+        assert!(
+            en_seen.insert(w),
+            "duplicate English chem/med entry at index {idx}"
+        );
         assert!(
             !en_base.contains(w),
-            "English chem/med entry duplicates base list: {w:?}"
+            "English chem/med entry duplicates base list at index {idx}"
         );
     }
     assert!(
@@ -33,19 +36,22 @@ fn chem_med_lists_are_clean_unique_and_disjoint_from_base_lists() {
 
     let th_base: HashSet<&str> = dict::thai_words().chain(dict::drug_names_th()).collect();
     let mut th_seen = HashSet::new();
-    for w in dict::medical_th().chain(dict::chem_th()) {
+    for (idx, w) in dict::medical_th().chain(dict::chem_th()).enumerate() {
         assert!(
             !w.is_empty() && w.chars().all(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)),
-            "invalid Thai chem/med entry: {w:?}"
+            "invalid Thai chem/med entry at index {idx}"
         );
         assert!(
             !w.contains("\u{0E4D}\u{0E32}"),
-            "non-canonical sara am in Thai chem/med entry: {w:?}"
+            "non-canonical sara am in Thai chem/med entry at index {idx}"
         );
-        assert!(th_seen.insert(w), "duplicate Thai chem/med entry: {w:?}");
+        assert!(
+            th_seen.insert(w),
+            "duplicate Thai chem/med entry at index {idx}"
+        );
         assert!(
             !th_base.contains(w),
-            "Thai chem/med entry duplicates base list: {w:?}"
+            "Thai chem/med entry duplicates base list at index {idx}"
         );
     }
     assert!(

@@ -34,10 +34,10 @@ fn test_known_secret_tokens_detected() {
         "w9#Xk$7mP!2zLq@8vB",
     ];
 
-    for secret in secret_tokens {
+    for (idx, secret) in secret_tokens.iter().enumerate() {
         assert!(
             is_high_entropy_secret(secret),
-            "Secret token '{secret}' must trigger is_high_entropy_secret == true"
+            "Secret token at index {idx} must trigger is_high_entropy_secret == true"
         );
     }
 }

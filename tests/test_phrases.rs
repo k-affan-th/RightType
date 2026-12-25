@@ -67,11 +67,11 @@ fn a_line_with_a_secret_token_is_never_kept() {
         "token=Xq9$mZ2! for staging",
         "รหัส:Xq9$mZ2! เก็บไว้ด้วย",
     ];
-    for line in secret_lines {
+    for (idx, line) in secret_lines.iter().enumerate() {
         for _ in 0..5 {
             assert!(
                 !phrases.observe(line),
-                "secret line must never be remembered: {line}"
+                "secret line at index {idx} must never be remembered"
             );
         }
     }

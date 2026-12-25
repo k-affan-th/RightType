@@ -3,6 +3,9 @@ name: Rust (full, manual)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # A new push to a pull request stops the runs of the commits before it:
 # only the newest commit's result counts, and the Windows typing tests take
 # half an hour.

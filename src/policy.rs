@@ -3307,9 +3307,12 @@ mod tests {
             assert_eq!(lookback(&word.to_ascii_uppercase(), current), None, "{word}");
         }
         // The whole keep-list and every technical term, in any short form.
-        for word in crate::dict::en_short_keep().chain(crate::dict::tech_terms()) {
+        for (idx, word) in crate::dict::en_short_keep()
+            .chain(crate::dict::tech_terms())
+            .enumerate()
+        {
             if word.len() <= LOOKBACK_MAX_KEYS {
-                assert_eq!(lookback(word, current), None, "{word}");
+                assert_eq!(lookback(word, current), None, "keep/tech entry #{idx}");
             }
         }
         // A word the user taught RightType.
@@ -3356,9 +3359,12 @@ mod tests {
             assert_eq!(after_number(&word.to_ascii_uppercase()), None, "{word}");
         }
         // Units, abbreviations and names in the keep-list, technical terms.
-        for word in crate::dict::en_short_keep().chain(crate::dict::tech_terms()) {
+        for (idx, word) in crate::dict::en_short_keep()
+            .chain(crate::dict::tech_terms())
+            .enumerate()
+        {
             if word.len() <= AFTER_NUMBER_MAX_KEYS {
-                assert_eq!(after_number(word), None, "{word}");
+                assert_eq!(after_number(word), None, "keep/tech entry #{idx}");
             }
         }
         // Units typed after a number, whatever the lists say.
